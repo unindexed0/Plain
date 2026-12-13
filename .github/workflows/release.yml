@@ -50,20 +50,20 @@ jobs:
             zig: aarch64-linux
             zig_sha256: f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b
             gc_target: aarch64-linux-gnu.2.17
+          # Both Mac builds run on the Intel runner; Apple silicon is cross-compiled.
           - target: aarch64-macos
-            runner: macos-latest
+            runner: macos-15-intel
             rust: aarch64-apple-darwin
             zig: aarch64-macos
             zig_sha256: 39f3dc5e79c22088ce878edc821dedb4ca5a1cd9f5ef915e9b3cc3053e8faefa
             gc_cc: clang -arch arm64 -mmacosx-version-min=11.0
-          # Built on the Apple silicon runner for Intel Macs
+            cross: true
           - target: x86_64-macos
-            runner: macos-latest
+            runner: macos-15-intel
             rust: x86_64-apple-darwin
             zig: x86_64-macos
             zig_sha256: b0f8bdfb9035783db58dd6c19d7dea89892acc3814421853e5752fe4573e5f43
             gc_cc: clang -arch x86_64 -mmacosx-version-min=11.0
-            cross: true
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
