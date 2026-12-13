@@ -1,0 +1,52 @@
+Note: A shared December budget with example purchases. Run this app in a folder where it can create budget.db.
+
+the app is called "Budget".
+the app uses a dark theme with the accent color amber.
+the app uses outlined cards.
+the navigation bar has "Overview" with the icon "wallet", "Spending" with the icon "list" and "Add" with the icon "plus".
+
+a purchase has a name, a category and an amount (number).
+the app keeps purchases in the database "budget.db".
+set budget to 3500.
+
+add a new purchase with name "Rent", category "Home" and amount 2359 to the purchases.
+add a new purchase with name "Groceries", category "Food" and amount 125 to the purchases.
+add a new purchase with name "Lunch", category "Food" and amount 84 to the purchases.
+add a new purchase with name "Transit pass", category "Transport" and amount 65 to the purchases.
+add a new purchase with name "Ride home", category "Transport" and amount 47 to the purchases.
+add a new purchase with name "Pharmacy", category "Other" and amount 45 to the purchases.
+add a new purchase with name "Subscription", category "Other" and amount 25 to the purchases.
+
+on the "Overview" screen
+  show a heading "December".
+  set spent to the sum of (the amount of p for every p in the purchases).
+  set remaining to budget minus spent.
+  side by side
+    show a stat "Spent" with ((spent with thousands separators) and then "USD") with the icon "wallet".
+    show a stat "Left" with ((remaining with thousands separators) and then "USD") with the icon "target".
+    show a stat "Purchases" with the number of items in the purchases with the icon "list".
+  that's all.
+  show a pie chart "By category (USD)" of the amount of p by the category of p for every p in the purchases.
+that's all.
+
+on the "Spending" screen
+  show a heading "Spending".
+  show a table of the purchases with the columns name, category and amount with thousands separators as "Amount (USD)".
+that's all.
+
+on the "Add" screen
+  show a heading "Add a purchase".
+  show a text box "Purchase" as their entry, required, from 1 to 80 letters.
+  show a choice "Category" of "Home", "Food", "Transport" and "Other" as their category.
+  show a number box "Amount (USD)" as their amount, required, from 1 to 10000000.
+  show a button "Save purchase" with the icon "check".
+that's all.
+
+when someone taps "Save purchase"
+  add a new purchase with name their entry, category their category and amount their amount to the purchases.
+  set their entry to "".
+  set their amount to 0.
+  go to the "Overview" screen.
+that's all.
+
+the app answers "/api/purchases" with the purchases as json.

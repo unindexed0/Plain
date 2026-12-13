@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}} · Plain</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="name" href="/">Plain</a>
+  <nav><a href="/playground">Playground</a><a href="/guide">Guide</a><a href="/spec">Reference</a></nav>
+</header>
+<main class="text">
+{{body}}
+</main>
+<script>
+  // "Try it" opens the example in the playground
+  for (const button of document.querySelectorAll(".code .try")) {
+    button.addEventListener("click", () => {
+      const code = button.parentElement.querySelector("pre").textContent;
+      location.href = "/playground#code=" + encodeURIComponent(code);
+    });
+  }
+</script>
+</body>
+</html>

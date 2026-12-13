@@ -1,0 +1,17 @@
+[package]
+name = "plain"
+version = "0.3.0"
+edition = "2021"
+description = "Compiler for Plain, a programming language for the age of AI, written as plain English"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "plain"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = "2"
+
+[profile.release]
+opt-level = 3

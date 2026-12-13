@@ -1,0 +1,23 @@
+name: Report a bug
+description: Report a problem in Plain, its tools, or an example.
+labels: [bug]
+body:
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: How can we reproduce it?
+      description: Include the smallest .eng program or command that shows the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the exact diagnostic or output if you have it.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Plain version and platform
+      description: Include the output of plain --version and your operating system.

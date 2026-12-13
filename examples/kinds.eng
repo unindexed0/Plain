@@ -1,0 +1,33 @@
+Note: kinds of kinds. A dog is an animal, so it has everything an animal has.
+an animal has a name and an age.
+a dog is a kind of animal that has a breed.
+a cat is a kind of animal that has a mood.
+
+Note: one name, a version for each kind. The version for the kind the thing really is runs.
+to describe an animal, say the name of the animal and then "is an animal.".
+to describe a dog, say the name of the dog and then "is a" and then the breed of the dog and then ".".
+to find the sound of an animal, give back "hmm".
+to find the sound of a dog, give back "woof".
+to find the sound of a cat, give back "meow".
+
+set pets to (a new dog with name "Rex", age 3 and breed "beagle"),
+  (a new cat with name "Tom", age 5 and mood "sleepy") and
+  (a new animal with name "Nemo" and age 1).
+for every pet in pets
+  describe pet.
+  say "  says" and then the sound of pet.
+  if pet is a cat, say "  feels" and then the mood of (pet as a cat).
+that's all.
+set oldest to the pet in pets with the largest age.
+say "oldest:" and then the name of oldest.
+say item 1 of pets.
+
+Note: a kind with no fields of its own works as an interface.
+a shape is a kind of thing.
+a circle is a kind of shape that has a radius (decimal).
+a square is a kind of shape that has a side (decimal).
+to find the area of a circle, give back pi times the radius of the circle squared.
+to find the area of a square, give back the side of the square squared.
+set shapes to (a new circle with radius 1.0) and (a new square with side 2.0).
+say the area of s with 2 decimals for every s in shapes.
+say the sum of (the area of s for every s in shapes) with 3 decimals.

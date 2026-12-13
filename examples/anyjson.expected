@@ -1,0 +1,8 @@
+Weather in Lisbon: 21.5 degrees.
+The fields are city, current, days and alerts.
+2026-12-01: up to 4, dry
+2026-12-02: up to -2, rain
+The second day as JSON: {"date": "2026-12-02", "max": -2, "rain": true}
+Alerts: 0
+No humidity in this reply.
+json: At "current.temp" there is 21.5, which is not a whole number.

@@ -1,0 +1,1004 @@
+{
+  "edition": "2026",
+  "articles": [
+    "the",
+    "a",
+    "an"
+  ],
+  "filler": [
+    "please",
+    "just",
+    "kindly"
+  ],
+  "label_words": [
+    "word",
+    "words",
+    "text",
+    "number",
+    "value",
+    "phrase"
+  ],
+  "contractions": {
+    "that's": "that is",
+    "it's": "it is",
+    "isn't": "is not",
+    "what's": "what is",
+    "doesn't": "does not"
+  },
+  "numbers": {
+    "zero": 0,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
+    "hundred": 100,
+    "thousand": 1000
+  },
+  "repeat_words": {
+    "once": 1,
+    "twice": 2,
+    "thrice": 3
+  },
+  "words": {
+    "PRINT": [
+      "print",
+      "prints",
+      "printing",
+      "show",
+      "shows",
+      "showing",
+      "say",
+      "says",
+      "saying",
+      "display",
+      "displays",
+      "output",
+      "outputs",
+      "write",
+      "writes",
+      "tell",
+      "echo",
+      "announce"
+    ],
+    "REPEAT": [
+      "repeat",
+      "repeats",
+      "do following",
+      "repeat following",
+      "do this",
+      "keep doing following",
+      "keep repeating following"
+    ],
+    "SET": [
+      "set",
+      "let",
+      "make"
+    ],
+    "TO": [
+      "to",
+      "be"
+    ],
+    "IS": [
+      "is",
+      "are",
+      "equals",
+      "is equal to",
+      "will be",
+      "becomes"
+    ],
+    "ADD": [
+      "add",
+      "adds",
+      "adding"
+    ],
+    "INC": [
+      "increase",
+      "increases",
+      "increasing",
+      "increment",
+      "raise",
+      "bump"
+    ],
+    "SUB": [
+      "subtract",
+      "subtracts",
+      "subtracting"
+    ],
+    "DEC": [
+      "decrease",
+      "decreases",
+      "decreasing",
+      "decrement",
+      "lower",
+      "reduce"
+    ],
+    "BY": [
+      "by"
+    ],
+    "FROM": [
+      "from",
+      "between"
+    ],
+    "DOUBLE": [
+      "double",
+      "doubles",
+      "doubling"
+    ],
+    "HALVE": [
+      "halve",
+      "halves",
+      "halving"
+    ],
+    "KEEP": [
+      "keep",
+      "keeps",
+      "keep on"
+    ],
+    "UNTIL": [
+      "until",
+      "till",
+      "up until"
+    ],
+    "WHILE": [
+      "while",
+      "whilst",
+      "as long as"
+    ],
+    "IF": [
+      "if",
+      "when",
+      "only if",
+      "but only if",
+      "but if",
+      "provided that",
+      "provided"
+    ],
+    "THEN": [
+      "then"
+    ],
+    "OTHERWISE": [
+      "otherwise",
+      "else",
+      "or else"
+    ],
+    "TIMES": [
+      "times"
+    ],
+    "PLUS": [
+      "plus"
+    ],
+    "MINUS": [
+      "minus",
+      "take away"
+    ],
+    "MUL": [
+      "multiplied by"
+    ],
+    "DIV": [
+      "divided by"
+    ],
+    "GT": [
+      "is greater than",
+      "is more than",
+      "is bigger than",
+      "is larger than",
+      "is higher than",
+      "is above",
+      "is over",
+      "exceeds",
+      "goes above",
+      "gets bigger than"
+    ],
+    "LT": [
+      "is less than",
+      "is smaller than",
+      "is fewer than",
+      "is lower than",
+      "is below",
+      "is under"
+    ],
+    "GE": [
+      "is at least",
+      "is greater than or equal to",
+      "is not less than"
+    ],
+    "LE": [
+      "is at most",
+      "is less than or equal to",
+      "is not more than"
+    ],
+    "NE": [
+      "is not",
+      "are not",
+      "does not equal",
+      "is different from"
+    ],
+    "AND": [
+      "and"
+    ],
+    "OR": [
+      "or"
+    ],
+    "NOT": [
+      "not"
+    ],
+    "CONCAT": [
+      "and then",
+      "followed by"
+    ],
+    "IT": [
+      "it"
+    ],
+    "END": [
+      "that is all",
+      "that is it",
+      "done",
+      "end"
+    ],
+    "MOD": [
+      "mod",
+      "modulo"
+    ],
+    "REPLY": [
+      "reply",
+      "replies",
+      "answer",
+      "respond",
+      "reply with",
+      "answer with",
+      "respond with",
+      "send back"
+    ],
+    "ON_MESSAGE": [
+      "when someone sends",
+      "when somebody sends",
+      "when anyone sends",
+      "when someone writes",
+      "when someone types",
+      "when someone says",
+      "when someone presses",
+      "when user sends",
+      "when they send",
+      "if someone sends"
+    ],
+    "BUTTONS": [
+      "with buttons",
+      "with button",
+      "with options",
+      "with choices"
+    ],
+    "MSG": [
+      "message",
+      "their message",
+      "what they sent",
+      "what they wrote"
+    ],
+    "NAME": [
+      "their name",
+      "their first name"
+    ],
+    "MSGNUM": [
+      "number they sent",
+      "number they wrote"
+    ],
+    "ANYTHING": [
+      "anything",
+      "anything else",
+      "something",
+      "something else"
+    ],
+    "CONTAINS": [
+      "contains",
+      "contain",
+      "containing",
+      "that contains",
+      "which contains",
+      "includes",
+      "include",
+      "including"
+    ],
+    "STARTS": [
+      "starts with",
+      "starting with",
+      "that starts with",
+      "begins with",
+      "beginning with"
+    ],
+    "ONEOF": [
+      "one of",
+      "any of",
+      "randomly one of"
+    ],
+    "RANDOM": [
+      "random number"
+    ],
+    "REM": [
+      "remainder of"
+    ],
+    "NEWLINE": [
+      "new line",
+      "line break",
+      "newline"
+    ],
+    "FOREACH": [
+      "for every",
+      "for each",
+      "for all"
+    ],
+    "BREAK": [
+      "stop loop",
+      "stop repeating",
+      "leave loop",
+      "break out of loop",
+      "exit loop"
+    ],
+    "CONTINUE": [
+      "skip to next one",
+      "skip to next",
+      "go to next one",
+      "skip this one",
+      "move on to next one"
+    ],
+    "EXIT": [
+      "stop program",
+      "quit program",
+      "exit program",
+      "end program",
+      "quit"
+    ],
+    "RETURN": [
+      "give back",
+      "return"
+    ],
+    "USE": [
+      "use"
+    ],
+    "REMOVE": [
+      "remove",
+      "delete",
+      "take out"
+    ],
+    "SORT": [
+      "sort"
+    ],
+    "REVERSE": [
+      "reverse"
+    ],
+    "LENGTH": [
+      "length of",
+      "size of",
+      "number of items in",
+      "number of letters in",
+      "number of characters in",
+      "number of things in",
+      "how many items are in",
+      "how many things are in",
+      "how many letters are in",
+      "how many characters are in"
+    ],
+    "SUM": [
+      "sum of"
+    ],
+    "AVERAGE": [
+      "average of",
+      "mean of"
+    ],
+    "LARGEST": [
+      "largest of",
+      "biggest of",
+      "highest of",
+      "maximum of",
+      "largest in",
+      "biggest in"
+    ],
+    "SMALLEST": [
+      "smallest of",
+      "lowest of",
+      "minimum of",
+      "smallest in"
+    ],
+    "SQRT": [
+      "square root of"
+    ],
+    "ABS": [
+      "absolute value of"
+    ],
+    "POW": [
+      "to power of",
+      "raised to"
+    ],
+    "SQUARED": [
+      "squared"
+    ],
+    "ROUNDED": [
+      "rounded",
+      "rounded off"
+    ],
+    "ROUNDUP": [
+      "rounded up"
+    ],
+    "ROUNDDOWN": [
+      "rounded down"
+    ],
+    "UPPER": [
+      "in uppercase",
+      "in upper case",
+      "in capitals",
+      "in capital letters"
+    ],
+    "LOWER": [
+      "in lowercase",
+      "in lower case",
+      "in small letters"
+    ],
+    "TRIMMED": [
+      "trimmed"
+    ],
+    "REPLACED": [
+      "replaced by",
+      "replaced with"
+    ],
+    "JOINED": [
+      "joined with",
+      "joined by",
+      "joined using"
+    ],
+    "JOINED_TOGETHER": [
+      "joined together",
+      "joined"
+    ],
+    "SPLIT": [
+      "split by",
+      "split on",
+      "split at"
+    ],
+    "WORDSOF": [
+      "words of",
+      "words in"
+    ],
+    "LINESOF": [
+      "lines of",
+      "lines in"
+    ],
+    "LETTERSOF": [
+      "letters of",
+      "characters of",
+      "letters in"
+    ],
+    "CONTENTS": [
+      "contents of"
+    ],
+    "ASNUMBER": [
+      "as number",
+      "as whole number",
+      "as integer"
+    ],
+    "ASDECIMAL": [
+      "as decimal",
+      "as decimal number"
+    ],
+    "ASTEXT": [
+      "as text"
+    ],
+    "THOUSANDS": [
+      "with thousands separators",
+      "with thousand separators",
+      "with thousands separator"
+    ],
+    "ASBYTES": [
+      "as bytes"
+    ],
+    "ASPERCENT": [
+      "as percent",
+      "as percentage"
+    ],
+    "COMPACT": [
+      "in compact form",
+      "in short form",
+      "as compact number"
+    ],
+    "UI_PAGE": [
+      "page titled"
+    ],
+    "UI_HEADING": [
+      "heading saying"
+    ],
+    "UI_PARAGRAPH": [
+      "paragraph saying"
+    ],
+    "UI_BUTTON": [
+      "button saying"
+    ],
+    "UI_LINK": [
+      "link saying"
+    ],
+    "UI_FORM": [
+      "form sending to",
+      "form posting to"
+    ],
+    "UI_FIELD": [
+      "text field named"
+    ],
+    "UI_PASSWORD": [
+      "password field named"
+    ],
+    "UI_LIST": [
+      "list showing"
+    ],
+    "HASHED_PW": [
+      "hashed as password",
+      "as password hash"
+    ],
+    "PWMATCH": [
+      "matches password hash",
+      "matches hash"
+    ],
+    "CURRENT_MOMENT": [
+      "current moment"
+    ],
+    "TIME_AFTER": [
+      "second after",
+      "seconds after",
+      "minute after",
+      "minutes after",
+      "hour after",
+      "hours after",
+      "day after",
+      "days after",
+      "week after",
+      "weeks after",
+      "month after",
+      "months after",
+      "year after",
+      "years after"
+    ],
+    "TIME_BEFORE": [
+      "second before",
+      "seconds before",
+      "minute before",
+      "minutes before",
+      "hour before",
+      "hours before",
+      "day before",
+      "days before",
+      "week before",
+      "weeks before",
+      "month before",
+      "months before",
+      "year before",
+      "years before"
+    ],
+    "TIME_BETWEEN": [
+      "seconds between",
+      "minutes between",
+      "hours between",
+      "days between",
+      "weeks between",
+      "months between",
+      "years between"
+    ],
+    "IN_ZONE": [
+      "in time zone",
+      "in timezone"
+    ],
+    "DATE_FORMAT": [
+      "written in format"
+    ],
+    "DATE_READ": [
+      "read in format"
+    ],
+    "JSON_TEXT": [
+      "text at path"
+    ],
+    "JSON_INT": [
+      "number at path",
+      "whole number at path"
+    ],
+    "JSON_FLOAT": [
+      "decimal at path",
+      "decimal number at path"
+    ],
+    "JSON_BOOL": [
+      "yes or no at path"
+    ],
+    "JSON_JSON": [
+      "json at path"
+    ],
+    "JSON_ITEMS": [
+      "items at path",
+      "list at path"
+    ],
+    "JSON_KEYS": [
+      "keys at path"
+    ],
+    "JSON_SHAPE": [
+      "shape at path"
+    ],
+    "JSON_TEXTS": [
+      "texts at path"
+    ],
+    "JSON_INTS": [
+      "numbers at path",
+      "whole numbers at path"
+    ],
+    "JSON_FLOATS": [
+      "decimals at path"
+    ],
+    "DEFAULTING": [
+      "defaulting to"
+    ],
+    "SERVE_FILES": [
+      "serve files in folder",
+      "serve files from folder"
+    ],
+    "PATMATCH": [
+      "matches pattern",
+      "match pattern"
+    ],
+    "PATFIND": [
+      "contains match for pattern",
+      "contain match for pattern",
+      "has match for pattern",
+      "have match for pattern"
+    ],
+    "PATALL": [
+      "every match of pattern",
+      "each match of pattern"
+    ],
+    "EXACTLY": [
+      "exactly",
+      "as exact number"
+    ],
+    "ISNUMBER": [
+      "is number",
+      "is whole number"
+    ],
+    "ISNOTNUMBER": [
+      "is not number",
+      "is not whole number"
+    ],
+    "KNOWN": [
+      "is known"
+    ],
+    "UNKNOWN": [
+      "is unknown",
+      "is not known"
+    ],
+    "EXISTS": [
+      "exists"
+    ],
+    "ASK": [
+      "ask",
+      "ask user"
+    ],
+    "ANSWER_AS": [
+      "and remember answer as",
+      "and remember it as",
+      "remember answer as",
+      "and store answer in",
+      "and save answer as",
+      "and put answer in",
+      "and call answer",
+      "and keep answer as",
+      "and remember reply as",
+      "and remember response as",
+      "and remember output as",
+      "and remember result as",
+      "and keep output as",
+      "and remember rows as"
+    ],
+    "READ": [
+      "read"
+    ],
+    "ARGS": [
+      "arguments",
+      "command line arguments"
+    ],
+    "PERSIST": [
+      "remember everything in",
+      "save everything in",
+      "keep everything in"
+    ],
+    "LISTOF": [
+      "list of"
+    ],
+    "EMPTYLIST": [
+      "empty list",
+      "new list"
+    ],
+    "EMPTYMAP": [
+      "empty table",
+      "empty dictionary",
+      "empty map",
+      "new table"
+    ],
+    "NOTHING": [
+      "nothing"
+    ],
+    "ISNOTHING": [
+      "is nothing"
+    ],
+    "ISSOMETHING": [
+      "is not nothing",
+      "is something"
+    ],
+    "TRY": [
+      "try following",
+      "try this"
+    ],
+    "TRY_TO": [
+      "try to"
+    ],
+    "ON_ERROR": [
+      "if something goes wrong",
+      "if anything goes wrong",
+      "if it fails",
+      "if that fails",
+      "if this fails",
+      "in case of error",
+      "on error"
+    ],
+    "FAIL": [
+      "fail with",
+      "stop with error",
+      "raise error"
+    ],
+    "ERROR": [
+      "error",
+      "what went wrong"
+    ],
+    "DESCENDING": [
+      "from highest to lowest",
+      "from largest to smallest",
+      "from biggest to smallest",
+      "from most to least",
+      "from z to a",
+      "in reverse order",
+      "in descending order"
+    ],
+    "ASCENDING": [
+      "from lowest to highest",
+      "from smallest to largest",
+      "from least to most",
+      "from a to z",
+      "in ascending order"
+    ],
+    "WHERE": [
+      "where",
+      "whose",
+      "that are",
+      "that is",
+      "which are",
+      "which is"
+    ],
+    "FETCH": [
+      "fetch",
+      "download"
+    ],
+    "SEND": [
+      "send",
+      "post"
+    ],
+    "ASJSON": [
+      "as json"
+    ],
+    "CURRENT_TIME": [
+      "current time",
+      "time now",
+      "current date"
+    ],
+    "TIMESTAMP": [
+      "current timestamp"
+    ],
+    "MILLIS": [
+      "current time in milliseconds"
+    ],
+    "WAIT": [
+      "wait",
+      "sleep",
+      "pause for"
+    ],
+    "PI": [
+      "pi"
+    ],
+    "SIN": [
+      "sine of"
+    ],
+    "COS": [
+      "cosine of"
+    ],
+    "TAN": [
+      "tangent of"
+    ],
+    "LOG": [
+      "logarithm of",
+      "natural logarithm of"
+    ],
+    "RANDOM_DEC": [
+      "random decimal"
+    ],
+    "POSITION": [
+      "position of"
+    ],
+    "PADDED": [
+      "padded to"
+    ],
+    "PADDED_LEFT": [
+      "padded on left to"
+    ],
+    "CHAR_OF_CODE": [
+      "letter with code",
+      "character with code"
+    ],
+    "CODE_OF": [
+      "code of"
+    ],
+    "ENV": [
+      "environment variable"
+    ],
+    "RUN": [
+      "run",
+      "execute"
+    ],
+    "EXIT_CODE": [
+      "exit code"
+    ],
+    "FUNC_TURNS": [
+      "function that turns",
+      "function which turns",
+      "function turning"
+    ],
+    "FUNC_TAKES": [
+      "function that takes",
+      "function which takes",
+      "function taking"
+    ],
+    "GIVES_BACK": [
+      "and gives back",
+      "and returns",
+      "giving back"
+    ],
+    "APPLY": [
+      "applied to",
+      "called with"
+    ],
+    "BACKGROUND": [
+      "in background",
+      "as background work"
+    ],
+    "PARALLEL": [
+      "at same time",
+      "all at same time",
+      "in parallel",
+      "all at once",
+      "simultaneously"
+    ],
+    "CFUNC": [
+      "c function"
+    ],
+    "PYFUNC": [
+      "python function"
+    ],
+    "ON_OPEN": [
+      "when someone opens",
+      "when someone visits",
+      "when someone goes to"
+    ],
+    "ON_POST": [
+      "when someone posts to",
+      "when someone submits to",
+      "when someone sends form to"
+    ],
+    "FORM_VALUE": [
+      "form field",
+      "query field",
+      "field from form"
+    ],
+    "REQUEST_PATH": [
+      "request path",
+      "path they opened"
+    ],
+    "REQUEST_BODY": [
+      "body of request"
+    ],
+    "REDIRECT": [
+      "go to",
+      "redirect to",
+      "send them to"
+    ],
+    "ASHTML": [
+      "as html",
+      "escaped for html"
+    ],
+    "FILLED": [
+      "filled with",
+      "filled in with"
+    ],
+    "ERROR_KIND": [
+      "error kind",
+      "kind of error"
+    ],
+    "CUR_usd": [
+      "dollar",
+      "dollars",
+      "usd"
+    ],
+    "CUR_eur": [
+      "euro",
+      "euros",
+      "eur"
+    ],
+    "CUR_gbp": [
+      "pound",
+      "pounds",
+      "gbp"
+    ],
+    "CUR_rub": [
+      "ruble",
+      "rubles",
+      "rouble",
+      "roubles",
+      "rub"
+    ],
+    "CUR_jpy": [
+      "yen",
+      "jpy"
+    ],
+    "CUR_cny": [
+      "yuan",
+      "cny"
+    ],
+    "CUR_inr": [
+      "rupee",
+      "rupees",
+      "inr"
+    ]
+  },
+  "currencies": {
+    "usd": {"name": "dollars", "digits": 2},
+    "eur": {"name": "euros", "digits": 2},
+    "gbp": {"name": "pounds", "digits": 2},
+    "rub": {"name": "rubles", "digits": 2},
+    "jpy": {"name": "yen", "digits": 0},
+    "cny": {"name": "yuan", "digits": 2},
+    "inr": {"name": "rupees", "digits": 2}
+  },
+  "symbols": {
+    "+": "PLUS",
+    "-": "MINUS",
+    "*": "MUL",
+    "×": "MUL",
+    "/": "DIV",
+    ">": "GT",
+    "<": "LT",
+    ">=": "GE",
+    "<=": "LE",
+    "=": "IS",
+    "!=": "NE",
+    "%": "MOD",
+    "^": "POW"
+  }
+}

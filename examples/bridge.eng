@@ -1,0 +1,26 @@
+# Plain can call functions written in C and in Python.
+# A C function takes and gives back numbers, decimals, text and yes/no values.
+# A Python function can also take lists, tables and things: they travel as JSON.
+
+set cube root to the C function "cbrt" from "m" taking a decimal and giving back a decimal.
+say "The cube root of 27 is" and then cube root applied to 27.0.
+
+set byte count to the C function "strlen" taking text and giving back a number.
+say "\"hello\" has" and then byte count applied to "hello" and then "bytes".
+
+set median to the Python function "statistics.median" taking a list of decimals and giving back a decimal.
+say "The median is" and then median applied to (3.0, 1.0, 7.0 and 2.0).
+
+set common divisor to the Python function "math.gcd" taking a number and a number and giving back a number.
+say "The greatest common divisor of 12 and 18 is" and then common divisor applied to 12 and 18.
+
+set shout to the Python function "str.upper" taking text and giving back text.
+say shout applied to "quiet please".
+
+# A function value from C or Python is used like any other.
+set roots to cube root applied to x for every x in (1.0, 8.0 and 64.0).
+say roots.
+
+# When Python fails, the error has the kind "python".
+set square root to the Python function "math.sqrt" taking a decimal and giving back a decimal.
+try to say square root applied to -1.0, and if that fails, say "Failed (" and then the error kind and then "): " and then the error.

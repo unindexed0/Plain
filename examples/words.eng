@@ -1,0 +1,32 @@
+Note: your own adjectives, names of several words, and errors of your own kinds.
+
+a number is even if it mod 2 is 0.
+a number is large when it is more than 100.
+a word is short if the number of letters in it is less than 4.
+
+set numbers to 3, 8, 150 and 42.
+say every n in numbers where n is even.
+for every n in numbers, if n is large, say n and then "is large".
+if 7 is not even, say "7 is odd".
+say every w in ("cat", "horse" and "ox") where w is short.
+
+set unit price to 4.50 dollars.
+set cup count to 3.
+set total price to unit price * cup count.
+say "total:" and then total price.
+
+to charge a card for an amount
+  if the amount is more than 100 dollars, fail with "Card declined" as "payment".
+  say "charged" and then the amount.
+that's all.
+
+for every amount in (20 dollars and 500 dollars)
+  try the following.
+    charge a card for the amount.
+  if something goes wrong
+    if the error kind is "payment", say "payment problem:" and then the error.
+    otherwise say "something else:" and then the error.
+  that's all.
+that's all.
+
+try to say 10 / (cup count - 3), and if that fails, say the error kind and then ":" and then the error.

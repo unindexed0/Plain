@@ -1,0 +1,35 @@
+Note: geometry: points, distances, and the area and perimeter of circles, rectangles and triangles.
+
+a point has an x (decimal) and a y (decimal).
+a circle has a centre (point) and a radius (decimal).
+a rectangle has a corner (point), a width (decimal) and a height (decimal).
+a triangle has a first corner (point), a second corner (point) and a third corner (point).
+a figure is either a circle, a rectangle or a triangle.
+
+to find the point at an x and a y, give back a new point with x (the x times 1.0) and y (the y times 1.0).
+
+to find the distance from a start to a finish
+  set across to the x of the finish minus the x of the start.
+  set up to the y of the finish minus the y of the start.
+  give back the square root of ((across squared) plus (up squared)).
+that's all.
+
+to find the area of a circle, give back pi times (the radius of the circle squared).
+to find the area of a rectangle, give back the width of the rectangle times the height of the rectangle.
+to find the area of a triangle
+  set p to the first corner of the triangle.
+  set q to the second corner of the triangle.
+  set r to the third corner of the triangle.
+  set left to (the x of q minus the x of p) times (the y of r minus the y of p).
+  set right to (the x of r minus the x of p) times (the y of q minus the y of p).
+  give back (the absolute value of (left minus right)) divided by 2.0.
+that's all.
+
+to find the perimeter of a circle, give back 2.0 times pi times the radius of the circle.
+to find the perimeter of a rectangle, give back 2.0 times (the width of the rectangle plus the height of the rectangle).
+to find the perimeter of a triangle
+  set p to the first corner of the triangle.
+  set q to the second corner of the triangle.
+  set r to the third corner of the triangle.
+  give back (the distance from p to q) plus (the distance from q to r) plus (the distance from r to p).
+that's all.

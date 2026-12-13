@@ -1,0 +1,21 @@
+the app is called "Shards".
+
+a shard has a name and a size (number).
+the app keeps shards.
+add a new shard with name "Alpha" and size 12 to the shards.
+set latest shard to "null" as a shard.
+
+when someone opens the app
+  set their label to "New visitor".
+that's all.
+
+on the "Home" screen
+  show a heading "Shards".
+  show a button "Mark".
+that's all.
+
+when someone taps "Mark", set their label to "Marked".
+
+the app answers "/api/shards" with the shards as json.
+the app answers "/api/latest" with latest shard as json.
+the app answers "/api/label" with their label as json.

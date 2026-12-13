@@ -1,0 +1,105 @@
+Note: Stratus, a console for storage shards. This page is the whole app: run it with "plain run stratus.eng" and
+Note: open http://localhost:8080. On a computer the screens are in a sidebar; on a phone, in a bar at the bottom.
+
+the app is called "Stratus".
+the app uses a dark theme with the accent color indigo.
+the navigation bar has "Overview" with the icon "gauge", "Shards" with the icon "database" and
+  "New shard" with the icon "plus".
+a badge saying "Healthy" is green, "Rebalancing" is amber and "Degraded" is red.
+
+a shard has a name, a zone, a state and iops (number).
+a reading has a time and iops (number).
+
+Note: the shards and readings are the team's: every visitor sees the same ones and their changes.
+the app keeps shards and readings.
+add a new shard with name "SHD-EU-01", zone "eu-west", state "Healthy" and iops 1240 to the shards.
+add a new shard with name "SHD-US-02", zone "us-east", state "Healthy" and iops 860 to the shards.
+add a new shard with name "SHD-AP-03", zone "ap-south", state "Rebalancing" and iops 430 to the shards.
+add a new shard with name "SHD-EU-04", zone "eu-north", state "Healthy" and iops 2210 to the shards.
+add a new shard with name "SHD-US-05", zone "us-west", state "Degraded" and iops 95 to the shards.
+add a new shard with name "SHD-AP-06", zone "ap-east", state "Healthy" and iops 1730 to the shards.
+set loads to 5200, 4800, 5600, 6900, 8100, 7400 and 6505.
+for every n from 1 to 7, add a new reading with time ((n * 3) and then ":00") and iops item n of loads to the readings.
+
+on the "Overview" screen
+  show a heading "Overview".
+  side by side
+    show a stat "Shards" with the number of items in the shards with the icon "server".
+    show a stat "Total IOPS" with the sum of (the iops of s for every s in the shards) with thousands separators with
+      the icon "activity".
+    show a stat "Rebalancing" with the number of items in (every s in the shards where the state of s is "Rebalancing") with
+      the icon "refresh".
+  that's all.
+  show a title "IOPS today".
+  show a line chart of the iops of r by the time of r for every r in the readings.
+  in two columns
+    show a bar chart "IOPS by zone" of the iops of s by the zone of s for every s in the shards.
+    show a pie chart "Shards by state" of 1 by the state of s for every s in the shards.
+  that's all.
+  show a title "Busiest shards".
+  in two columns
+    for every shard in the shards where the iops of shard is at least 800
+      show a card with the name of shard, the zone of shard and the iops of shard and then " IOPS",
+        opening the "Shard" screen for shard.
+    that's all.
+  that's all.
+that's all.
+
+on the "Shards" screen
+  show a heading "Shards".
+  show a table of the shards with the columns name, zone, state as a badge and iops with thousands separators as "IOPS",
+    opening the "Shard" screen.
+  show a title "By zone".
+  in three columns
+    for every shard in the shards, show a card with the zone of shard, the state of shard as a badge and the name of shard,
+      opening the "Shard" screen for shard.
+  that's all.
+that's all.
+
+on the "Shard" screen for a shard in the shards by its name
+  show a heading the name of the shard with the icon "database".
+  show the state of the shard as a badge.
+  side by side
+    show a stat "Zone" with the zone of the shard with the icon "globe".
+    show a stat "IOPS" with the iops of the shard with thousands separators with the icon "activity".
+  that's all.
+  show a title "Settings".
+  in two columns
+    show a choice "State" of "Healthy", "Rebalancing" and "Degraded" as the state of the shard.
+    show a number box "IOPS" as the iops of the shard, from 100 to 100000.
+  that's all.
+  side by side
+    show a button "Save changes" with the icon "check".
+    show a button "Delete shard" with the icon "trash".
+  that's all.
+  show a link "All shards" to the "Shards" screen.
+that's all.
+
+on the "New shard" screen
+  show a heading "New shard".
+  in two columns
+    show a text box "Name" as their name, required, like "[a-z][a-z0-9-]*", or say "Lowercase letters, digits and -.".
+    show a choice "Zone" of "eu-west", "us-east" and "ap-south" as their zone.
+  that's all.
+  show a number box "IOPS" as their iops, from 100 to 100000.
+  show a button "Create shard" with the icon "plus".
+that's all.
+
+when someone taps "Create shard"
+  if (every s in the shards where the name of s is their name) is not empty
+    show a popup "There is a shard with that name already.".
+  otherwise
+    add a new shard with name their name, zone their zone, state "Healthy" and iops their iops to the shards.
+    set their name to "".
+    show a popup "Shard created".
+    go to the "Shards" screen.
+  that's all.
+that's all.
+
+when someone taps "Save changes", show a popup "Changes saved".
+
+when someone taps "Delete shard"
+  ask "Delete this shard? It can't be brought back." first.
+  remove the shard from the shards.
+  show a popup "Shard deleted".
+that's all.

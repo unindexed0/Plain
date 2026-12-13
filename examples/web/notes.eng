@@ -1,0 +1,37 @@
+Note: a small site: a page from a template, a form, a database and memory per visitor.
+Note: run it with "plain run notes.eng" and open http://localhost:8080
+
+set db to "notes.db".
+run the query "create table if not exists notes (id integer primary key, text text)" on db.
+a note has an id and a text (text).
+
+when someone opens "/"
+  run the query "select id, text from notes order by id" on db and remember the rows as rows.
+  set notes to rows as a list of notes.
+  set values to an empty table.
+  set the values of "title" to "Notes".
+  set the values of "count" to the number of items in notes as text.
+  set the values of "yours" to their added as text.
+  set the values of "csrf" to the form token.
+  reply the file "page.html" filled with values.
+  for every n in notes
+    reply "<p><a href=\"/notes/" and then the id of n and then "\">" and then the text of n as html and then "</a></p>".
+  that's all.
+  reply "</body></html>".
+that's all.
+
+when someone posts to "/add"
+  if the form field "text" trimmed is "", go to "/".
+  otherwise
+    run the query "insert into notes (text) values (?)" on db with the form field "text" trimmed.
+    add 1 to their added.
+    go to "/".
+  that's all.
+that's all.
+
+when someone opens "/notes/{id}"
+  run the query "select id, text from notes where id = ?" on db with the form field "id" as a number and remember the rows as rows.
+  set found to rows as a list of notes.
+  if the number of items in found is 0, reply "There is no such note.".
+  otherwise reply item 1 of found as json.
+that's all.

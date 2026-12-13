@@ -1,0 +1,44 @@
+Note: accounts: sign up, sign in and sign out. Passwords are kept only as hashes (PBKDF2-SHA256 with
+Note: a random salt), and "their" memory is tied to a cookie with a random id.
+Note: run it with "plain run accounts.eng" and open http://localhost:8080
+
+set db to "accounts.db".
+run the query "create table if not exists people (name text primary key, hash text)" on db.
+a person has a name (text) and a hash (text).
+
+when someone opens "/"
+  if their user is "", reply "<p>Hello, guest. <a href=\"/signup\">Sign up</a> or <a href=\"/signin\">sign in</a>.</p>".
+  otherwise reply "<p>Hello, " and then their user as html and then ". <a href=\"/signout\">Sign out</a></p>".
+that's all.
+
+when someone posts to "/signup"
+  set name to the form field "name" trimmed.
+  set password to the form field "password".
+  run the query "select name, hash from people where name = ?" on db with name and remember the rows as rows.
+  if name is "" or the number of letters in password is less than 8
+    reply "<p>A name and a password of at least 8 letters, please.</p>".
+  otherwise, if the number of items in (rows as a list of persons) is more than 0
+    reply "<p>That name is taken.</p>".
+  otherwise
+    run the query "insert into people (name, hash) values (?, ?)" on db with name and password hashed as a password.
+    set their user to name.
+    go to "/".
+  that's all.
+that's all.
+
+when someone posts to "/signin"
+  set name to the form field "name" trimmed.
+  run the query "select name, hash from people where name = ?" on db with name and remember the rows as rows.
+  set found to rows as a list of persons.
+  if the number of items in found is 1 and the form field "password" matches the password hash the hash of item 1 of found
+    set their user to name.
+    go to "/".
+  otherwise
+    reply "<p>Wrong name or password.</p>".
+  that's all.
+that's all.
+
+when someone opens "/signout"
+  set their user to "".
+  go to "/".
+that's all.

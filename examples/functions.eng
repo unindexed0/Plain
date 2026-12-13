@@ -1,0 +1,36 @@
+Note: functions are values. Make them, keep them in names and lists, pass them around.
+
+set doubler to a function that turns x into x times 2.
+set adder to a function that takes x and y and gives back x plus y.
+say doubler applied to 21.
+say adder applied to 2 and 3.
+
+Note: a function value copies the names it uses when it is made.
+set rate to 10.
+set taxed to a function that turns price into price + price * rate / 100.
+set rate to 50.
+say taxed applied to 200.
+
+Note: a function that takes a function.
+to find the filter of some things by a test
+  give back every t in the things where the test applied to t.
+that's all.
+set scores to 72, 45, 90, 38 and 81.
+say the filter of scores by a function that turns s into s is at least 50.
+say the filter of ("ant", "bee" and "cow") by a function that turns w into w starts with "b".
+
+Note: a function that makes functions.
+to find the multiplier by a factor, give back a function that turns x into x times the factor.
+set triple to the multiplier by 3.
+say triple applied to 7.
+
+Note: a list of steps, run one after another.
+set steps to (a function that turns x into x plus 1), (a function that turns x into x times x) and doubler.
+set value to 3.
+for every step in steps
+  set value to the step applied to value.
+  say "now" and then value.
+that's all.
+
+say (doubler applied to s) for every s in scores.
+say doubler.

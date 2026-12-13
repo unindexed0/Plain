@@ -1,0 +1,22 @@
+Note: numbers written the way people read them.
+
+set visitors to 1234567.
+say visitors with thousands separators.
+say 98765.4321 with thousands separators.
+say -1234 with thousands separators.
+say 1234567.5 dollars with thousands separators.
+
+say 0.425 as a percent.
+say 1 as a percentage.
+say (37 / 40.0) as a percent.
+
+say 512 as bytes.
+say 1536 as bytes.
+say 3221225472 as bytes.
+
+say visitors in compact form.
+say 950 in compact form.
+say 4200 in compact form.
+say 7300000000 in short form.
+
+say "Storage used: " and then (3221225472 as bytes) and then ".".

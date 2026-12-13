@@ -1,0 +1,495 @@
+/* SQLite: "run the query "..." on "app.db" with a and b and remember the rows as rows". */
+#define PL_WITH_SQLITE
+#include "libs.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "json.h"
+
+/* values: one slot per "?" in the query; descs: their type codes, separated by commas */
+static int have_sqlite;
+static pthread_once_t db_once = PTHREAD_ONCE_INIT;
+static void db_start(void) { have_sqlite = pl_load_sqlite(); }
+
+static pthread_mutex_t database_lock = PTHREAD_MUTEX_INITIALIZER;
+static char *database_paths[64];
+static int database_count;
+
+static void track_database(const char *file) {
+    if (!*file || !strcmp(file, ":memory:")) return;
+    pthread_mutex_lock(&database_lock);
+    int i = 0;
+    while (i < database_count && strcmp(database_paths[i], file)) i++;
+    if (i == database_count && database_count < 64) database_paths[database_count++] = pl_strdup(file);
+    pthread_mutex_unlock(&database_lock);
+}
+
+int pl_databases_healthy(void) {
+    char *paths[64];
+    pthread_mutex_lock(&database_lock);
+    int n = database_count;
+    memcpy(paths, database_paths, (size_t)n * sizeof *paths);
+    pthread_mutex_unlock(&database_lock);
+    for (int i = 0; i < n; i++) {
+        sqlite3 *db = NULL;
+        sqlite3_stmt *st = NULL;
+        int ok = sqlite3_open_v2(paths[i], &db, 1, NULL) == SQLITE_OK;  /* SQLITE_OPEN_READONLY */
+        if (ok) {
+            sqlite3_busy_timeout(db, 100);
+            ok = sqlite3_prepare_v2(db, "PRAGMA schema_version", -1, &st, NULL) == SQLITE_OK &&
+                 sqlite3_step(st) == SQLITE_ROW;
+        }
+        if (st) sqlite3_finalize(st);
+        if (db) sqlite3_close(db);
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+char *pl_db_query(const char *db, const char *sql, List *values, const char *descs) {
+    pthread_once(&db_once, db_start);
+    if (!have_sqlite) pl_fail_kind("database", PL_NO_SQLITE);
+    sqlite3 *h;
+    sqlite3_stmt *st = NULL;
+    char err[1024];
+    if (sqlite3_open(nz(db), &h) != SQLITE_OK) {
+        snprintf(err, sizeof err, "%s", sqlite3_errmsg(h));
+        sqlite3_close(h);
+        pl_fail_kind("database", "The database said: %s.", err);
+    }
+    track_database(nz(db));
+    sqlite3_busy_timeout(h, 10000); /* rules run at the same time: wait for another's write, up to 10 seconds */
+    if (sqlite3_prepare_v2(h, nz(sql), -1, &st, NULL) != SQLITE_OK) goto failed;
+    const char *d = descs;
+    for (int64_t i = 0; i < pl_list_len(values); i++) {
+        int64_t v = values->items[i];
+        int k = (int)i + 1;
+        if (*d == 's') sqlite3_bind_text(st, k, nz((const char *)(intptr_t)v), -1, SQLITE_TRANSIENT);
+        else if (*d == 'f') {
+            double x;
+            memcpy(&x, &v, sizeof x);
+            sqlite3_bind_double(st, k, x);
+        } else if (*d == 'C') sqlite3_bind_double(st, k, (double)v / pl_money_scale(d));
+        else sqlite3_bind_int64(st, k, *d == 'b' ? (v != 0) : v);
+        d = pl_skip_desc(d);
+        if (*d == ',') d++;
+    }
+    Buf b = {0};
+    buf_putc(&b, '[');
+    int rows = 0, rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        buf_puts(&b, rows++ ? ", {" : "{");
+        int n = sqlite3_column_count(st);
+        for (int c = 0; c < n; c++) {
+            if (c) buf_puts(&b, ", ");
+            json_text(&b, sqlite3_column_name(st, c));
+            buf_puts(&b, ": ");
+            switch (sqlite3_column_type(st, c)) {
+            case SQLITE_INTEGER: {
+                char tmp[32];
+                snprintf(tmp, sizeof tmp, "%lld", (long long)sqlite3_column_int64(st, c));
+                buf_puts(&b, tmp);
+                break;
+            }
+            case SQLITE_FLOAT: json_float(&b, sqlite3_column_double(st, c)); break;
+            case SQLITE_TEXT: json_text(&b, (const char *)sqlite3_column_text(st, c)); break;
+            default: buf_puts(&b, "null");
+            }
+        }
+        buf_putc(&b, '}');
+    }
+    if (rc != SQLITE_DONE) goto failed;
+    buf_putc(&b, ']');
+    sqlite3_finalize(st);
+    sqlite3_close(h);
+    return buf_take(&b);
+failed:
+    snprintf(err, sizeof err, "%s", sqlite3_errmsg(h));
+    sqlite3_finalize(st);
+    sqlite3_close(h);
+    pl_fail_kind("database", "The database said: %s.", err);
+}
+
+/* ── Kinds kept in a database by themselves: "the app keeps shards in the database "ops.db"." ──
+   The list is a table with a row for each thing and a column for each field, and two columns of its own: _id and
+   "_order" (where the thing is in the list). At the start the rows are read back (pl_db_rows); when a rule ends,
+   pl_db_keep compares the list with what was written last time and writes only the rows that changed, in one
+   transaction: things added at the end are inserted, a thing taken out is deleted, a changed thing is updated in
+   place (its _id stays). A field the kind gained becomes a new column (old rows read it as empty); a field the kind
+   lost keeps its column and values, which are read again if the field comes back. Texts and numbers are kept as
+   SQLite values; yes/no, lists and things inside things as JSON (a BLOB), so nothing is read back as the wrong type. */
+
+typedef struct {
+    int64_t id;
+    double order;
+    char *json; /* the thing as JSON when it was last written; NULL right after reading (not compared yet) */
+} Row;
+
+typedef struct {
+    char *file, *table;
+    Row *rows;
+    int n, cap;
+    char **cols;
+    int ncols, colcap;
+} Kept;
+
+static Kept *kept;
+static int nkept;
+static pthread_mutex_t kept_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static Kept *kept_of(const char *file, const char *table) {
+    for (int i = 0; i < nkept; i++)
+        if (!strcmp(kept[i].file, file) && !strcmp(kept[i].table, table)) return &kept[i];
+    kept = realloc(kept, (size_t)(nkept + 1) * sizeof *kept);
+    Kept *k = &kept[nkept++];
+    memset(k, 0, sizeof *k);
+    k->file = strdup(file);
+    k->table = strdup(table);
+    return k;
+}
+
+static void kept_row(Kept *k, int64_t id, double order, char *json) {
+    if (k->n == k->cap) {
+        k->cap = k->cap ? k->cap * 2 : 16;
+        k->rows = realloc(k->rows, (size_t)k->cap * sizeof *k->rows);
+    }
+    k->rows[k->n++] = (Row){id, order, json};
+}
+
+static int kept_has_col(Kept *k, const char *name) {
+    for (int i = 0; i < k->ncols; i++)
+        if (!strcmp(k->cols[i], name)) return 1;
+    return 0;
+}
+
+static void kept_col(Kept *k, const char *name) {
+    if (k->ncols == k->colcap) {
+        k->colcap = k->colcap ? k->colcap * 2 : 8;
+        k->cols = realloc(k->cols, (size_t)k->colcap * sizeof *k->cols);
+    }
+    k->cols[k->ncols++] = strdup(name);
+}
+
+static void quoted(Buf *b, const char *name) {
+    buf_putc(b, '"');
+    for (const char *p = name; *p; p++) {
+        if (*p == '"') buf_putc(b, '"');
+        buf_putc(b, *p);
+    }
+    buf_putc(b, '"');
+}
+
+static _Noreturn void kept_fail(sqlite3 *h, sqlite3_stmt *st) {
+    char err[1024];
+    snprintf(err, sizeof err, "%s", sqlite3_errmsg(h));
+    if (st) sqlite3_finalize(st);
+    sqlite3_close(h);
+    pthread_mutex_unlock(&kept_lock);
+    pl_fail_kind("database", "The database said: %s.", err);
+}
+
+static sqlite3 *kept_open(const char *file) {
+    pthread_once(&db_once, db_start);
+    if (!have_sqlite) {
+        pthread_mutex_unlock(&kept_lock);
+        pl_fail_kind("database", PL_NO_SQLITE);
+    }
+    sqlite3 *h;
+    if (sqlite3_open(file, &h) != SQLITE_OK) kept_fail(h, NULL);
+    track_database(file);
+    sqlite3_busy_timeout(h, 10000);
+    return h;
+}
+
+static void kept_run(sqlite3 *h, const char *sql) {
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(h, sql, -1, &st, NULL) != SQLITE_OK) kept_fail(h, st);
+    int rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+    }
+    if (rc != SQLITE_DONE) kept_fail(h, st);
+    sqlite3_finalize(st);
+}
+
+static const char *skip_ws(const char *p) {
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    return p;
+}
+
+/* The members of a JSON object: calls back with each key, its value and the value as written. */
+typedef void (*Member)(void *ctx, const char *key, J *v, const char *raw, size_t n);
+static void members(const char *text, Member f, void *ctx) {
+    const char *p = skip_ws(text);
+    if (*p != '{') return;
+    p = skip_ws(p + 1);
+    while (*p && *p != '}') {
+        J *key = jparse(p);
+        p = skip_ws(jparse_end());
+        if (!key || key->type != J_STR || *p != ':') {
+            jfree(key);
+            return;
+        }
+        const char *start = skip_ws(p + 1);
+        J *v = jparse(start);
+        const char *end = jparse_end();
+        if (!v) {
+            jfree(key);
+            return;
+        }
+        f(ctx, key->s, v, start, (size_t)(end - start));
+        jfree(key);
+        jfree(v);
+        p = skip_ws(end);
+        if (*p == ',') p = skip_ws(p + 1);
+    }
+}
+
+typedef struct {
+    Kept *k;
+    sqlite3 *h;
+    sqlite3_stmt *st;
+    Buf *sql;
+    int count, slot;
+} Writing;
+
+static void add_column(void *ctx, const char *key, J *v, const char *raw, size_t n) {
+    (void)v, (void)raw, (void)n;
+    Writing *w = ctx;
+    if (!strcmp(key, "_id") || !strcmp(key, "_order") || kept_has_col(w->k, key)) return;
+    Buf b = {0};
+    buf_puts(&b, "ALTER TABLE ");
+    quoted(&b, w->k->table);
+    buf_puts(&b, " ADD COLUMN ");
+    quoted(&b, key);
+    kept_run(w->h, buf_take(&b));
+    kept_col(w->k, key);
+}
+
+static void name_column(void *ctx, const char *key, J *v, const char *raw, size_t n) {
+    (void)v, (void)raw, (void)n;
+    Writing *w = ctx;
+    if (!strcmp(key, "_id") || !strcmp(key, "_order")) return;
+    if (w->count++) buf_puts(w->sql, ", ");
+    quoted(w->sql, key);
+    if (w->slot) buf_puts(w->sql, " = ?"); /* an update: "name" = ? */
+}
+
+static void bind_value(void *ctx, const char *key, J *v, const char *raw, size_t n) {
+    Writing *w = ctx;
+    if (!strcmp(key, "_id") || !strcmp(key, "_order")) return;
+    int at = ++w->slot;
+    if (v->type == J_STR) sqlite3_bind_text(w->st, at, v->s, -1, SQLITE_TRANSIENT);
+    else if (v->type == J_NUM && v->is_float) sqlite3_bind_double(w->st, at, v->d);
+    else if (v->type == J_NUM) sqlite3_bind_int64(w->st, at, v->i);
+    else if (v->type == J_NULL) sqlite3_bind_null(w->st, at);
+    else sqlite3_bind_blob(w->st, at, raw, (int)n, SQLITE_TRANSIENT); /* yes/no, a list, a thing: JSON */
+}
+
+static void kept_step(Writing *w) {
+    if (sqlite3_step(w->st) != SQLITE_DONE) kept_fail(w->h, w->st);
+    sqlite3_finalize(w->st);
+    w->st = NULL;
+}
+
+static void update_row(Writing *w, int64_t id, const char *json) {
+    Buf sql = {0};
+    buf_puts(&sql, "UPDATE ");
+    quoted(&sql, w->k->table);
+    buf_puts(&sql, " SET ");
+    w->sql = &sql, w->count = 0, w->slot = 1;
+    members(json, name_column, w);
+    if (!w->count) return;
+    buf_puts(&sql, " WHERE _id = ?");
+    if (sqlite3_prepare_v2(w->h, buf_take(&sql), -1, &w->st, NULL) != SQLITE_OK) kept_fail(w->h, w->st);
+    w->slot = 0;
+    members(json, bind_value, w);
+    sqlite3_bind_int64(w->st, w->slot + 1, id);
+    kept_step(w);
+}
+
+static int64_t insert_row(Writing *w, double order, const char *json) {
+    Buf sql = {0};
+    buf_puts(&sql, "INSERT INTO ");
+    quoted(&sql, w->k->table);
+    buf_puts(&sql, " (\"_order\"");
+    w->sql = &sql, w->count = 1, w->slot = 0;
+    members(json, name_column, w);
+    buf_puts(&sql, ") VALUES (?");
+    for (int i = 1; i < w->count; i++) buf_puts(&sql, ", ?");
+    buf_puts(&sql, ")");
+    if (sqlite3_prepare_v2(w->h, buf_take(&sql), -1, &w->st, NULL) != SQLITE_OK) kept_fail(w->h, w->st);
+    sqlite3_bind_double(w->st, 1, order);
+    w->slot = 1;
+    members(json, bind_value, w);
+    kept_step(w);
+    return (int64_t)sqlite3_last_insert_rowid(w->h);
+}
+
+static void delete_row(Writing *w, int64_t id) {
+    Buf sql = {0};
+    buf_puts(&sql, "DELETE FROM ");
+    quoted(&sql, w->k->table);
+    buf_puts(&sql, " WHERE _id = ?");
+    if (sqlite3_prepare_v2(w->h, buf_take(&sql), -1, &w->st, NULL) != SQLITE_OK) kept_fail(w->h, w->st);
+    sqlite3_bind_int64(w->st, 1, id);
+    kept_step(w);
+}
+
+/* The rows of the table, as a JSON list of things in their order; "" when the table is new (the program's own
+   first things are kept then). */
+char *pl_db_rows(const char *file, const char *table) {
+    file = nz(file), table = nz(table);
+    pthread_mutex_lock(&kept_lock);
+    Kept *k = kept_of(file, table);
+    for (int i = 0; i < k->n; i++) free(k->rows[i].json);
+    k->n = 0;
+    sqlite3 *h = kept_open(file);
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(h, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", -1, &st, NULL) !=
+        SQLITE_OK)
+        kept_fail(h, st);
+    sqlite3_bind_text(st, 1, table, -1, SQLITE_TRANSIENT);
+    int found = sqlite3_step(st) == SQLITE_ROW;
+    sqlite3_finalize(st);
+    Buf sql = {0};
+    if (!found) {
+        buf_puts(&sql, "CREATE TABLE ");
+        quoted(&sql, table);
+        buf_puts(&sql, " (_id INTEGER PRIMARY KEY, \"_order\" REAL NOT NULL)");
+        kept_run(h, buf_take(&sql));
+        sqlite3_close(h);
+        pthread_mutex_unlock(&kept_lock);
+        return pl_strdup("");
+    }
+    buf_puts(&sql, "SELECT * FROM ");
+    quoted(&sql, table);
+    buf_puts(&sql, " ORDER BY \"_order\", _id");
+    if (sqlite3_prepare_v2(h, buf_take(&sql), -1, &st, NULL) != SQLITE_OK) kept_fail(h, st);
+    int n = sqlite3_column_count(st), idc = -1, orderc = -1;
+    for (int c = 0; c < n; c++) {
+        const char *name = sqlite3_column_name(st, c);
+        if (!strcmp(name, "_id")) idc = c;
+        else if (!strcmp(name, "_order")) orderc = c;
+        else if (!kept_has_col(k, name)) kept_col(k, name);
+    }
+    Buf b = {0};
+    buf_putc(&b, '[');
+    int rows = 0, rc;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        buf_puts(&b, rows++ ? ", {" : "{");
+        int fields = 0;
+        for (int c = 0; c < n; c++) {
+            int type = sqlite3_column_type(st, c);
+            if (c == idc || c == orderc || type == SQLITE_NULL) continue;
+            if (fields++) buf_puts(&b, ", ");
+            json_text(&b, sqlite3_column_name(st, c));
+            buf_puts(&b, ": ");
+            if (type == SQLITE_INTEGER) {
+                char tmp[32];
+                snprintf(tmp, sizeof tmp, "%lld", (long long)sqlite3_column_int64(st, c));
+                buf_puts(&b, tmp);
+            } else if (type == SQLITE_FLOAT) json_float(&b, sqlite3_column_double(st, c));
+            else if (type == SQLITE_TEXT) json_text(&b, (const char *)sqlite3_column_text(st, c));
+            else buf_put(&b, sqlite3_column_blob(st, c), (size_t)sqlite3_column_bytes(st, c));
+        }
+        buf_putc(&b, '}');
+        kept_row(k, idc >= 0 ? (int64_t)sqlite3_column_int64(st, idc) : rows,
+                 orderc >= 0 ? sqlite3_column_double(st, orderc) : rows, NULL);
+    }
+    if (rc != SQLITE_DONE) kept_fail(h, st);
+    buf_putc(&b, ']');
+    sqlite3_finalize(st);
+    sqlite3_close(h);
+    pthread_mutex_unlock(&kept_lock);
+    return buf_take(&b);
+}
+
+/* The things of a JSON list, each as written. */
+static char **split_items(const char *json, int *count) {
+    char **out = NULL;
+    int n = 0, cap = 0;
+    const char *p = skip_ws(nz(json));
+    if (*p == '[') {
+        p = skip_ws(p + 1);
+        while (*p && *p != ']') {
+            J *v = jparse(p);
+            const char *end = jparse_end();
+            if (!v) break;
+            jfree(v);
+            if (n == cap) {
+                cap = cap ? cap * 2 : 16;
+                out = realloc(out, (size_t)cap * sizeof *out);
+            }
+            out[n++] = strndup(p, (size_t)(end - p));
+            p = skip_ws(end);
+            if (*p == ',') p = skip_ws(p + 1);
+        }
+    }
+    *count = n;
+    return out;
+}
+
+static int same(const char *a, const char *b) { return a && b && !strcmp(a, b); }
+
+/* Write what changed in the list since it was read or written last. */
+int64_t pl_db_keep(const char *file, const char *table, const char *json) {
+    file = nz(file), table = nz(table);
+    pthread_mutex_lock(&kept_lock);
+    Kept *k = kept_of(file, table);
+    int m;
+    char **items = split_items(json, &m);
+    int fresh = k->n > 0 && !k->rows[0].json;
+    if (fresh && k->n == m) { /* just read back: these are the same things */
+        for (int i = 0; i < m; i++) k->rows[i].json = items[i];
+        free(items);
+        pthread_mutex_unlock(&kept_lock);
+        return 0;
+    }
+    int n = k->n, pre = 0, post = 0;
+    while (pre < n && pre < m && same(k->rows[pre].json, items[pre])) pre++;
+    while (post < n - pre && post < m - pre && same(k->rows[n - 1 - post].json, items[m - 1 - post])) post++;
+    if (pre == n && pre == m) {
+        for (int i = 0; i < m; i++) free(items[i]);
+        free(items);
+        pthread_mutex_unlock(&kept_lock);
+        return 0;
+    }
+    int olds = n - pre - post, news = m - pre - post, both = olds < news ? olds : news;
+    Writing w = {k, kept_open(file), NULL, NULL, 0, 0};
+    kept_run(w.h, "BEGIN IMMEDIATE");
+    for (int i = pre; i < pre + news; i++) members(items[i], add_column, &w);
+    Row *rows = malloc((size_t)(m ? m : 1) * sizeof *rows);
+    for (int i = 0; i < pre; i++) rows[i] = k->rows[i];
+    for (int i = 0; i < both; i++) { /* changed in place */
+        Row *r = &k->rows[pre + i];
+        update_row(&w, r->id, items[pre + i]);
+        free(r->json);
+        rows[pre + i] = (Row){r->id, r->order, items[pre + i]};
+        items[pre + i] = NULL;
+    }
+    for (int i = both; i < olds; i++) { /* taken out */
+        delete_row(&w, k->rows[pre + i].id);
+        free(k->rows[pre + i].json);
+    }
+    double before = pre + both > 0 ? rows[pre + both - 1].order : 0;
+    int has_after = post > 0;
+    double after = has_after ? k->rows[n - post].order : 0;
+    for (int i = both; i < news; i++) { /* added */
+        double order = has_after ? (before + after) / 2 : before + 1;
+        int64_t id = insert_row(&w, order, items[pre + i]);
+        rows[pre + i] = (Row){id, order, items[pre + i]};
+        items[pre + i] = NULL;
+        before = order;
+    }
+    for (int i = 0; i < post; i++) rows[pre + news + i] = k->rows[n - post + i];
+    for (int i = 0; i < m; i++) free(items[i]);
+    free(items);
+    kept_run(w.h, "COMMIT");
+    sqlite3_close(w.h);
+    free(k->rows);
+    k->rows = rows, k->n = m, k->cap = m ? m : 1;
+    pthread_mutex_unlock(&kept_lock);
+    return 0;
+}

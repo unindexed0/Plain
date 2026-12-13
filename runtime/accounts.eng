@@ -1,0 +1,73 @@
+Note: what "the app has accounts" adds to an app, written in Plain. Both compilers read it after that sentence.
+Note: the first account gets the first role the app names, every later one the last.
+
+an account has an email, a password hash and a role.
+
+on the "Sign in" screen
+  show a heading "Sign in".
+  if their email is not ""
+    say "You are signed in as" and then their email and then ".".
+    show a button "Sign out".
+  otherwise
+    show a text box "Email" as their login, required.
+    show a password box "Password" as their password, required.
+    show a button "Sign in".
+    show a link "Create an account" to the "Sign up" screen.
+  that's all.
+that's all.
+
+on the "Sign up" screen
+  show a heading "Create an account".
+  show a text box "Email" as their newemail, required, like "\\s*[^@\\s]+@[^@\\s]+\\.[^@\\s]+\\s*",
+    or say "Write an email like ana@example.com.".
+  show a password box "Password" as their newpassword, required, from 8 to 200 letters,
+    or say "A password has at least 8 letters.".
+  show a button "Create account".
+  show a link "I have an account" to the "Sign in" screen.
+that's all.
+
+when someone taps "Sign in"
+  set their login to their login trimmed in lowercase.
+  set their email to "".
+  set their found to 0.
+  for every account in the accounts where the email of account is their login
+    set their found to 1.
+    if their password matches the password hash (the password hash of account)
+      set their email to the email of account.
+      set their role to the role of account.
+    that's all.
+  that's all.
+  Note: an email without an account takes as long as a wrong password, so the time tells nothing.
+  if their found is 0 and their password matches the password hash "{unknown}", set their found to 2.
+  if their email is "", show a popup "The email or the password is wrong.".
+  otherwise
+    start a new visit.
+    if their destination is "", set their destination to "/".
+    go to their destination.
+    set their destination to "".
+  that's all.
+that's all.
+
+when someone taps "Create account"
+  set their newemail to their newemail trimmed in lowercase.
+  if (every account in the accounts where the email of account is their newemail) is not empty
+    show a popup "There is already an account with this email: sign in.".
+  otherwise
+    set their role to "{role}".
+    if the accounts are empty, set their role to "{first role}".
+    add a new account with email their newemail, password hash (their newpassword hashed as a password) and
+      role their role to the accounts.
+    set their email to their newemail.
+    start a new visit.
+    if their destination is "", set their destination to "/".
+    go to their destination.
+    set their destination to "".
+  that's all.
+that's all.
+
+when someone taps "Sign out"
+  set their email to "".
+  set their role to "".
+  start a new visit.
+  go to the "Sign in" screen.
+that's all.

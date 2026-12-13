@@ -1,0 +1,11 @@
+{
+  "comments": {"lineComment": "#"},
+  "brackets": [["(", ")"]],
+  "autoClosingPairs": [{"open": "(", "close": ")"}, {"open": "\"", "close": "\"", "notIn": ["string"]}],
+  "surroundingPairs": [["(", ")"], ["\"", "\""]],
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*(to |if |otherwise|for every |while |as long as |repeat |do the following|try the following|if something goes wrong|when someone )(?!.*[,:.]\\s*\\S).*$",
+    "decreaseIndentPattern": "^\\s*(that's all|that is all|done|end|otherwise|if something goes wrong)\\b"
+  },
+  "wordPattern": "[A-Za-z_][A-Za-z0-9_'-]*"
+}

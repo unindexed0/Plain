@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playground · Plain</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  body { display: flex; flex-direction: column; height: 100vh; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 28px; border-bottom: 1px solid var(--line); }
+  .bar .status { color: var(--soft); font-size: 14px; margin-left: auto; }
+  .panes { flex: 1; display: grid; grid-template-columns: 1fr 1fr; min-height: 0; }
+  .panes > div { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+  .label { font-size: 13px; color: var(--soft); padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--tint); }
+  textarea { flex: 1; border: 0; padding: 14px; resize: none; background: var(--paper); color: var(--ink); line-height: 1.5; outline: none; }
+  #input { flex: 0 0 90px; border-top: 1px solid var(--line); }
+  #output { flex: 1; margin: 0; border: 0; border-radius: 0; white-space: pre-wrap; overflow: auto; }
+  #output .error { color: var(--bad); }
+  #output .note { color: var(--soft); }
+  @media (max-width: 800px) { .panes { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="name" href="/">Plain</a>
+  <nav><a class="here" href="/playground">Playground</a><a href="/guide">Guide</a><a href="/spec">Reference</a></nav>
+</header>
+<div class="bar">
+  <button id="run" class="main" title="Ctrl+Enter">Run</button>
+  <button id="check">Check</button>
+  <button id="explain">Explain</button>
+  <button id="stop" disabled>Stop</button>
+  <select id="examples" aria-label="Examples"><option value="">Examples…</option></select>
+  <button id="share">Copy link</button>
+  <span class="status" id="status">Ready.</span>
+</div>
+<div class="panes">
+  <div>
+    <div class="label">program.eng</div>
+    <textarea id="source" spellcheck="false" wrap="off" aria-label="The program">say "Hello, world".
+set name to "Ana".
+say "Hi" and then name and then "!".
+</textarea>
+    <div class="label">What the program reads when it asks (one answer per line)</div>
+    <textarea id="input" spellcheck="false" aria-label="Input"></textarea>
+  </div>
+  <div>
+    <div class="label">Output</div>
+    <pre id="output"></pre>
+  </div>
+</div>
+<script src="/playground.js"></script>
+</body>
+</html>

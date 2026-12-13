@@ -1,0 +1,27 @@
+Note: values that may be nothing, and kinds that are one of a few others.
+
+a contact has a name, a phone (text or nothing) and an age (number or nothing).
+
+set ana to a new contact with name "Ana" and phone "+7 701 000 00 00".
+set bob to a new contact with name "Bob" and age 41.
+for every person in (ana and bob)
+  say the name of person and then ":" and then the phone of person and then "," and then the age of person.
+  if the phone of person is nothing, say "  no phone, write a letter instead".
+  say "  next year:" and then ((the age of person defaulting to 0) plus 1).
+that's all.
+say (bob as json) and then ("{\"name\": \"Eve\", \"phone\": null}" as a contact).
+
+Note: a payment is exactly one of these. A command for payments must handle every one of them,
+Note: or the program does not compile.
+a card has a number (text) and an amount (decimal).
+a cash has an amount (decimal).
+a transfer has an iban and an amount (decimal).
+a payment is either a card, a cash or a transfer.
+
+to describe a card, say "card ending" and then (letters 13 to 16 of the number of the card).
+to describe a cash, say "cash".
+to describe a transfer, say "transfer from" and then the iban of the transfer.
+
+set payments to (a new card with number "4000123412341234" and amount 12.5) and
+  (a new cash with amount 3.0) and (a new transfer with iban "KZ00 1234" and amount 100.0).
+for every payment in payments, describe payment.

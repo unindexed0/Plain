@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.ll
+build/
+*-memory.json
+*.tmp
+todo.txt
+*.db
+.env
+.env.*
+bot.env
+dispatch-sessions.json
+habits.json
+studio.json
+team.json
+.plain-uploads/
+.plain-outbox/

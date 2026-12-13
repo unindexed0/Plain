@@ -1,0 +1,4 @@
+/* The app's own style: it comes after the built-in one, so anything here wins. */
+h1 { font-size: 34px; letter-spacing: -0.02em; }
+img { width: 64px; height: 64px; border-radius: 16px; }
+.stat b { color: var(--accent); font-size: 28px; }

@@ -1,0 +1,30 @@
+Note: a to-do list as an app: pages built from sentences, a form, a database, and a list per visitor.
+Note: on a phone, open it and choose "Add to Home Screen": it opens like an app.
+Note: run it with "plain run todo.eng" and open http://localhost:8080
+
+set db to "todo.db".
+run the query "create table if not exists tasks (id integer primary key, owner integer, text text)" on db.
+a task has an id (number), an owner (number) and a text (text).
+
+when someone opens "/"
+  if their number is 0, set their number to a random number from 1 to 1000000000.
+  run the query "select id, owner, text from tasks where owner = ? order by id" on db with their number and remember the rows as rows.
+  set tasks to rows as a list of tasks.
+  set texts to the text of t for every t in tasks.
+  reply a page titled "To do" with a heading saying "To do"
+    and then a list showing texts
+    and then (a form sending to "/add" with a text field named "task" and then a button saying "Add")
+    and then a link saying "Clear the list" to "/clear".
+that's all.
+
+when someone posts to "/add"
+  if the form field "task" trimmed is not ""
+    run the query "insert into tasks (owner, text) values (?, ?)" on db with their number and the form field "task" trimmed.
+  that's all.
+  go to "/".
+that's all.
+
+when someone opens "/clear"
+  run the query "delete from tasks where owner = ?" on db with their number.
+  go to "/".
+that's all.

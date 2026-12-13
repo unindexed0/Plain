@@ -1,0 +1,6 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>{{title}}</title></head>
+<body>
+<h1>{{title}}</h1>
+<p>{{count}} notes. You have added {{yours}}.</p>
+<form method="post" action="/add"><input type="hidden" name="_csrf" value="{{csrf}}"><input name="text"> <button>Add</button></form>

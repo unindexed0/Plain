@@ -1,0 +1,22 @@
+Note: decimal numbers are fast but not exact: 0.1 + 0.2 is not 0.3.
+Note: "exactly" makes an exact number. It stays exact through + - * / and powers, and it is
+Note: printed in full when it has an end, or as a fraction when it does not.
+
+if 0.1 + 0.2 is not 0.3, say "Decimal numbers: 0.1 + 0.2 is not 0.3, it is a tiny bit more.".
+if 0.1 exactly + 0.2 exactly is 0.3 exactly, say "Exact numbers: 0.1 + 0.2 is exactly 0.3.".
+
+set price to 1999.
+set discount to price * 0.1 exactly.
+say "10% of 1999 is" and then discount and then ", rounded:" and then discount rounded.
+
+set third to 1 exactly / 3.
+say "One third is" and then third and then ", about" and then third with 4 decimals.
+say "Three thirds make" and then third * 3.
+
+set total to 0.
+for every part in (0.1 exactly, 0.25 exactly and 0.65 exactly), add part to total.
+say "The parts add up to" and then total.
+if total is 1, say "exactly one".
+
+set rate to "2.5" exactly.
+say "From text:" and then rate and then "as a decimal:" and then rate as a decimal.

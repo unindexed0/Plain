@@ -1,0 +1,26 @@
+Note: Tip, a calculator that splits a bill. It shows a light theme, a style of its own and a picture,
+Note: both from the folder "public".
+
+the app is called "Tip".
+the app uses a light theme with the accent color "#0ea5e9".
+the app uses the style "look.css".
+serve the files in the folder "public".
+
+when someone opens the app, set their percent to 15.
+
+on the "Tip" screen
+  show a picture "logo.svg" as decoration.
+  show a heading "Split the bill".
+  show a decimal box "Bill" as their bill.
+  show a number box "Tip, %" as their percent.
+  show a number box "People" as their people.
+  show a button "Work it out".
+  if their people is more than 0
+    set share to (their bill times (1 plus (their percent / 100.0))) / their people.
+    show a stat "Each pays" with share with 2 decimals.
+  that's all.
+that's all.
+
+when someone taps "Work it out"
+  if their people is 0, show a popup "How many people?".
+that's all.

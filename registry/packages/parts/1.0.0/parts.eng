@@ -1,0 +1,54 @@
+Note: parts: ready parts for the screens of an app: a page top, a summary of numbers, facts, steps, a list, a tally and a share.
+
+Note: show a page top with "Shards" and "Every shard in every zone.": the heading of a screen with a line under it.
+to show a page top with a headline and a note
+  show a heading headline.
+  say note.
+that's all.
+
+Note: show a number summary of their sizes: how many there are, the total, the average, the lowest and the highest.
+to show a number summary of some numbers
+  if the numbers are empty
+    say "No numbers yet".
+  otherwise
+    side by side
+      show a stat "Count" with the number of items in the numbers.
+      show a stat "Total" with the sum of the numbers with thousands separators.
+      show a stat "Average" with the average of the numbers with 1 decimal.
+      show a stat "Lowest" with the smallest of the numbers with thousands separators.
+      show a stat "Highest" with the largest of the numbers with thousands separators.
+    that's all.
+  that's all.
+that's all.
+
+Note: show a fact list of ("Zone" and "Owner") and ("eu-west" and "Ana"): each name with its value.
+to show a fact list of some names and some values
+  for every n from 1 to the number of items in the names, show a stat (item n of the names) with (item n of the values).
+that's all.
+
+Note: show a step list of ("Pick a zone", "Name the shard" and "Create it"): the steps, numbered.
+to show a step list of some steps
+  for every n from 1 to the number of items in the steps, say n and then "." and then item n of the steps.
+that's all.
+
+Note: show a bullet list of their notes: each one on its own line, with a dot.
+to show a bullet list of some entries
+  for every entry in the entries, say "•" and then entry.
+that's all.
+
+Note: show a tally of (the state of s for every s in their shards): how many times each one comes, side by side.
+to show a tally of some values
+  set seen to an empty list.
+  for every v in the values
+    if seen contains v, skip to the next one.
+    add v to seen.
+  that's all.
+  side by side
+    for every v in seen, show a stat v with the number of items in (every w in the values where w is v).
+  that's all.
+that's all.
+
+Note: show a share of 3 out of 8 titled "Healthy": a ring filled 3 / 8 with the label under it.
+to show a share of a part out of a whole titled a label
+  show a progress ring of part out of whole with the label label.
+that's all.

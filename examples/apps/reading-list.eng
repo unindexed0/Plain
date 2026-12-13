@@ -1,0 +1,21 @@
+the app is called "Reading List".
+the app uses a light theme with the accent color violet.
+
+a book has a title.
+the app keeps books in the database "reading-list.db".
+add a new book with title "The Hobbit" to the books.
+add a new book with title "Piranesi" to the books.
+
+on the "Books" screen
+  show a heading "Reading List".
+  show a text box "Book title" as their draft, required.
+  show a button "Add book".
+  for every book in the books, show a card with the title of book.
+that's all.
+
+when someone taps "Add book"
+  add a new book with title their draft to the books.
+  set their draft to "".
+that's all.
+
+the app answers "/api/books" with the books as json.

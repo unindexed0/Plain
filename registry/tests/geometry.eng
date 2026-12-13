@@ -1,0 +1,10 @@
+use "../packages/geometry/1.0.0/geometry.eng".
+
+set origin to the point at 0 and 0.
+say the distance from origin to (the point at 3 and 4).
+set figures to (a new circle with centre origin and radius 1.0) and
+  (a new rectangle with corner origin, width 2.0 and height 3.0) and
+  (a new triangle with first corner origin, second corner (the point at 4 and 0) and third corner (the point at 0 and 3)).
+for every shape in figures
+  say (the area of shape) with 2 decimals and then "and" and then (the perimeter of shape) with 2 decimals.
+that's all.

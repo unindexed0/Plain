@@ -1,0 +1,23 @@
+Note: JSON of a shape nobody declared, read by paths. Items of a list count from 1.
+
+set reply to "{\"city\": \"Lisbon\", \"current\": {\"temp\": 21.5, \"wind\": 3},
+  \"days\": [{\"date\": \"2026-12-01\", \"max\": 4, \"rain\": false},
+  {\"date\": \"2026-12-02\", \"max\": -2, \"rain\": true}],
+  \"alerts\": []}".
+
+say "Weather in" and then the text at the path "city" in reply and then ":" and then
+  the decimal at the path "current.temp" in reply and then "degrees.".
+say "The fields are" and then the keys at the path "" in reply and then ".".
+
+for every day in the items at the path "days" in reply
+  set note to "dry".
+  if the yes or no at the path "rain" in day, set note to "rain".
+  say the text at the path "date" in day and then ": up to" and then the number at the path "max" in day and then
+    "," and then note.
+that's all.
+
+say "The second day as JSON:" and then the json at the path "days.2" in reply.
+say "Alerts:" and then the number of items in (the items at the path "alerts" in reply).
+
+if the shape at the path "current.humidity" in reply is "missing", say "No humidity in this reply.".
+try to say the number at the path "current.temp" in reply, and if that fails, say the error kind and then ":" and then the error.

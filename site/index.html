@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plain: describe the product, and that description is the program</title>
+<meta name="description" content="Write what an app is (its screens, what they show, what a tap does) in plain English sentences, and that text compiles. No model at build time and no guessing: a sentence that can mean two things is an error.">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="name" href="/">Plain</a>
+  <nav><a href="/playground">Playground</a><a href="/guide">Guide</a><a href="/spec">Reference</a></nav>
+</header>
+<main class="text">
+  <h1>Describe the product. That description is the program.</h1>
+  <p class="lead">You already describe software in English: to a colleague, in a spec, in a prompt for a model. In
+    Plain that description is what compiles. Write what the app is (its screens, what is on them, what a tap does)
+    and run it. No model at build time and no guessing: the same text gives the same app every time.</p>
+  <p><a class="button main" href="/guide">Read the guide</a>
+     <a class="button" href="/playground">Open the playground</a></p>
+
+  <div class="code"><pre>the app is called "Fit".
+the app uses a dark theme with the accent color neon green.
+the navigation bar has "Dashboard", "Add Workout" and "Analytics".
+
+a workout has a name, a category, a duration (number), calories (number) and a time.
+
+on the "Dashboard" screen
+  show a heading "Welcome back," and then their nickname.
+  set burned to the sum of (the calories of w for every w in their workouts).
+  show a progress ring of burned out of their goal with the label "kcal burned today".
+  show a title "Recent Workouts".
+  for every workout in their workouts
+    show a card with the name of workout, the time of workout and the calories of workout and then "kcal".
+  that's all.
+that's all.
+
+on the "Add Workout" screen
+  show a text box "Workout Name" as their entry.
+  show a choice "Category" of "Cardio", "Strength" and "Flexibility" as their category.
+  show a number box "Duration (min)" as their minutes.
+  show a number box "Calories Burned" as their burn.
+  show a button "Save Workout".
+that's all.
+
+when someone taps "Save Workout"
+  if their entry is "", show a popup "Please name the workout.".
+  otherwise
+    add a new workout with name their entry, category their category, duration their minutes,
+      calories their burn and time (the current moment written in the format "hh:mm") to their workouts.
+    show a popup "Workout saved successfully".
+    go to the "Dashboard" screen.
+  that's all.
+that's all.</pre></div>
+  <p>The full fitness tracker is in <code>examples/apps/fitness.eng</code>. <code>plain run fitness.eng</code> serves it to a computer or a phone, where it can be added to the
+    home screen; <code>plain build</code> makes one native program of it.</p>
+  <div class="shots">
+    <img src="/pictures/fitness-dashboard.png" alt="The Dashboard screen: a progress ring and the recent workouts">
+    <img src="/pictures/fitness-add.png" alt="The Add Workout screen: a form">
+    <img src="/pictures/fitness-saved.png" alt="After saving: a popup and the new workout">
+    <img src="/pictures/fitness-analytics.png" alt="The Analytics screen: totals by category">
+  </div>
+
+  <h2>Why the description should be the code</h2>
+  <p>With a model writing the code, the text a person really writes and checks is the description. Today it is a
+    prompt: it is not kept, two runs of it give two different programs, and nothing tells you which of its sentences
+    were understood the way you meant. Plain keeps the description and makes it exact.</p>
+  <div class="code"><pre>program.eng, line 2:
+This sentence can mean 2 different things:
+  1) say 1 plus (2 times 3)
+  2) say (1 plus 2) times 3
+Please add brackets or rewrite it so that only one reading is possible.</pre></div>
+
+  <div class="cards">
+    <div><h3>The text is the app</h3><p>Nothing is generated from it and thrown away. Change a sentence and the app
+      changes in that one place.</p></div>
+    <div><h3>The compiler never guesses</h3><p>Every reading of a sentence is found; a sentence with two meanings is
+      an error that lists both.</p></div>
+    <div><h3>You see how it was read</h3><p><code>plain explain</code> prints every sentence back with brackets, and
+      for an app the pages and forms each screen became.</p></div>
+    <div><h3>Mistakes caught before running</h3><p>A button that does nothing, a screen that doesn't exist, a value
+      used as two types, money that isn't rounded: compile errors in plain words.</p></div>
+    <div><h3>A whole language underneath</h3><p>Kinds of things, lists, functions, exact money, dates, JSON, HTTP,
+      databases, parallel work, compiled through LLVM: as fast as C on numbers and calls.</p></div>
+    <div><h3>Words frozen by edition</h3><p>The vocabulary belongs to an edition (2026). A description that compiles
+      today means the same in five years.</p></div>
+  </div>
+
+  <h2>For agents</h2>
+  <p>A model can write the description and a person can review it sentence by sentence. <code>plain check
+    program.eng --json</code> answers in one line of JSON. <code>plain mcp</code> is a Model Context
+    Protocol server with <code>plain_check</code>, <code>plain_explain</code>, <code>plain_run</code> and
+    <code>plain_guide</code>. The <a href="/guide">guide</a> teaches a model to write Plain, apps included.</p>
+
+  <h2>Not only apps</h2>
+  <p>The same sentences describe a command-line tool or a site. Programs without screens run right here in the
+    playground.</p>
+  <div class="code"><pre>a book has a title, an author, a year and a rating.
+
+set books to an empty list.
+add a new book with title "Dune", author "Frank Herbert", year 1965 and rating 4.5 to books.
+add a new book with title "Emma", author "Jane Austen", year 1815 and rating 4.0 to books.
+
+sort books by year.
+for every book in books, say the title of book and then "(" and then the year of book and then ")".
+say "Best rated:" and then the title of (the book in books with the highest rating).</pre>
+    <button class="try">Try it</button></div>
+
+  <h2>Install</h2>
+  <p>Use the install command in the latest GitHub release notes. Plain comes with its own C compiler and garbage collector.</p>
+  <p>Then <code>plain run app.eng</code> and open <code>http://localhost:8080</code>.</p>
+</main>
+<footer>Plain is licensed under MIT or Apache 2.0. The playground compiles your program on the server and runs it in
+  your browser.</footer>
+<script>
+  for (const button of document.querySelectorAll(".code .try")) {
+    button.addEventListener("click", () => {
+      const code = button.parentElement.querySelector("pre").textContent;
+      location.href = "/playground#code=" + encodeURIComponent(code);
+    });
+  }
+</script>
+</body>
+</html>

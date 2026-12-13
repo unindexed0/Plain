@@ -1,0 +1,24 @@
+name: Suggest a Plain phrase
+description: Share an English sentence you wanted to use in a Plain program.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: sentence
+    attributes:
+      label: What would you write in Plain?
+      description: Include the sentence and any surrounding lines it depends on.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: meaning
+    attributes:
+      label: What should the program do?
+      description: Explain the intended behavior and where it would be useful.
+    validations:
+      required: true
+  - type: textarea
+    id: existing
+    attributes:
+      label: What happens today?
+      description: Include the output of plain check or plain explain if you tried the sentence.

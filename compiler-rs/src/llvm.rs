@@ -1,0 +1,2944 @@
+//! Core IR -> LLVM IR text, linked with the runtime (and Boehm GC) into a native executable.
+//! Mirrors plainc/llvm.py and produces the same text.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use indexmap::IndexMap;
+
+use crate::core::*;
+use crate::pyfmt::basename;
+use crate::syntax::{EngError, Res};
+use crate::types::{float, ratio_t, text_t, Ty, Types};
+
+const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
+
+pub const RUNTIME: [(&str, &str); 23] = [
+    ("python.c", include_str!("../../runtime/python.c")),
+    ("crypto.c", include_str!("../../runtime/crypto.c")),
+    ("wasm/sjlj.c", include_str!("../../runtime/wasm/sjlj.c")),
+    ("wasm/gc.h", include_str!("../../runtime/wasm/gc.h")),
+    ("wasm/pthread.h", include_str!("../../runtime/wasm/pthread.h")),
+    ("wasm/setjmp.h", include_str!("../../runtime/wasm/setjmp.h")),
+    ("web.c", include_str!("../../runtime/web.c")),
+    ("db.c", include_str!("../../runtime/db.c")),
+    ("core.c", include_str!("../../runtime/core.c")),
+    ("debug.c", include_str!("../../runtime/debug.c")),
+    ("text.c", include_str!("../../runtime/text.c")),
+    ("pattern.c", include_str!("../../runtime/pattern.c")),
+    ("time.c", include_str!("../../runtime/time.c")),
+    ("jsonpath.c", include_str!("../../runtime/jsonpath.c")),
+    ("list.c", include_str!("../../runtime/list.c")),
+    ("map.c", include_str!("../../runtime/map.c")),
+    ("files.c", include_str!("../../runtime/files.c")),
+    ("json.c", include_str!("../../runtime/json.c")),
+    ("net.c", include_str!("../../runtime/net.c")),
+    ("telegram.c", include_str!("../../runtime/telegram.c")),
+    ("json.h", include_str!("../../runtime/json.h")),
+    ("plain_rt.h", include_str!("../../runtime/plain_rt.h")),
+    ("libs.h", include_str!("../../runtime/libs.h")),
+];
+const CORE_SOURCES: [&str; 10] = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c"];
+
+fn llt(t: &Ty) -> &'static str {
+    let n = t.name();
+    if n.starts_with("Kind:") {
+        return "ptr";
+    }
+    if n.starts_with("Money:") {
+        return "i64";
+    }
+    if n.starts_with("Exact:") {
+        return "{i64, i64}";
+    }
+    match n {
+        "Int" => "i64",
+        "Float" => "double",
+        "Bool" => "i1",
+        "Nothing" => "void",
+        _ => "ptr",
+    }
+}
+
+/// Whole numbers and money both live in an i64.
+fn int_like(t: &Ty) -> bool {
+    t.name() == "Int" || t.name().starts_with("Money:")
+}
+
+fn san(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || c == '.' || c == '_' { c } else { '_' }).collect()
+}
+
+fn fconst(x: f64) -> String {
+    format!("0x{:016X}", x.to_bits())
+}
+
+struct Fn {
+    header: String,
+    lines: Vec<String>,
+    allocas: Vec<String>,
+    tmp: usize,
+    terminated: bool,
+    loops: Vec<(String, String, usize)>, // (continue label, break label, "try" depth at the loop)
+    tries: usize,                        // how many "try" blocks the code being emitted is inside
+    volatile: bool,                      // the function has "try": keep variables in memory across longjmp
+}
+
+impl Fn {
+    fn new(header: String) -> Fn {
+        Fn { header, lines: vec![], allocas: vec![], tmp: 0, terminated: false, loops: vec![], tries: 0, volatile: false }
+    }
+    fn text(&self) -> String {
+        let mut v = vec![format!("{} {{", self.header), "entry:".to_string()];
+        v.extend(self.allocas.iter().cloned());
+        v.extend(self.lines.iter().cloned());
+        v.push("}".into());
+        v.join("\n")
+    }
+}
+
+struct Gen<'a> {
+    prog: Vec<S>,
+    types: &'a Types,
+    file: String,
+    strings: IndexMap<String, String>,
+    lbl: usize,
+    f: Fn,
+    users: HashMap<String, usize>,
+    globals: Vec<(String, String, Ty)>,
+    main_locals: HashSet<String>,
+    builders: HashSet<(String, String)>,
+    extra: Vec<String>,
+    cdecls: IndexMap<String, String>, // C functions the program calls: symbol -> declaration
+    links: Vec<String>,               // their libraries
+    one_file: bool,
+    sig: Option<Sig>,
+    kinds: Vec<i32>,                  // what each rule of a site may change (core::rule_kinds)
+    temps: Vec<(String, String, Ty)>, // each request's own names: locals of the rules
+    temp_names: HashSet<String>,
+    debug: Option<Vec<(String, String)>>,
+}
+
+impl<'a> Gen<'a> {
+    fn new(prog: &[S], types: &'a Types, file: &str) -> Gen<'a> {
+        let all = walk(prog);
+        let users = types.variables("user").into_iter().enumerate().map(|(k, (name, _, _))| (name, k)).collect();
+        let mut globals = types.variables("global");
+        let web = is_web(prog);
+        let temp_list = if web { rule_temporaries(prog) } else { vec![] };
+        let kinds = if web { rule_kinds(prog, &temp_list) } else { vec![] };
+        let temp_names: HashSet<String> = temp_list.into_iter().collect();
+        let temps: Vec<(String, String, Ty)> = globals.iter().filter(|g| temp_names.contains(&g.0)).cloned().collect();
+        globals.retain(|g| !temp_names.contains(&g.0));
+        let mut builders = HashSet::new();
+        for s in &all {
+            if let St::AddTo { target, kind, .. } = &s.k {
+                if kind.borrow().as_str() == "text" {
+                    if let Some(v) = target.var() {
+                        builders.insert((v.scope.clone(), v.name.clone()));
+                    }
+                }
+            }
+        }
+        let files: HashSet<String> = all.iter().map(|s| basename(if s.file.is_empty() { file } else { &s.file })).collect();
+        let mut g = Gen {
+            prog: prog.to_vec(),
+            types,
+            file: file.to_string(),
+            strings: IndexMap::new(),
+            lbl: 0,
+            f: Fn::new(String::new()),
+            users,
+            globals,
+            main_locals: HashSet::new(),
+            builders,
+            extra: vec![],
+            cdecls: IndexMap::new(),
+            links: vec![],
+            one_file: files.len() <= 1, // then the file name is set once, at start-up
+            sig: None,
+            kinds,
+            temps,
+            temp_names,
+            debug: None,
+        };
+        g.main_locals = g.private_globals();
+        g
+    }
+
+    /// Top-level variables that no function and no bot rule touches: they become locals of main,
+    /// so LLVM can keep them in registers.
+    fn private_globals(&self) -> HashSet<String> {
+        if self.prog.iter().any(|s| matches!(s.k, St::Handler { .. } | St::Persist(_))) {
+            return HashSet::new();
+        }
+        let mut used = HashSet::new();
+        for s in &self.prog {
+            if let St::FuncDef(sig) = &s.k {
+                var_names(&sig.body.borrow(), &mut used);
+            }
+        }
+        self.globals.iter().map(|g| g.0.clone()).filter(|n| !used.contains(n)).collect()
+    }
+
+    fn debug_setup(&mut self) {
+        let Some(lines) = self.debug.clone() else { return };
+        let mut readings = Vec::new();
+        for (source, reading) in lines {
+            let source = self.string(&source);
+            let reading = self.string(&reading);
+            readings.push(format!("{{ptr, ptr}} {{ptr {source}, ptr {reading}}}"));
+        }
+        let mut names = Vec::new();
+        for (name, _, ty) in self.globals.clone() {
+            let slot = format!("@g.{}", san(&name));
+            let desc = self.desc(&ty);
+            let name = self.string(&name);
+            names.push(format!("{{ptr, ptr, ptr}} {{ptr {name}, ptr {desc}, ptr {slot}}}"));
+        }
+        self.extra.push(format!("@pl.debug.lines = private constant [{} x {{ptr, ptr}}] [{}]",
+                                readings.len(), readings.join(", ")));
+        self.extra.push(format!("@pl.debug.globals = private constant [{} x {{ptr, ptr, ptr}}] [{}]",
+                                names.len(), names.join(", ")));
+        self.call("void", "pl_debug_begin", &format!("ptr @pl.debug.lines, i32 {}, ptr @pl.debug.globals, i32 {}",
+                                                    readings.len(), names.len()));
+    }
+
+    fn debug_frame(&mut self, sig: &Sig, locals: &IndexMap<String, Ty>) {
+        if self.debug.is_none() { return; }
+        let row = "{ptr, ptr, ptr}";
+        let ty = format!("[{} x {row}]", locals.len());
+        self.alloca("%debug.locals", &ty);
+        for (i, (name, t)) in locals.iter().enumerate() {
+            let address = format!("%l.{}", san(name));
+            let label = self.string(name);
+            let desc = self.desc(t);
+            for (j, ptr) in [label, desc, address].iter().enumerate() {
+                let field = self.t();
+                self.emit(format!("{field} = getelementptr {ty}, ptr %debug.locals, i32 0, i32 {i}, i32 {j}"));
+                self.emit(format!("store ptr {ptr}, ptr {field}"));
+            }
+        }
+        let function = self.string(&sig.display);
+        self.call("void", "pl_debug_enter", &format!("ptr {function}, ptr %debug.locals, i32 {}", locals.len()));
+    }
+
+    fn debug_leave(&mut self) {
+        if self.debug.is_some() {
+            self.call("void", "pl_debug_leave", "");
+        }
+    }
+
+    // ── emitting ──
+
+    fn t(&mut self) -> String {
+        self.f.tmp += 1;
+        format!("%t{}", self.f.tmp)
+    }
+
+    fn label(&mut self, hint: &str) -> String {
+        self.lbl += 1;
+        format!("{}.{}", hint, self.lbl)
+    }
+
+    fn emit(&mut self, s: impl Into<String>) {
+        let mut s = s.into();
+        if self.f.terminated {
+            let l = self.label("dead");
+            self.start(&l);
+        }
+        if self.f.volatile {
+            if s.contains(" = load ") {
+                s = s.replacen(" = load ", " = load volatile ", 1);
+            } else if let Some(rest) = s.strip_prefix("store ") {
+                s = format!("store volatile {}", rest);
+            }
+        }
+        self.f.lines.push(format!("  {}", s));
+    }
+
+    fn start(&mut self, label: &str) {
+        if !self.f.terminated {
+            self.f.lines.push(format!("  br label %{}", label));
+        }
+        self.f.lines.push(format!("{}:", label));
+        self.f.terminated = false;
+    }
+
+    fn term(&mut self, s: impl Into<String>) {
+        self.emit(s);
+        self.f.terminated = true;
+    }
+
+    fn alloca(&mut self, name: &str, ty: &str) {
+        self.f.allocas.push(format!("  {} = alloca {}", name, ty));
+    }
+
+    // ── helpers ──
+
+    fn ty(&self, e: &Expr) -> Ty {
+        self.types.of(e)
+    }
+
+    fn string(&mut self, s: &str) -> String {
+        if let Some(g) = self.strings.get(s) {
+            return g.clone();
+        }
+        let g = format!("@.s{}", self.strings.len());
+        self.strings.insert(s.to_string(), g.clone());
+        g
+    }
+
+    fn call(&mut self, ret: &str, func: &str, args: &str) -> String {
+        if ret == "{i64, i64}" {
+            // a pair comes back through memory the function is given (as on every platform)
+            let slot = self.t();
+            self.alloca(&slot, ret);
+            self.emit(format!("call void @{}_to(ptr {}{}{})", func, slot, if args.is_empty() { "" } else { ", " }, args));
+            let r = self.t();
+            self.emit(format!("{} = load {}, ptr {}", r, ret, slot));
+            return r;
+        }
+        if ret == "void" {
+            self.emit(format!("call void @{}({})", func, args));
+            return String::new();
+        }
+        let r = self.t();
+        self.emit(format!("{} = call {} @{}({})", r, ret, func, args));
+        r
+    }
+
+    fn truthy(&mut self, func: &str, args: &str) -> String {
+        let r = self.call("i32", func, args);
+        let b = self.t();
+        self.emit(format!("{} = icmp ne i32 {}, 0", b, r));
+        b
+    }
+
+    fn conv(&mut self, v: String, src: &Ty, dst: &Ty) -> String {
+        if dst.name() == "Maybe" && src.name() != "Maybe" {
+            // a value goes where it may also be nothing
+            let inner = dst.arg(0).clone();
+            let v = self.conv(v, src, &inner);
+            if llt(&inner) == "ptr" {
+                return v;
+            }
+            let slot = self.to_slot(v, &inner);
+            return self.call("ptr", "pl_box", &format!("i64 {}", slot));
+        }
+        if src.name() == "Int" && dst.name() == "Float" {
+            let r = self.t();
+            self.emit(format!("{} = sitofp i64 {} to double", r, v));
+            return r;
+        }
+        if src.name() == "Int" && dst.name() == "Ratio" {
+            return self.call("ptr", "pl_ratio_from_int", &format!("i64 {}", v));
+        }
+        v
+    }
+
+    fn to_slot(&mut self, v: String, t: &Ty) -> String {
+        if int_like(t) {
+            return v;
+        }
+        let r = self.t();
+        match t.name() {
+            "Float" => self.emit(format!("{} = bitcast double {} to i64", r, v)),
+            "Bool" => self.emit(format!("{} = zext i1 {} to i64", r, v)),
+            _ => self.emit(format!("{} = ptrtoint ptr {} to i64", r, v)),
+        }
+        r
+    }
+
+    fn from_slot(&mut self, v: String, t: &Ty) -> String {
+        if int_like(t) {
+            return v;
+        }
+        let r = self.t();
+        match t.name() {
+            "Float" => self.emit(format!("{} = bitcast i64 {} to double", r, v)),
+            "Bool" => self.emit(format!("{} = trunc i64 {} to i1", r, v)),
+            _ => self.emit(format!("{} = inttoptr i64 {} to ptr", r, v)),
+        }
+        r
+    }
+
+    fn zero(&mut self, t: &Ty) -> String {
+        match t.name() {
+            "Int" => "0".into(),
+            "Float" => fconst(0.0),
+            "Bool" => "false".into(),
+            "Text" => self.string(""),
+            n if n.starts_with("Kind:") => "null".into(),
+            n if n.starts_with("Money:") => "0".into(),
+            "Function" | "Job" | "Maybe" => "null".into(),
+            "Ratio" => self.call("ptr", "pl_ratio_from_int", "i64 0"),
+            "List" => {
+                let d = self.desc(t.arg(0));
+                self.call("ptr", "pl_list_of", &format!("ptr {}", d))
+            }
+            _ => {
+                let text_keys = t.arg(0).name() == "Text";
+                self.call("ptr", "pl_map_new", &format!("i32 {}", if text_keys { 1 } else { 0 }))
+            }
+        }
+    }
+
+    fn desc(&mut self, t: &Ty) -> String {
+        let d = self.types.desc(t);
+        self.string(&d)
+    }
+
+    fn addr(&mut self, v: &VarRef) -> String {
+        match v.scope.as_str() {
+            "global" if self.debug.is_none() && self.temp_names.contains(&v.name) => format!("%r.{}", san(&v.name)),
+            "global" => {
+                if self.main_locals.contains(&v.name) {
+                    format!("%m.{}", san(&v.name))
+                } else {
+                    format!("@g.{}", san(&v.name))
+                }
+            }
+            "local" => format!("%l.{}", san(&v.name)),
+            _ => {
+                let k = self.users[&v.name];
+                self.call("ptr", "pl_user_slot", &format!("i32 {}", k))
+            }
+        }
+    }
+
+    // ── expressions ──
+
+    /// share=false: the value is only looked at right away (printed, compared, measured), so a text
+    /// that is being built in place may stay unshared.
+    fn expr(&mut self, e: &E) -> Res<String> {
+        self.expr_s(e, true)
+    }
+
+    fn expr_s(&mut self, e: &E, share: bool) -> Res<String> {
+        let t = self.ty(e);
+        Ok(match &e.k {
+            Ex::Num(n) => n.to_string(),
+            Ex::Dec(x) => fconst(*x),
+            Ex::Text(s) => self.string(s),
+            Ex::Truth => "true".into(),
+            Ex::Var(v) => {
+                let a = self.addr(v);
+                let r = self.t();
+                self.emit(format!("{} = load {}, ptr {}", r, llt(&t), a));
+                if share && self.builders.contains(&(v.scope.clone(), v.name.clone())) {
+                    self.call("void", "pl_text_share", &format!("ptr {}", r));
+                }
+                r
+            }
+            Ex::Msg => self.call("ptr", "pl_msg_text", ""),
+            Ex::Name => self.call("ptr", "pl_msg_name", ""),
+            Ex::MsgNum => self.call("i64", "pl_msg_number", ""),
+            Ex::IsNum => self.truthy("pl_msg_is_number", ""),
+            Ex::Random(lo, hi) => {
+                let (lo, hi) = (self.expr(lo)?, self.expr(hi)?);
+                self.call("i64", "pl_random", &format!("i64 {}, i64 {}", lo, hi))
+            }
+            Ex::OneOf(items) => {
+                let mut vals = Vec::new();
+                for x in items {
+                    let v = self.expr(x)?;
+                    let xt = self.ty(x);
+                    vals.push(self.conv(v, &xt, &t));
+                }
+                let idx = self.call("i64", "pl_random", &format!("i64 0, i64 {}", vals.len() - 1));
+                let mut acc = vals[vals.len() - 1].clone();
+                for k in (0..vals.len() - 1).rev() {
+                    let (c, r) = (self.t(), self.t());
+                    self.emit(format!("{} = icmp eq i64 {}, {}", c, idx, k));
+                    self.emit(format!("{} = select i1 {}, {} {}, {} {}", r, c, llt(&t), vals[k], llt(&t), acc));
+                    acc = r;
+                }
+                acc
+            }
+            Ex::RandomItem(items) => {
+                let l = self.expr(items)?;
+                let s = self.call("i64", "pl_list_random", &format!("ptr {}", l));
+                self.from_slot(s, &t)
+            }
+            Ex::Concat(parts) => {
+                let mut vals = Vec::new();
+                for x in parts {
+                    let xt = self.ty(x);
+                    vals.push((xt, self.expr_s(x, false)?));
+                }
+                self.call("void", "pl_cat_begin", "");
+                for (pt, v) in vals {
+                    self.out_value("cat", v, &pt);
+                }
+                self.call("ptr", "pl_cat_end", "")
+            }
+            Ex::ListLit(items) => {
+                let el = t.arg(0).clone();
+                let d = self.desc(&el);
+                let lst = self.call("ptr", "pl_list_of", &format!("ptr {}", d));
+                for x in items {
+                    let v = self.expr(x)?;
+                    let xt = self.ty(x);
+                    let v = self.conv(v, &xt, &el);
+                    let v = self.to_slot(v, &el);
+                    self.call("void", "pl_list_add", &format!("ptr {}, i64 {}", lst, v));
+                }
+                lst
+            }
+            Ex::EmptyMap => self.zero(&t),
+            Ex::Bin(..) => self.arith(e, &t)?,
+            Ex::Cmp { .. } => self.compare(e)?,
+            Ex::Logic(..) => self.logic(e)?,
+            Ex::Index { container, index, kind } => {
+                let c = self.expr(container)?;
+                let i = match index {
+                    Some(i) => self.expr(i)?,
+                    None => "-1".into(),
+                };
+                if kind.borrow().as_str() == "text" {
+                    return Ok(self.call("ptr", "pl_text_char", &format!("ptr {}, i64 {}", c, i)));
+                }
+                if index.is_none() {
+                    let s = self.call("i64", "pl_list_get", &format!("ptr {}, i64 {}", c, i));
+                    return Ok(self.from_slot(s, &t));
+                }
+                let r = self.t();
+                let p = self.item_ptr(&c, &i);
+                self.emit(format!("{} = load i64, ptr {}", r, p));
+                self.from_slot(r, &t)
+            }
+            Ex::Slice(c, a, b) => {
+                let (c, a, b) = (self.expr(c)?, self.expr(a)?, self.expr(b)?);
+                let func = if t.name() == "Text" { "pl_text_slice" } else { "pl_list_slice" };
+                self.call("ptr", func, &format!("ptr {}, i64 {}, i64 {}", c, a, b))
+            }
+            Ex::Lookup { or_zero, .. } => {
+                let s = self.lookup_slot(e, *or_zero)?;
+                self.from_slot(s, &t)
+            }
+            Ex::Call { .. } => self.call_fn(e)?,
+            Ex::Builtin(..) => self.builtin(e, &t)?,
+            Ex::Nothing => "null".into(),
+            Ex::ErrorText => self.call("ptr", "pl_error_text", ""),
+            Ex::IsKind(x, kind) => {
+                let o = self.expr(x)?;
+                self.truthy("pl_is_kind", &format!("ptr {}, i32 {}", o, kind.id.get()))
+            }
+            Ex::FromJson(x, Spec::Kind(kind), cast) if cast.get() => {
+                let o = self.expr(x)?;
+                let what = self.string(&en(x));
+                self.call("ptr", "pl_as_kind", &format!("ptr {}, i32 {}, ptr {}", o, kind.id.get(), what))
+            }
+            Ex::FromJson(x, _, _) => {
+                let v = self.expr(x)?;
+                let d = self.desc(&t);
+                let s = self.call("i64", "pl_from_json", &format!("ptr {}, ptr {}", v, d));
+                self.from_slot(s, &t)
+            }
+            Ex::Comprehension { var, items, expr, cond } => {
+                let it = self.expr(items)?;
+                let el = self.ty(items).arg(0).clone();
+                let out_t = t.arg(0).clone();
+                let d = self.desc(&out_t);
+                let out = self.call("ptr", "pl_list_of", &format!("ptr {}", d));
+                let (var, expr, cond) = (var.clone(), expr.clone(), cond.clone());
+                let out2 = out.clone();
+                self.each_item(&it, &el, &var.clone(), &mut |g: &mut Gen, nxt: &str| -> Res<()> {
+                    if let Some(c) = &cond {
+                        let cv = g.expr(c)?;
+                        let take = g.label("each.take");
+                        g.term(format!("br i1 {}, label %{}, label %{}", cv, take, nxt));
+                        g.start(&take);
+                    }
+                    let v = match &expr {
+                        Some(x) => {
+                            let v = g.expr(x)?;
+                            let xt = g.ty(x);
+                            g.conv(v, &xt, &out_t)
+                        }
+                        None => g.expr(&var)?,
+                    };
+                    let v = g.to_slot(v, &out_t);
+                    g.call("void", "pl_list_add", &format!("ptr {}, i64 {}", out2, v));
+                    Ok(())
+                })?;
+                out
+            }
+            Ex::BestBy { var, items, key, largest } => {
+                let it = self.expr(items)?;
+                let (keys, kt) = self.keys_of(&it, &t, var, key)?;
+                let d = self.desc(&kt);
+                let best = self.call("i64", "pl_list_best", &format!("ptr {}, ptr {}, ptr {}, i32 {}", it, keys, d, *largest as i32));
+                self.from_slot(best, &t)
+            }
+            Ex::Field { obj, field, kind, .. } => {
+                let o = self.expr(obj)?;
+                let k = kind.borrow().clone().unwrap();
+                let fi = k.fields.iter().position(|f| f == field).unwrap();
+                let s = self.call("i64", "pl_obj_get", &format!("ptr {}, i32 {}, i32 {}", o, k.id.get(), fi));
+                self.from_slot(s, &t)
+            }
+            Ex::Lambda { name, captures, .. } => {
+                let env = self.call("ptr", "pl_alloc", &format!("i64 {}", 8 * (captures.len() + 1)));
+                self.emit(format!("store ptr @plain.{}, ptr {}", san(name), env));
+                for (k, (_, outer)) in captures.iter().enumerate() {
+                    let v = self.expr(outer)?;
+                    let ot = self.ty(outer);
+                    let v = self.to_slot(v, &ot);
+                    let p = self.t();
+                    self.emit(format!("{} = getelementptr inbounds i64, ptr {}, i64 {}", p, env, k + 1));
+                    self.emit(format!("store i64 {}, ptr {}", v, p));
+                }
+                env
+            }
+            Ex::Apply { .. } => self.apply(e)?,
+            Ex::Background(work) => {
+                let (name, captures) = match &work.k {
+                    Ex::Lambda { name, captures, .. } => (name.clone(), captures.clone()),
+                    _ => unreachable!(),
+                };
+                let env = self.call("ptr", "pl_alloc", &format!("i64 {}", 8 * (captures.len() + 1)));
+                self.emit(format!("store ptr @plain.{}, ptr {}", san(&name), env));
+                for (k, (_, outer)) in captures.iter().enumerate() {
+                    let ot = self.ty(outer);
+                    let v = self.expr(outer)?;
+                    let mut v = self.to_slot(v, &ot);
+                    if ["List", "Map", "Text", "Maybe"].contains(&ot.name()) || ot.name().starts_with("Kind:") {
+                        let d = self.desc(&ot);
+                        v = self.call("i64", "pl_deep_copy", &format!("i64 {}, ptr {}", v, d)); // the program goes on
+                    }
+                    let p = self.t();
+                    self.emit(format!("{} = getelementptr inbounds i64, ptr {}, i64 {}", p, env, k + 1));
+                    self.emit(format!("store i64 {}, ptr {}", v, p));
+                }
+                self.call("ptr", "pl_job_start", &format!("ptr @plain.{}.job, ptr {}", san(&name), env))
+            }
+            Ex::Await(job) => {
+                let j = self.expr(job)?;
+                let what = self.string(&en(job));
+                let slot = self.call("i64", "pl_job_wait", &format!("ptr {}, ptr {}", j, what));
+                let t = self.ty(e);
+                self.from_slot(slot, &t)
+            }
+            Ex::Foreign { name, .. } => {
+                let env = self.call("ptr", "pl_alloc", "i64 8");
+                self.emit(format!("store ptr @plain.{}, ptr {}", san(name), env));
+                env
+            }
+            Ex::ToMoney { expr, digits, source, cents, .. } => {
+                let src = source.borrow().clone();
+                if src == "written" {
+                    cents.get().to_string()
+                } else {
+                    let v = self.expr(expr)?;
+                    let scale = 10i64.pow(*digits);
+                    if src == "int" {
+                        let r = self.t();
+                        self.emit(format!("{} = mul i64 {}, {}", r, v, scale));
+                        r
+                    } else {
+                        let pair = self.call("{i64, i64}", "pl_float_ratio", &format!("double {}", v));
+                        let (n, d) = self.parts(&pair);
+                        self.call("{i64, i64}", "pl_exact_mul", &format!("i64 {}, i64 {}, i64 {}, i64 1", n, d, scale))
+                    }
+                }
+            }
+            Ex::Parallel { items, value, keep } => {
+                let it = self.expr(items)?;
+                let mut args = vec![format!("ptr {}", it)];
+                for lam in [value, keep] {
+                    match lam {
+                        None => {
+                            args.push("ptr null".into());
+                            args.push("ptr null".into());
+                        }
+                        Some(l) => {
+                            let v = self.expr(l)?;
+                            args.push(format!("ptr {}", v));
+                            if let Ex::Lambda { name, .. } = &l.k {
+                                args.push(format!("ptr @plain.{}.slot", san(name)));
+                            }
+                        }
+                    }
+                }
+                let d = self.desc(t.arg(0));
+                self.call("ptr", "pl_par_map", &format!("{}, ptr {}", args.join(", "), d))
+            }
+            Ex::New(kind, inits) => {
+                let o = self.call("ptr", "pl_obj_new", &format!("i32 {}", kind.id.get()));
+                let fields: HashMap<String, Ty> = self.types.kind_fields(kind).into_iter().collect();
+                for (key, x) in inits {
+                    let v = self.expr(x)?;
+                    let xt = self.ty(x);
+                    let v = self.conv(v, &xt, &fields[key]);
+                    let fi = kind.fields.iter().position(|f| f == key).unwrap();
+                    let s = self.to_slot(v, &fields[key]);
+                    self.call("void", "pl_obj_set", &format!("ptr {}, i32 {}, i32 {}, i64 {}", o, kind.id.get(), fi, s));
+                }
+                o
+            }
+        })
+    }
+
+    fn lookup_slot(&mut self, e: &E, create: bool) -> Res<String> {
+        let (table, key) = match &e.k {
+            Ex::Lookup { table, key, .. } => (table, key),
+            _ => unreachable!(),
+        };
+        let m = self.expr(table)?;
+        let kv = self.expr(key)?;
+        let kt = self.ty(key);
+        let k = self.to_slot(kv, &kt);
+        if create {
+            let et = self.ty(e);
+            let d = self.desc(&et);
+            return Ok(self.call("i64", "pl_map_get_or_new", &format!("ptr {}, i64 {}, ptr {}", m, k, d)));
+        }
+        let name = self.string(&en(table));
+        Ok(self.call("i64", "pl_map_get", &format!("ptr {}, i64 {}, ptr {}", m, k, name)))
+    }
+
+    fn parts(&mut self, pair: &str) -> (String, String) {
+        let (n, d) = (self.t(), self.t());
+        self.emit(format!("{} = extractvalue {{i64, i64}} {}, 0", n, pair));
+        self.emit(format!("{} = extractvalue {{i64, i64}} {}, 1", d, pair));
+        (n, d)
+    }
+
+    /// Numerator and denominator of a value taking part in exact money arithmetic.
+    fn exact_parts(&mut self, x: &E) -> Res<(String, String)> {
+        let t = self.ty(x);
+        if let Ex::Dec(v) = &x.k {
+            let (m, scale) = crate::types::decimal_parts(*v);
+            let (mut n, mut d) = if scale >= 0 { (m, 10i128.pow(scale as u32)) } else { (m * 10i128.pow((-scale) as u32), 1) };
+            let (mut a, mut b) = (n.abs(), d);
+            while b != 0 {
+                let r = a % b;
+                a = b;
+                b = r;
+            }
+            if a > 1 {
+                n /= a;
+                d /= a;
+            }
+            return Ok((n.to_string(), d.to_string()));
+        }
+        let v = self.expr(x)?;
+        if int_like(&t) {
+            return Ok((v, "1".into()));
+        }
+        if t.name() == "Float" {
+            let pair = self.call("{i64, i64}", "pl_float_ratio", &format!("double {}", v));
+            return Ok(self.parts(&pair));
+        }
+        Ok(self.parts(&v))
+    }
+
+    fn money_arith(&mut self, e: &E, kind: &str) -> Res<String> {
+        let (op, l, r) = match &e.k {
+            Ex::Bin(op, l, r) => (op.as_str(), l, r),
+            _ => unreachable!(),
+        };
+        if kind == "rational" {
+            let (lt, rt) = (self.ty(l), self.ty(r));
+            let a = self.expr(l)?;
+            let a = self.conv(a, &lt, &ratio_t());
+            if op == "^" {
+                let n = self.expr(r)?;
+                return Ok(self.call("ptr", "pl_ratio_pow", &format!("ptr {}, i64 {}", a, n)));
+            }
+            let b = self.expr(r)?;
+            let b = self.conv(b, &rt, &ratio_t());
+            let code = "+-*/".find(op).unwrap();
+            return Ok(self.call("ptr", "pl_ratio_op", &format!("ptr {}, ptr {}, i32 {}", a, b, code)));
+        }
+        if kind == "money" {
+            let (a, b) = (self.expr(l)?, self.expr(r)?);
+            let res = self.t();
+            let ins = match op {
+                "+" => "add",
+                "-" => "sub",
+                _ => "mul",
+            };
+            self.emit(format!("{} = {} i64 {}, {}", res, ins, a, b));
+            return Ok(res);
+        }
+        if kind == "ratio" {
+            let (a, b) = (self.expr(l)?, self.expr(r)?);
+            let (x, y) = (self.t(), self.t());
+            self.emit(format!("{} = sitofp i64 {} to double", x, a));
+            self.emit(format!("{} = sitofp i64 {} to double", y, b));
+            return Ok(self.call("double", "pl_fdiv", &format!("double {}, double {}", x, y)));
+        }
+        let (n1, d1) = self.exact_parts(l)?;
+        let (mut n2, d2) = self.exact_parts(r)?;
+        if op == "-" {
+            let neg = self.t();
+            self.emit(format!("{} = sub i64 0, {}", neg, n2));
+            n2 = neg;
+        }
+        Ok(match op {
+            "+" | "-" => self.call("{i64, i64}", "pl_exact_add", &format!("i64 {}, i64 {}, i64 {}, i64 {}", n1, d1, n2, d2)),
+            "*" => self.call("{i64, i64}", "pl_exact_mul", &format!("i64 {}, i64 {}, i64 {}, i64 {}", n1, d1, n2, d2)),
+            _ => self.call("{i64, i64}", "pl_exact_mul", &format!("i64 {}, i64 {}, i64 {}, i64 {}", n1, d1, d2, n2)),
+        })
+    }
+
+    fn arith(&mut self, e: &E, t: &Ty) -> Res<String> {
+        if let Some(kind) = self.types.money(e) {
+            return self.money_arith(e, &kind);
+        }
+        let (op, l, r) = match &e.k {
+            Ex::Bin(op, l, r) => (op.as_str(), l, r),
+            _ => unreachable!(),
+        };
+        let (a, b) = (self.expr(l)?, self.expr(r)?);
+        let res = self.t();
+        if t.name() == "Float" {
+            let (lt, rt) = (self.ty(l), self.ty(r));
+            let a = self.conv(a, &lt, &float());
+            let b = self.conv(b, &rt, &float());
+            if let Some(ins) = match op {
+                "+" => Some("fadd"),
+                "-" => Some("fsub"),
+                "*" => Some("fmul"),
+                _ => None,
+            } {
+                self.emit(format!("{} = {} double {}, {}", res, ins, a, b));
+                return Ok(res);
+            }
+            let func = match op {
+                "/" => "pl_fdiv",
+                "%" => "pl_fmod",
+                _ => "pl_fpow",
+            };
+            return Ok(self.call("double", func, &format!("double {}, double {}", a, b)));
+        }
+        if let Some(ins) = match op {
+            "+" => Some("add"),
+            "-" => Some("sub"),
+            "*" => Some("mul"),
+            _ => None,
+        } {
+            self.emit(format!("{} = {} i64 {}, {}", res, ins, a, b));
+            return Ok(res);
+        }
+        let func = match op {
+            "/" => "pl_div",
+            "%" => "pl_rem",
+            _ => "pl_ipow",
+        };
+        Ok(self.call("i64", func, &format!("i64 {}, i64 {}", a, b)))
+    }
+
+    fn compare(&mut self, e: &E) -> Res<String> {
+        let (op, left, right, kind) = match &e.k {
+            Ex::Cmp { op, left, right, kind } => (op.as_str(), left, right, kind.borrow().clone()),
+            _ => unreachable!(),
+        };
+        let (lt, rt) = (self.ty(left), self.ty(right));
+        let a = self.expr_s(left, false)?;
+        let b = self.expr_s(right, false)?;
+        if lt.name() == "Secret" || rt.name() == "Secret" {
+            let value = self.truthy("pl_secret_eq", &format!("ptr {}, ptr {}", a, b));
+            if op == "!=" {
+                let negated = self.t();
+                self.emit(format!("{} = xor i1 {}, true", negated, value));
+                return Ok(negated);
+            }
+            return Ok(value);
+        }
+        if op == "~=" {
+            return Ok(self.truthy("pl_text_same", &format!("ptr {}, ptr {}", a, b)));
+        }
+        if op == "starts" {
+            return Ok(self.truthy("pl_starts", &format!("ptr {}, ptr {}", a, b)));
+        }
+        if op == "password" {
+            return Ok(self.truthy("pl_password_check", &format!("ptr {}, ptr {}", a, b)));
+        }
+        if op == "pattern" || op == "pattern_in" {
+            return Ok(self.truthy("pl_pattern_match", &format!("ptr {}, ptr {}, i32 {}", a, b, (op == "pattern") as i32)));
+        }
+        if op == "contains" {
+            if kind == "text" {
+                return Ok(self.truthy("pl_contains", &format!("ptr {}, ptr {}", a, b)));
+            }
+            if kind == "list" {
+                let el = lt.arg(0).clone();
+                let v = self.conv(b, &rt, &el);
+                let v = self.to_slot(v, &el);
+                let d = self.desc(&el);
+                return Ok(self.truthy("pl_list_contains", &format!("ptr {}, i64 {}, ptr {}", a, v, d)));
+            }
+            let v = self.to_slot(b, &rt);
+            return Ok(self.truthy("pl_map_has", &format!("ptr {}, i64 {}", a, v)));
+        }
+        let r = self.t();
+        if lt.name() == "Ratio" || rt.name() == "Ratio" {
+            let a = self.conv(a, &lt, &ratio_t());
+            let b = self.conv(b, &rt, &ratio_t());
+            let c = self.call("i32", "pl_ratio_cmp", &format!("ptr {}, ptr {}", a, b));
+            let pred = match op {
+                ">" => "sgt",
+                "<" => "slt",
+                ">=" => "sge",
+                "<=" => "sle",
+                "==" => "eq",
+                _ => "ne",
+            };
+            self.emit(format!("{} = icmp {} i32 {}, 0", r, pred, c));
+            return Ok(r);
+        }
+        if (lt.name() == "Int" || lt.name() == "Float") && (lt.name() == "Float" || rt.name() == "Float") {
+            let a = self.conv(a, &lt, &float());
+            let b = self.conv(b, &rt, &float());
+            let pred = match op {
+                ">" => "ogt",
+                "<" => "olt",
+                ">=" => "oge",
+                "<=" => "ole",
+                "==" => "oeq",
+                _ => "une",
+            };
+            self.emit(format!("{} = fcmp {} double {}, {}", r, pred, a, b));
+            return Ok(r);
+        }
+        let pred = match op {
+            ">" => "sgt",
+            "<" => "slt",
+            ">=" => "sge",
+            "<=" => "sle",
+            "==" => "eq",
+            _ => "ne",
+        };
+        if lt.name() == "Text" {
+            let c = self.call("i32", "pl_text_cmp", &format!("ptr {}, ptr {}", a, b));
+            self.emit(format!("{} = icmp {} i32 {}, 0", r, pred, c));
+            return Ok(r);
+        }
+        if lt.name().starts_with("Kind:") || lt.name() == "Function" || lt.name() == "Job" || lt.name() == "Maybe" {
+            self.emit(format!("{} = icmp {} ptr {}, {}", r, pred, a, b));
+            return Ok(r);
+        }
+        if lt.name() == "List" || lt.name() == "Map" {
+            return Err(EngError::new("Lists and tables can't be compared with \"is\". Compare their items instead.", 0, ""));
+        }
+        self.emit(format!("{} = icmp {} {} {}, {}", r, pred, llt(&lt), a, b));
+        Ok(r)
+    }
+
+    fn logic(&mut self, e: &E) -> Res<String> {
+        let (op, args) = match &e.k {
+            Ex::Logic(op, args) => (op.as_str(), args),
+            _ => unreachable!(),
+        };
+        let first = self.expr(&args[0])?;
+        if op == "not" {
+            let r = self.t();
+            self.emit(format!("{} = xor i1 {}, true", r, first));
+            return Ok(r);
+        }
+        let slot = self.t().replace("%t", "%logic");
+        self.alloca(&slot, "i1");
+        self.emit(format!("store i1 {}, ptr {}", first, slot));
+        let done = self.label("logic.end");
+        for a in &args[1..] {
+            let more = self.label("logic.next");
+            let cur = self.t();
+            self.emit(format!("{} = load i1, ptr {}", cur, slot));
+            if op == "and" {
+                self.term(format!("br i1 {}, label %{}, label %{}", cur, more, done));
+            } else {
+                self.term(format!("br i1 {}, label %{}, label %{}", cur, done, more));
+            }
+            self.start(&more);
+            let v = self.expr(a)?;
+            self.emit(format!("store i1 {}, ptr {}", v, slot));
+        }
+        self.start(&done);
+        let r = self.t();
+        self.emit(format!("{} = load i1, ptr {}", r, slot));
+        Ok(r)
+    }
+
+    /// f applied to x: a function value is a pointer to its code, followed by the values it copied.
+    fn apply(&mut self, e: &E) -> Res<String> {
+        let (func, args) = match &e.k {
+            Ex::Apply { func, args } => (func, args),
+            _ => unreachable!(),
+        };
+        let fv = self.expr(func)?;
+        let ft = self.ty(func);
+        let ret = ft.arg(0).clone();
+        let mut out = Vec::new();
+        for (k, x) in args.iter().enumerate() {
+            let pt = ft.arg(k + 1).clone();
+            let v = self.expr(x)?;
+            let xt = self.ty(x);
+            let v = self.conv(v, &xt, &pt);
+            out.push(format!("{} {}", llt(&pt), v));
+        }
+        let ok = self.t();
+        self.emit(format!("{} = icmp ne ptr {}, null", ok, fv));
+        let (good, bad) = (self.label("fn.ok"), self.label("fn.none"));
+        self.term(format!("br i1 {}, label %{}, label %{}, !prof !0", ok, good, bad));
+        self.start(&bad);
+        let what = self.string(&en(func));
+        self.emit(format!("call void @pl_no_function(ptr {})", what));
+        self.term("unreachable");
+        self.start(&good);
+        let (code, r) = (self.t(), self.t());
+        self.emit(format!("{} = load ptr, ptr {}", code, fv));
+        let rest: String = out.iter().map(|a| format!(", {}", a)).collect();
+        self.emit(format!("{} = call {} {}(ptr {}{})", r, llt(&ret), code, fv, rest));
+        Ok(r)
+    }
+
+    fn call_fn(&mut self, e: &E) -> Res<String> {
+        let (func, args) = match &e.k {
+            Ex::Call { func, args } => (func.borrow().clone(), args),
+            _ => unreachable!(),
+        };
+        let pts = self.types.param_types(&func);
+        let mut out = Vec::new();
+        for (x, pt) in args.iter().zip(pts.iter()) {
+            let v = self.expr(x)?;
+            let xt = self.ty(x);
+            let v = self.conv(v, &xt, pt);
+            out.push(format!("{} {}", llt(pt), v));
+        }
+        let ret = if func.returns { llt(&self.types.ret_type(&func)) } else { "void" };
+        Ok(self.call(ret, &format!("plain.{}", func.name), &out.join(", ")))
+    }
+
+    fn builtin(&mut self, e: &E, t: &Ty) -> Res<String> {
+        let (n, args) = match &e.k {
+            Ex::Builtin(n, args) => (n.as_str(), args),
+            _ => unreachable!(),
+        };
+        let ts: Vec<Ty> = args.iter().map(|a| self.ty(a)).collect();
+        let mut vs = Vec::new();
+        for a in args {
+            vs.push(self.expr_s(a, n != "length")?);
+        }
+        let a = vs.first().cloned().unwrap_or_default();
+        let at = ts.first().cloned();
+        let atn = at.as_ref().map(|t| t.name().to_string()).unwrap_or_default();
+        let fl = float();
+        let n = if n == "chart_value" { "thousands" } else { n }; // a chart's value is written with thousands separators
+        Ok(match n {
+            "sum" | "average" if t.name() == "Ratio" => self.call("ptr", &format!("pl_ratio_{}", n), &format!("ptr {}", a)),
+            "to_exact" => match atn.as_str() {
+                "Ratio" => a,
+                "Int" => self.call("ptr", "pl_ratio_from_int", &format!("i64 {}", a)),
+                "Text" => self.call("ptr", "pl_ratio_from_text", &format!("ptr {}", a)),
+                _ => {
+                    let x = match &args[0].k {
+                        Ex::Dec(x) => *x,
+                        _ => 0.0,
+                    };
+                    match exact_of(&crate::pyfmt::float_repr(x)) {
+                        Some((num, den)) => self.call("ptr", "pl_ratio_new", &format!("i64 {}, i64 {}", num, den)),
+                        None => {
+                            self.call("void", "pl_ratio_too_large", "");
+                            "null".into()
+                        }
+                    }
+                }
+            },
+            "abs" if atn == "Ratio" => self.call("ptr", "pl_ratio_abs", &format!("ptr {}", a)),
+            "squared" if atn == "Ratio" => self.call("ptr", "pl_ratio_op", &format!("ptr {}, ptr {}, i32 2", a, a)),
+            "round" | "round_up" | "round_down" if atn == "Ratio" => {
+                let mode = ["round", "round_up", "round_down"].iter().position(|x| *x == n).unwrap();
+                self.call("i64", "pl_ratio_round", &format!("ptr {}, i32 {}", a, mode))
+            }
+            "to_int" if atn == "Ratio" => self.call("i64", "pl_ratio_to_int", &format!("ptr {}", a)),
+            "to_float" if atn == "Ratio" => self.call("double", "pl_ratio_to_float", &format!("ptr {}", a)),
+            "decimals" if atn == "Ratio" => self.call("ptr", "pl_ratio_decimals", &format!("ptr {}, i64 {}", a, vs[1])),
+            "length" => {
+                let func = match atn.as_str() {
+                    "Text" => "pl_text_len",
+                    "List" => "pl_list_len",
+                    _ => "pl_map_len",
+                };
+                self.call("i64", func, &format!("ptr {}", a))
+            }
+            "sum" => {
+                if at.as_ref().unwrap().arg(0).name() == "Float" {
+                    self.call("double", "pl_list_sum_float", &format!("ptr {}", a))
+                } else {
+                    self.call("i64", "pl_list_sum_int", &format!("ptr {}", a))
+                }
+            }
+            "average" => {
+                if t.name().starts_with("Exact:") {
+                    return Ok(self.call("{i64, i64}", "pl_money_average", &format!("ptr {}", a)));
+                }
+                let d = self.desc(at.as_ref().unwrap().arg(0));
+                self.call("double", "pl_list_average", &format!("ptr {}, ptr {}", a, d))
+            }
+            "largest" | "smallest" => {
+                let d = self.desc(at.as_ref().unwrap().arg(0));
+                let s = self.call("i64", "pl_list_extreme", &format!("ptr {}, ptr {}, i32 {}", a, d, if n == "largest" { 1 } else { 0 }));
+                self.from_slot(s, t)
+            }
+            "sqrt" => {
+                let v = self.conv(a, at.as_ref().unwrap(), &fl);
+                self.call("double", "pl_sqrt", &format!("double {}", v))
+            }
+            "abs" => {
+                if atn == "Float" {
+                    return Ok(self.call("double", "llvm.fabs.f64", &format!("double {}", a)));
+                }
+                let (neg, c, r) = (self.t(), self.t(), self.t());
+                self.emit(format!("{} = sub i64 0, {}", neg, a));
+                self.emit(format!("{} = icmp slt i64 {}, 0", c, a));
+                self.emit(format!("{} = select i1 {}, i64 {}, i64 {}", r, c, neg, a));
+                r
+            }
+            "squared" => {
+                let r = self.t();
+                self.emit(format!("{} = {} {}, {}", r, if atn == "Float" { "fmul double" } else { "mul i64" }, a, a));
+                r
+            }
+            "round" | "round_up" | "round_down" => {
+                if atn.starts_with("Exact:") {
+                    let (num, den) = self.parts(&a);
+                    let mode = match n {
+                        "round" => 0,
+                        "round_up" => 1,
+                        _ => 2,
+                    };
+                    return Ok(self.call("i64", "pl_exact_round", &format!("i64 {}, i64 {}, i32 {}", num, den, mode)));
+                }
+                if int_like(at.as_ref().unwrap()) {
+                    return Ok(a);
+                }
+                let func = match n {
+                    "round" => "pl_round",
+                    "round_up" => "pl_ceil",
+                    _ => "pl_floor",
+                };
+                self.call("i64", func, &format!("double {}", a))
+            }
+            "password_hash" => self.call("ptr", "pl_password_hash", &format!("ptr {}", a)),
+            "ui_page" | "ui_form" => self.call("ptr", &format!("pl_{}", n), &format!("ptr {}, ptr {}", a, vs[1])),
+            "ui_list" => {
+                let d = self.desc(at.as_ref().unwrap().arg(0));
+                self.call("ptr", "pl_ui_list", &format!("ptr {}, ptr {}", a, d))
+            }
+            "ui_heading" | "ui_paragraph" | "ui_button" | "ui_field" | "ui_password" | "ui_link" => {
+                let kind = ["ui_heading", "ui_paragraph", "ui_button", "ui_field", "ui_password", "ui_link"].iter().position(|x| *x == n).unwrap();
+                let second = if vs.len() > 1 { vs[1].clone() } else { "null".into() };
+                self.call("ptr", "pl_ui_part", &format!("i32 {}, ptr {}, ptr {}", kind, a, second))
+            }
+            "upper" | "lower" | "trim" | "words" | "lines" | "letters" | "path_part" => self.call("ptr", &format!("pl_{}", n), &format!("ptr {}", a)),
+            "moment_now" => self.call("ptr", "pl_moment_now", ""),
+            "new_id" => self.call("ptr", "pl_new_id", "ptr null"),
+            "new_id_like" => self.call("ptr", "pl_new_id", &format!("ptr {}", a)),
+            "or_else" => {
+                // the phone of ana defaulting to "none"
+                let inner = t.clone();
+                let d = self.conv(vs[1].clone(), &ts[1], &inner);
+                if llt(&inner) == "ptr" {
+                    let null = self.t();
+                    self.emit(format!("{} = icmp eq ptr {}, null", null, a));
+                    let r = self.t();
+                    self.emit(format!("{} = select i1 {}, ptr {}, ptr {}", r, null, d, a));
+                    r
+                } else {
+                    let ds = self.to_slot(d, &inner);
+                    let slot = self.call("i64", "pl_unbox_or", &format!("ptr {}, i64 {}", a, ds));
+                    self.from_slot(slot, &inner)
+                }
+            }
+            "json_int" => self.call("i64", "pl_json_at_int", &format!("ptr {}, ptr {}", vs[1], a)),
+            "json_float" => self.call("double", "pl_json_at_float", &format!("ptr {}, ptr {}", vs[1], a)),
+            "json_bool" => self.truthy("pl_json_at_bool", &format!("ptr {}, ptr {}", vs[1], a)),
+            _ if n.strip_prefix("json_").map_or(false, |w| crate::dates::JSON_WANTS.contains(&w)) => {
+                let want = crate::dates::JSON_WANTS.iter().position(|w| *w == &n[5..]).unwrap();
+                self.call("ptr", "pl_json_at_ptr", &format!("ptr {}, ptr {}, i32 {}", vs[1], a, want))
+            }
+            "in_zone" | "date_format" | "date_read" => self.call("ptr", &format!("pl_{}", n), &format!("ptr {}, ptr {}", a, vs[1])),
+            _ if crate::types::date_unit(n).is_some() => {
+                let unit = crate::types::date_unit(n).unwrap();
+                if n.ends_with("_between") {
+                    self.call("i64", "pl_time_between", &format!("ptr {}, ptr {}, i32 {}", a, vs[1], unit))
+                } else {
+                    self.call("ptr", "pl_time_add", &format!("ptr {}, i64 {}, i32 {}, i32 {}", a, vs[1], unit, n.ends_with("_before") as i32))
+                }
+            }
+            "pattern_all" => self.call("ptr", "pl_pattern_all", &format!("ptr {}, ptr {}", a, vs[1])),
+            "pattern_replace" => {
+                let s = vs.iter().map(|v| format!("ptr {}", v)).collect::<Vec<_>>().join(", ");
+                self.call("ptr", "pl_pattern_replace", &s)
+            }
+            "split" | "replace" => {
+                let s = vs.iter().map(|v| format!("ptr {}", v)).collect::<Vec<_>>().join(", ");
+                self.call("ptr", &format!("pl_{}", n), &s)
+            }
+            "join" => {
+                let d = self.desc(at.as_ref().unwrap().arg(0));
+                self.call("ptr", "pl_join", &format!("ptr {}, ptr {}, ptr {}", a, d, vs[1]))
+            }
+            "to_int" => match atn.as_str() {
+                "Text" => self.call("i64", "pl_text_to_int", &format!("ptr {}", a)),
+                "Float" => {
+                    let r = self.t();
+                    self.emit(format!("{} = fptosi double {} to i64", r, a));
+                    r
+                }
+                _ => a,
+            },
+            "to_float" => {
+                if let Some(cur) = atn.strip_prefix("Money:") {
+                    let digits = self.types.currencies()[cur].1;
+                    let (x, r) = (self.t(), self.t());
+                    self.emit(format!("{} = sitofp i64 {} to double", x, a));
+                    self.emit(format!("{} = fdiv double {}, {}", r, x, fconst(10f64.powi(digits as i32))));
+                    return Ok(r);
+                }
+                if atn == "Text" {
+                    return Ok(self.call("double", "pl_text_to_float", &format!("ptr {}", a)));
+                }
+                self.conv(a, at.as_ref().unwrap(), &fl)
+            }
+            "to_text" => {
+                if atn == "Text" {
+                    return Ok(a);
+                }
+                let at = at.unwrap();
+                let s = self.to_slot(a, &at);
+                let d = self.desc(&at);
+                self.call("ptr", "pl_to_text", &format!("i64 {}, ptr {}", s, d))
+            }
+            "is_number" => self.truthy("pl_text_is_number", &format!("ptr {}", a)),
+            "file_text" => self.call("ptr", "pl_file_read", &format!("ptr {}", a)),
+            "file_exists" => self.truthy("pl_file_exists", &format!("ptr {}", a)),
+            "arguments" => self.call("ptr", "pl_arguments", ""),
+            "known" => {
+                let s = self.to_slot(vs[1].clone(), &ts[1]);
+                self.truthy("pl_map_has", &format!("ptr {}, i64 {}", a, s))
+            }
+            "kind_name" => self.call("ptr", "pl_kind_name", &format!("ptr {}", a)),
+            "error_kind" => self.call("ptr", "pl_error_kind", ""),
+            "web_is" => self.truthy("pl_web_is", &format!("ptr {}, ptr {}", vs[0], vs[1])),
+            "form_value" => self.call("ptr", "pl_form_value", &format!("ptr {}", a)),
+            "form_choice" => self.call("ptr", "pl_form_choice", &format!("ptr {}, ptr {}", a, vs[1])),
+            "request_path" => self.call("ptr", "pl_request_path", ""),
+            "request_body" => self.call("ptr", "pl_request_body", ""),
+            "request_header" => self.call("ptr", "pl_request_header", &format!("ptr {}", a)),
+            "web_signature" => self.truthy("pl_web_signature", &format!("ptr {}, ptr {}", a, vs[1])),
+            "web_csrf" => self.truthy("pl_web_csrf", ""),
+            "form_token" => self.call("ptr", "pl_current_form_token", ""),
+            "visitor_zone" => self.call("ptr", "pl_visitor_zone", ""),
+            "https" => {
+                self.call("void", "pl_enable_https", &format!("ptr {}, ptr {}", a, vs[1]));
+                "0".into()
+            }
+            "signin_allowed" => self.truthy("pl_signin_allowed", &format!("ptr {}", a)),
+            "signin_result" => {
+                self.call("void", "pl_signin_result", &format!("ptr {}, i1 {}", a, vs[1]));
+                "0".into()
+            }
+            "web_status" => {
+                self.call("void", "pl_web_status", &format!("i64 {}", a));
+                "0".into()
+            }
+            "enable_uploads" => {
+                self.call("void", "pl_enable_uploads", "");
+                "0".into()
+            }
+            "has_upload" => self.truthy("pl_has_upload", &format!("ptr {}", a)),
+            "keep_upload" => self.call("ptr", "pl_keep_upload", &format!("ptr {}, i64 {}, ptr {}", a, vs[1], vs[2])),
+            "redirect" => {
+                self.call("void", "pl_redirect", &format!("ptr {}", a));
+                "0".into()
+            }
+            "new_visit" => {
+                self.call("void", "pl_new_visit", "");
+                "0".into()
+            }
+            "app_piece" => self.call("ptr", "pl_app_piece", &format!("ptr {}, ptr {}", a, vs[1])),
+            "serve_files" => {
+                self.call("void", "pl_serve_files", &format!("ptr {}", a));
+                "0".into()
+            }
+            "app_name" => {
+                self.call("void", "pl_app_name", &format!("ptr {}", a));
+                "0".into()
+            }
+            "html" => {
+                let at = at.unwrap();
+                let text = if atn == "Text" {
+                    a
+                } else {
+                    let s = self.to_slot(a, &at);
+                    let d = self.desc(&at);
+                    self.call("ptr", "pl_to_text", &format!("i64 {}, ptr {}", s, d))
+                };
+                self.call("ptr", "pl_html", &format!("ptr {}", text))
+            }
+            "fill" => {
+                let d = self.desc(ts[1].arg(1));
+                self.call("ptr", "pl_fill", &format!("ptr {}, ptr {}, ptr {}", a, vs[1], d))
+            }
+            "db_rows" => self.call("ptr", "pl_db_rows", &format!("ptr {}, ptr {}", vs[0], vs[1])),
+            "db_keep" => self.call("i64", "pl_db_keep", &format!("ptr {}, ptr {}, ptr {}", vs[0], vs[1], vs[2])),
+            "db_query" => {
+                let sd = self.string("s");
+                let values = self.call("ptr", "pl_list_of", &format!("ptr {}", sd));
+                for (v, t2) in vs[2..].iter().zip(ts[2..].iter()) {
+                    let s = self.to_slot(v.clone(), t2);
+                    self.call("void", "pl_list_add", &format!("ptr {}, i64 {}", values, s));
+                }
+                let joined = ts[2..].iter().map(|t2| self.types.desc(t2)).collect::<Vec<_>>().join(",");
+                let descs = self.string(&joined);
+                self.call("ptr", "pl_db_query", &format!("ptr {}, ptr {}, ptr {}, ptr {}", vs[0], vs[1], values, descs))
+            }
+            "now" => {
+                let id = self.types.kinds()["moment"].id.get();
+                self.call("ptr", "pl_now", &format!("i32 {}", id))
+            }
+            "timestamp" | "millis" | "exit_code" => self.call("i64", &format!("pl_{}", n), ""),
+            "sin" | "cos" | "tan" => {
+                let v = self.conv(a, at.as_ref().unwrap(), &fl);
+                self.call("double", n, &format!("double {}", v))
+            }
+            "log" => {
+                let v = self.conv(a, at.as_ref().unwrap(), &fl);
+                self.call("double", "pl_log", &format!("double {}", v))
+            }
+            "random_float" => {
+                let lo = self.conv(vs[0].clone(), &ts[0], &fl);
+                let hi = self.conv(vs[1].clone(), &ts[1], &fl);
+                self.call("double", "pl_random_float", &format!("double {}, double {}", lo, hi))
+            }
+            "code" => self.call("i64", "pl_code", &format!("ptr {}", a)),
+            "char" => self.call("ptr", "pl_char", &format!("i64 {}", a)),
+            "env" | "fetch" | "run_output" => self.call("ptr", &format!("pl_{}", n), &format!("ptr {}", a)),
+            "run" => self.call("i64", "pl_run", &format!("ptr {}", a)),
+            "position" => self.call("i64", "pl_position", &format!("ptr {}, ptr {}", a, vs[1])),
+            "pad" | "pad_left" => {
+                let text = if atn == "Text" {
+                    a
+                } else {
+                    let at = at.unwrap();
+                    let s = self.to_slot(a, &at);
+                    let d = self.desc(&at);
+                    self.call("ptr", "pl_to_text", &format!("i64 {}, ptr {}", s, d))
+                };
+                self.call("ptr", "pl_pad", &format!("ptr {}, i64 {}, i32 {}", text, vs[1], (n == "pad_left") as i32))
+            }
+            "repeat_text" => self.call("ptr", "pl_repeat_text", &format!("ptr {}, i64 {}", a, vs[1])),
+            "thousands" if at.as_ref().unwrap().name().starts_with("Money:") => {
+                let at = at.unwrap();
+                let s = self.to_slot(a, &at);
+                let d = self.desc(&at);
+                let t = self.call("ptr", "pl_to_text", &format!("i64 {}, ptr {}", s, d));
+                self.call("ptr", "pl_group_digits", &format!("ptr {}", t))
+            }
+            "thousands" | "bytes" | "percent" | "compact" => {
+                let at = at.unwrap();
+                let whole = at.name() == "Int";
+                let mode = ["thousands", "bytes", "percent", "compact"].iter().position(|x| *x == n).unwrap();
+                let (d, i) = if whole { ("0.0".to_string(), a) } else { (self.conv(a, &at, &fl), "0".to_string()) };
+                self.call("ptr", "pl_format_number", &format!("double {}, i64 {}, i32 {}, i32 {}", d, i, whole as i32, mode))
+            }
+            "decimals" => {
+                let v = self.conv(a, at.as_ref().unwrap(), &fl);
+                self.call("ptr", "pl_decimals", &format!("double {}, i64 {}", v, vs[1]))
+            }
+            "to_json" | "api_data" => {
+                let at = at.unwrap();
+                let s = self.to_slot(a, &at);
+                let d = self.desc(&at);
+                self.call("ptr", "pl_to_json", &format!("i64 {}, ptr {}", s, d))
+            }
+            "api_schema" => self.string(&self.types.api_schema.clone()),
+            "fetch_with" => self.call("ptr", "pl_fetch_with", &format!("ptr {}, i64 {}, i64 {}", a, vs[1], vs[2])),
+            "setting" => self.call("ptr", "pl_env", &format!("ptr {}", a)),
+            "email" => {
+                self.call("void", "pl_email", &format!("ptr {}, ptr {}, ptr {}", a, vs[1], vs[2]));
+                "0".into()
+            }
+            "fetch_header" => self.call("ptr", "pl_fetch_header", &format!("ptr {}, i64 {}, i64 {}, ptr {}, ptr {}", a, vs[1], vs[2], vs[3], vs[4])),
+            "post" | "post_with" | "post_header" => {
+                let at = at.unwrap();
+                let body = if atn == "Text" {
+                    a
+                } else {
+                    let s = self.to_slot(a, &at);
+                    let d = self.desc(&at);
+                    self.call("ptr", "pl_to_json", &format!("i64 {}, ptr {}", s, d))
+                };
+                let mut opts = if n != "post" { format!(", i64 {}, i64 {}", vs[2], vs[3]) } else { String::new() };
+                if n == "post_header" {
+                    opts.push_str(&format!(", ptr {}, ptr {}", vs[4], vs[5]));
+                }
+                self.call("ptr", &format!("pl_{}", n), &format!("ptr {}, ptr {}, i32 {}{}", body, vs[1], if atn == "Text" { 2 } else { 1 }, opts))
+            }
+            "wait" => {
+                let amount = self.conv(a, at.as_ref().unwrap(), &fl);
+                let ms = self.t();
+                let scale = match &args[1].k {
+                    Ex::Num(n) => *n as f64,
+                    _ => 1.0,
+                };
+                self.emit(format!("{} = fmul double {}, {}", ms, amount, fconst(scale)));
+                self.call("void", "pl_wait", &format!("double {}", ms));
+                "0".into()
+            }
+            _ => return Err(EngError::new(format!("internal: no code for {}", n), 0, "")),
+        })
+    }
+
+    /// Append one value to the output line ("out") or to glued text ("cat").
+    fn out_value(&mut self, kind: &str, v: String, t: &Ty) {
+        match t.name() {
+            "Int" => {
+                self.call("void", &format!("pl_{}_int", kind), &format!("i64 {}", v));
+            }
+            "Float" => {
+                self.call("void", &format!("pl_{}_float", kind), &format!("double {}", v));
+            }
+            "Text" => {
+                self.call("void", &format!("pl_{}_text", kind), &format!("ptr {}", v));
+            }
+            "Bool" => {
+                let r = self.t();
+                let (yes, no) = (self.string("true"), self.string("false"));
+                self.emit(format!("{} = select i1 {}, ptr {}, ptr {}", r, v, yes, no));
+                self.call("void", &format!("pl_{}_text", kind), &format!("ptr {}", r));
+            }
+            _ => {
+                let s = self.to_slot(v, t);
+                let d = self.desc(t);
+                self.call("void", &format!("pl_{}_value", kind), &format!("i64 {}, ptr {}", s, d));
+            }
+        }
+    }
+
+    fn glued(&mut self, parts: &[E]) -> Res<String> {
+        let mut vals = Vec::new();
+        for p in parts {
+            let pt = self.ty(p);
+            vals.push((pt, self.expr(p)?));
+        }
+        self.call("void", "pl_cat_begin", "");
+        for (t, v) in vals {
+            self.out_value("cat", v, &t);
+        }
+        Ok(self.call("ptr", "pl_cat_end", ""))
+    }
+
+    // ── statements ──
+
+    fn write_target(&mut self, target: &E, v: String, vt: &Ty) -> Res<()> {
+        let t = self.ty(target);
+        let v = self.conv(v, vt, &t);
+        match &target.k {
+            Ex::Var(var) => {
+                let a = self.addr(var);
+                self.emit(format!("store {} {}, ptr {}", llt(&t), v, a));
+            }
+            Ex::Field { obj, field, kind, .. } => {
+                let o = self.expr(obj)?;
+                let k = kind.borrow().clone().unwrap();
+                let fi = k.fields.iter().position(|f| f == field).unwrap();
+                let s = self.to_slot(v, &t);
+                self.call("void", "pl_obj_set", &format!("ptr {}, i32 {}, i32 {}, i64 {}", o, k.id.get(), fi, s));
+            }
+            Ex::Index { container, index, .. } => {
+                let c = self.expr(container)?;
+                match index {
+                    None => {
+                        let s = self.to_slot(v, &t);
+                        self.call("void", "pl_list_set", &format!("ptr {}, i64 -1, i64 {}", c, s));
+                    }
+                    Some(i) => {
+                        let slot = self.to_slot(v, &t);
+                        let iv = self.expr(i)?;
+                        let p = self.item_ptr(&c, &iv);
+                        self.emit(format!("store i64 {}, ptr {}", slot, p));
+                    }
+                }
+            }
+            Ex::Lookup { table, key, .. } => {
+                let m = self.expr(table)?;
+                let kv = self.expr(key)?;
+                let kt = self.ty(key);
+                let k = self.to_slot(kv, &kt);
+                let s = self.to_slot(v, &t);
+                self.call("void", "pl_map_set", &format!("ptr {}, i64 {}, i64 {}", m, k, s));
+            }
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+
+    /// Item k (counted from 0) of a list, already known to be there.
+    fn item_at(&mut self, lst: &str, k: &str) -> String {
+        let (pi, items, p, r) = (self.t(), self.t(), self.t(), self.t());
+        self.emit(format!("{} = getelementptr inbounds i8, ptr {}, i64 16", pi, lst));
+        self.emit(format!("{} = load ptr, ptr {}", items, pi));
+        self.emit(format!("{} = getelementptr inbounds i64, ptr {}, i64 {}", p, items, k));
+        self.emit(format!("{} = load i64, ptr {}", r, p));
+        r
+    }
+
+    /// Address of item i (counted from 1) of a list, after checking that the item is there.
+    fn item_ptr(&mut self, lst: &str, i: &str) -> String {
+        let (k, n, ok, items, p) = (self.t(), self.t(), self.t(), self.t(), self.t());
+        self.emit(format!("{} = sub i64 {}, 1", k, i));
+        self.emit(format!("{} = load i64, ptr {}", n, lst));
+        self.emit(format!("{} = icmp ult i64 {}, {}", ok, k, n));
+        let (good, bad) = (self.label("item.ok"), self.label("item.bad"));
+        self.term(format!("br i1 {}, label %{}, label %{}, !prof !0", ok, good, bad));
+        self.start(&bad);
+        self.emit(format!("call void @pl_list_bad_index(ptr {}, i64 {})", lst, i));
+        self.term("unreachable");
+        self.start(&good);
+        let pi = self.t();
+        self.emit(format!("{} = getelementptr inbounds i8, ptr {}, i64 16", pi, lst));
+        self.emit(format!("{} = load ptr, ptr {}", items, pi));
+        self.emit(format!("{} = getelementptr inbounds i64, ptr {}, i64 {}", p, items, k));
+        p
+    }
+
+    fn read_target(&mut self, target: &E) -> Res<String> {
+        if let Ex::Lookup { .. } = &target.k {
+            let s = self.lookup_slot(target, true)?;
+            let t = self.ty(target);
+            return Ok(self.from_slot(s, &t));
+        }
+        self.expr(target)
+    }
+
+    fn block(&mut self, body: &[S]) -> Res<()> {
+        for s in body {
+            if matches!(s.k, St::FuncDef(_) | St::Handler { .. })
+                || (self.debug.is_none() && matches!(s.k, St::Persist(_)))
+            {
+                continue;
+            }
+            if s.line > 0 {
+                self.emit(format!("store i32 {}, ptr @pl_line", s.line));
+                if !self.one_file {
+                    let f = basename(if s.file.is_empty() { &self.file } else { &s.file });
+                    let g = self.string(&f);
+                    self.emit(format!("store ptr {}, ptr @pl_file", g));
+                }
+                if self.debug.is_some() {
+                    let file = basename(if s.file.is_empty() { &self.file } else { &s.file });
+                    let file = self.string(&file);
+                    let ours = s.file.is_empty() || s.file == self.file;
+                    self.call("void", "pl_debug_at", &format!("i32 {}, ptr {file}, i32 {}", s.line, i32::from(ours)));
+                }
+            }
+            self.stmt(s)?;
+        }
+        Ok(())
+    }
+
+    fn lp(&mut self, cont: &str, brk: &str, body: &Body) -> Res<()> {
+        self.f.loops.push((cont.to_string(), brk.to_string(), self.f.tries));
+        let b = body.borrow().clone();
+        self.block(&b)?;
+        self.f.loops.pop();
+        Ok(())
+    }
+
+    /// Jumping out of "try" blocks: forget their error handlers.
+    fn leave_tries(&mut self, depth: usize) {
+        for _ in 0..self.f.tries.saturating_sub(depth) {
+            self.call("void", "pl_try_pop", "");
+        }
+    }
+
+    /// Go through a list (as it was at the start); body(next_label) is emitted for every item.
+    fn each_item(&mut self, items: &str, el: &Ty, var: &E, body: &mut dyn FnMut(&mut Gen, &str) -> Res<()>) -> Res<()> {
+        let n = self.call("i64", "pl_list_len", &format!("ptr {}", items));
+        let ctr = self.t().replace("%t", "%item");
+        self.alloca(&ctr, "i64");
+        self.emit(format!("store i64 0, ptr {}", ctr));
+        let (cond, step, done) = (self.label("item.cond"), self.label("item.next"), self.label("item.end"));
+        self.start(&cond);
+        let (i, c) = (self.t(), self.t());
+        self.emit(format!("{} = load i64, ptr {}", i, ctr));
+        self.emit(format!("{} = icmp slt i64 {}, {}", c, i, n));
+        let body_label = self.label("item.body");
+        self.term(format!("br i1 {}, label %{}, label %{}", c, body_label, done));
+        self.start(&body_label);
+        let pos = self.t();
+        self.emit(format!("{} = add i64 {}, 1", pos, i));
+        let got = self.t();
+        let p = self.item_ptr(items, &pos); // the list may have shrunk meanwhile
+        self.emit(format!("{} = load i64, ptr {}", got, p));
+        let item = self.from_slot(got, el);
+        self.write_target(var, item, el)?;
+        body(self, &step)?;
+        self.start(&step);
+        let (i2, nx) = (self.t(), self.t());
+        self.emit(format!("{} = load i64, ptr {}", i2, ctr));
+        self.emit(format!("{} = add i64 {}, 1", nx, i2));
+        self.emit(format!("store i64 {}, ptr {}", nx, ctr));
+        self.term(format!("br label %{}", cond));
+        self.start(&done);
+        Ok(())
+    }
+
+    /// A list with the key of every item, for sorting and for "with the largest".
+    fn keys_of(&mut self, items: &str, el: &Ty, var: &E, key: &E) -> Res<(String, Ty)> {
+        let kt = self.ty(key);
+        let d = self.desc(&kt);
+        let keys = self.call("ptr", "pl_list_of", &format!("ptr {}", d));
+        let (key2, kt2, keys2) = (key.clone(), kt.clone(), keys.clone());
+        self.each_item(items, el, var, &mut |g: &mut Gen, _nxt: &str| -> Res<()> {
+            let k = g.expr(&key2)?;
+            let s = g.to_slot(k, &kt2);
+            g.call("void", "pl_list_add", &format!("ptr {}, i64 {}", keys2, s));
+            Ok(())
+        })?;
+        Ok((keys, kt))
+    }
+
+    fn counter_loop(&mut self, prefix: &str, init: &str) -> String {
+        let ctr = self.t().replace("%t", prefix);
+        self.alloca(&ctr, "i64");
+        self.emit(format!("store i64 {}, ptr {}", init, ctr));
+        ctr
+    }
+
+    fn advance(&mut self, ctr: &str, step: i64, cond: &str) {
+        let (i2, nx) = (self.t(), self.t());
+        self.emit(format!("{} = load i64, ptr {}", i2, ctr));
+        self.emit(format!("{} = add i64 {}, {}", nx, i2, step));
+        self.emit(format!("store i64 {}, ptr {}", nx, ctr));
+        self.term(format!("br label %{}", cond));
+    }
+
+    fn stmt(&mut self, s: &S) -> Res<()> {
+        match &s.k {
+            St::Assign { target, expr } => {
+                let v = self.expr(expr)?;
+                let et = self.ty(expr);
+                self.write_target(target, v, &et)?;
+            }
+            St::AddTo { target, expr, kind, .. } => {
+                let (t, vt) = (self.ty(target), self.ty(expr));
+                let kind = kind.borrow().clone();
+                if kind == "list" {
+                    let lst = self.read_target(target)?;
+                    let v = self.expr(expr)?;
+                    let el = t.arg(0).clone();
+                    let v = self.conv(v, &vt, &el);
+                    let v = self.to_slot(v, &el);
+                    self.call("void", "pl_list_add", &format!("ptr {}, i64 {}", lst, v));
+                    return Ok(());
+                }
+                if kind == "text" && target.var().is_some() {
+                    // grows in place while nothing else holds it
+                    let v = self.expr_s(expr, false)?;
+                    let cur = self.expr_s(target, false)?;
+                    let r = self.call("ptr", "pl_text_append", &format!("ptr {}, ptr {}", cur, v));
+                    self.write_target(target, r, &text_t())?;
+                    return Ok(());
+                }
+                let cur = self.read_target(target)?;
+                let v = self.expr(expr)?;
+                if kind == "text" {
+                    let r = self.call("ptr", "pl_text_glue", &format!("ptr {}, ptr {}", cur, v));
+                    self.write_target(target, r, &text_t())?;
+                    return Ok(());
+                }
+                if t.name() == "Ratio" {
+                    let v = self.conv(v, &vt, &ratio_t());
+                    let r = self.call("ptr", "pl_ratio_op", &format!("ptr {}, ptr {}, i32 0", cur, v));
+                    self.write_target(target, r, &t)?;
+                    return Ok(());
+                }
+                let r = self.t();
+                if t.name() == "Float" {
+                    let v = self.conv(v, &vt, &float());
+                    self.emit(format!("{} = fadd double {}, {}", r, cur, v));
+                } else {
+                    self.emit(format!("{} = add i64 {}, {}", r, cur, v));
+                }
+                self.write_target(target, r, &t)?;
+            }
+            St::Print(parts) => {
+                let mut vals = Vec::new();
+                for p in parts {
+                    let pt = self.ty(p);
+                    vals.push((pt, self.expr_s(p, false)?));
+                }
+                for (t, v) in vals {
+                    self.out_value("out", v, &t);
+                }
+                self.call("void", "pl_out_print", "");
+            }
+            St::WriteFile { path, parts, append } => {
+                let p = self.expr(path)?;
+                let text = self.glued(parts)?;
+                self.call("void", "pl_file_write", &format!("ptr {}, ptr {}, i32 {}", p, text, *append as i32));
+            }
+            St::DeleteFile(p) => {
+                let v = self.expr(p)?;
+                self.call("void", "pl_file_delete", &format!("ptr {}", v));
+            }
+            St::Reply { parts, buttons } => {
+                let mut vals = Vec::new();
+                for p in parts {
+                    let pt = self.ty(p);
+                    vals.push((pt, self.expr(p)?));
+                }
+                let mut bs = Vec::new();
+                for b in buttons {
+                    bs.push(self.expr(b)?);
+                }
+                for (t, v) in vals {
+                    self.out_value("out", v, &t);
+                }
+                for b in bs {
+                    self.call("void", "pl_button", &format!("ptr {}", b));
+                }
+                self.call("void", "pl_out_reply", "");
+            }
+            St::Repeat { count, body } => {
+                let n = self.expr(count)?;
+                let ctr = self.counter_loop("%rep", "0");
+                let (cond, b, step, done) = (self.label("repeat.cond"), self.label("repeat.body"), self.label("repeat.next"), self.label("repeat.end"));
+                self.start(&cond);
+                let (i, c) = (self.t(), self.t());
+                self.emit(format!("{} = load i64, ptr {}", i, ctr));
+                self.emit(format!("{} = icmp slt i64 {}, {}", c, i, n));
+                self.term(format!("br i1 {}, label %{}, label %{}", c, b, done));
+                self.start(&b);
+                self.lp(&step, &done, body)?;
+                self.start(&step);
+                self.advance(&ctr, 1, &cond);
+                self.start(&done);
+            }
+            St::While { cond, body } => {
+                let (c_l, b, done) = (self.label("while.cond"), self.label("while.body"), self.label("while.end"));
+                self.start(&c_l);
+                let c = self.expr(cond)?;
+                self.term(format!("br i1 {}, label %{}, label %{}", c, b, done));
+                self.start(&b);
+                self.lp(&c_l, &done, body)?;
+                self.term(format!("br label %{}", c_l));
+                self.start(&done);
+            }
+            St::ForEach { var, items, body, kind } => {
+                let mut it = self.expr(items)?;
+                let kind = kind.borrow().clone();
+                if kind == "text" {
+                    it = self.call("ptr", "pl_letters", &format!("ptr {}", it));
+                } else if kind == "map" {
+                    it = self.call("ptr", "pl_map_keys", &format!("ptr {}", it));
+                }
+                let vt = self.ty(var);
+                let ctr = self.counter_loop("%each", "0");
+                let (cond, b, step, done) = (self.label("each.cond"), self.label("each.body"), self.label("each.next"), self.label("each.end"));
+                self.start(&cond);
+                let (i, n, c) = (self.t(), self.t(), self.t());
+                self.emit(format!("{} = load i64, ptr {}", i, ctr));
+                self.emit(format!("{} = call i64 @pl_list_len(ptr {})", n, it));
+                self.emit(format!("{} = icmp slt i64 {}, {}", c, i, n));
+                self.term(format!("br i1 {}, label %{}, label %{}", c, b, done));
+                self.start(&b);
+                let pos = self.t();
+                self.emit(format!("{} = add i64 {}, 1", pos, i));
+                let raw = self.item_at(&it, &i); // i is below the length, checked above
+                let v = self.from_slot(raw, &vt);
+                self.write_target(var, v, &vt)?;
+                self.lp(&step, &done, body)?;
+                self.start(&step);
+                self.advance(&ctr, 1, &cond);
+                self.start(&done);
+            }
+            St::ForRange { var, start, end, body, down } => {
+                let a = self.expr(start)?;
+                let b = self.expr(end)?;
+                let ctr = self.counter_loop("%count", &a);
+                let stepv = if *down { -1 } else { 1 };
+                let (cond, bl, step, done) = (self.label("count.cond"), self.label("count.body"), self.label("count.next"), self.label("count.end"));
+                self.start(&cond);
+                let (i, c) = (self.t(), self.t());
+                self.emit(format!("{} = load i64, ptr {}", i, ctr));
+                self.emit(format!("{} = icmp {} i64 {}, {}", c, if *down { "sge" } else { "sle" }, i, b));
+                self.term(format!("br i1 {}, label %{}, label %{}", c, bl, done));
+                self.start(&bl);
+                self.write_target(var, i, &crate::types::int())?;
+                self.lp(&step, &done, body)?;
+                self.start(&step);
+                self.advance(&ctr, stepv, &cond);
+                self.start(&done);
+            }
+            St::If { cond, then, else_ } => {
+                let c = self.expr(cond)?;
+                let (yes, no, done) = (self.label("if.then"), self.label("if.else"), self.label("if.end"));
+                self.term(format!("br i1 {}, label %{}, label %{}", c, yes, no));
+                self.start(&yes);
+                let t = then.borrow().clone();
+                self.block(&t)?;
+                self.term(format!("br label %{}", done));
+                self.start(&no);
+                let e = else_.borrow().clone().unwrap_or_default();
+                self.block(&e)?;
+                self.term(format!("br label %{}", done));
+                self.start(&done);
+            }
+            St::Break | St::Continue => {
+                let (cont, brk, depth) = self.f.loops.last().cloned().unwrap();
+                self.leave_tries(depth);
+                let target = if matches!(s.k, St::Break) { brk } else { cont };
+                self.term(format!("br label %{}", target));
+            }
+            St::Try { body, .. } if is_as_one(s) => {
+                // do the following as one change: keep what the names it can change hold, put it back if it fails
+                let snap = self.call("ptr", "pl_snap_new", "");
+                let func = self.sig.as_ref().map(|g| g.name.clone()).unwrap_or_default();
+                let prog = self.prog.clone();
+                let bd = body.borrow().clone();
+                let mut kept = Vec::new();
+                for v in as_one_names(&bd, &prog, &func) {
+                    let t = self.ty(&v);
+                    let val = self.expr(&v)?;
+                    let slot = self.to_slot(val.clone(), &t);
+                    let d = self.desc(&t);
+                    self.call("void", "pl_snap_add", &format!("ptr {}, i64 {}, ptr {}", snap, slot, d));
+                    kept.push((v, val, t));
+                }
+                let jb = self.call("ptr", "pl_try_push", "");
+                let (r, c) = (self.t(), self.t());
+                self.emit(format!("{} = call i32 @_setjmp(ptr {}) returns_twice", r, jb));
+                self.emit(format!("{} = icmp eq i32 {}, 0", c, r));
+                let (b, failed, done) = (self.label("one.body"), self.label("one.failed"), self.label("one.end"));
+                self.term(format!("br i1 {}, label %{}, label %{}", c, b, failed));
+                self.start(&b);
+                self.f.tries += 1;
+                self.block(&bd)?;
+                self.f.tries -= 1;
+                self.call("void", "pl_try_pop", "");
+                self.term(format!("br label %{}", done));
+                self.start(&failed);
+                self.call("void", "pl_snap_restore", &format!("ptr {}", snap));
+                for (v, val, t) in kept {
+                    self.write_target(&v, val, &t)?;
+                }
+                self.call("void", "pl_fail_again", "");
+                self.term("unreachable");
+                self.start(&done);
+            }
+            St::Try { body, handler } => {
+                let jb = self.call("ptr", "pl_try_push", "");
+                let (r, c) = (self.t(), self.t());
+                self.emit(format!("{} = call i32 @_setjmp(ptr {}) returns_twice", r, jb));
+                self.emit(format!("{} = icmp eq i32 {}, 0", c, r));
+                let (b, failed, done) = (self.label("try.body"), self.label("try.failed"), self.label("try.end"));
+                self.term(format!("br i1 {}, label %{}, label %{}", c, b, failed));
+                self.start(&b);
+                self.f.tries += 1;
+                let bd = body.borrow().clone();
+                self.block(&bd)?;
+                self.f.tries -= 1;
+                self.call("void", "pl_try_pop", "");
+                self.term(format!("br label %{}", done));
+                self.start(&failed);
+                let h = handler.borrow().clone().unwrap_or_default();
+                self.block(&h)?;
+                self.term(format!("br label %{}", done));
+                self.start(&done);
+            }
+            St::Eval(e) => {
+                self.expr(e)?;
+            }
+            St::Fail(parts, kind) => {
+                let g = self.glued(parts)?;
+                if kind.is_empty() {
+                    self.call("void", "pl_raise", &format!("ptr {}", g));
+                } else {
+                    let k = self.string(kind);
+                    self.call("void", "pl_raise_kind", &format!("ptr {}, ptr {}", g, k));
+                }
+                self.term("unreachable");
+            }
+            St::Exit => {
+                self.call("void", "pl_exit", "");
+                self.term("unreachable");
+            }
+            St::Return(e) => {
+                let mut value = None;
+                let mut rt = None;
+                if let Some(e) = e {
+                    let sig = self.sig.clone().unwrap();
+                    let r = self.types.ret_type(&sig);
+                    let v = self.expr(e)?;
+                    let et = self.ty(e);
+                    value = Some(self.conv(v, &et, &r));
+                    rt = Some(r);
+                }
+                self.leave_tries(0);
+                self.debug_leave();
+                match value {
+                    None => self.term("ret void"),
+                    Some(v) => self.term(format!("ret {} {}", llt(rt.as_ref().unwrap()), v)),
+                }
+            }
+            St::RemoveValue { items, value } => {
+                let lst = self.expr(items)?;
+                let el = self.ty(items).arg(0).clone();
+                let v = self.expr(value)?;
+                let vt = self.ty(value);
+                let v = self.conv(v, &vt, &el);
+                let v = self.to_slot(v, &el);
+                let d = self.desc(&el);
+                self.call("void", "pl_list_remove_value", &format!("ptr {}, i64 {}, ptr {}", lst, v, d));
+            }
+            St::RemoveAt { items, index } => {
+                let l = self.expr(items)?;
+                let i = self.expr(index)?;
+                self.call("void", "pl_list_remove_at", &format!("ptr {}, i64 {}", l, i));
+            }
+            St::RemoveKey { table, key } => {
+                let m = self.expr(table)?;
+                let k = self.expr(key)?;
+                let kt = self.ty(key);
+                let k = self.to_slot(k, &kt);
+                self.call("void", "pl_map_remove", &format!("ptr {}, i64 {}", m, k));
+            }
+            St::Sort { items, var, key, descending } => {
+                let lst = self.expr(items)?;
+                let el = self.ty(items).arg(0).clone();
+                match key {
+                    None => {
+                        let d = self.desc(&el);
+                        self.call("void", "pl_list_sort", &format!("ptr {}, ptr {}, i32 {}", lst, d, *descending as i32));
+                    }
+                    Some(key) => {
+                        let (keys, kt) = self.keys_of(&lst, &el, var.as_ref().unwrap(), key)?;
+                        let d = self.desc(&kt);
+                        self.call("void", "pl_list_sort_by", &format!("ptr {}, ptr {}, ptr {}, i32 {}", lst, keys, d, *descending as i32));
+                    }
+                }
+            }
+            St::Reverse(items) => {
+                let l = self.expr(items)?;
+                self.call("void", "pl_list_reverse", &format!("ptr {}", l));
+            }
+            St::Ask { prompt, target } => {
+                let pt = self.ty(prompt);
+                let mut p = self.expr(prompt)?;
+                if pt.name() != "Text" {
+                    let s = self.to_slot(p, &pt);
+                    let d = self.desc(&pt);
+                    p = self.call("ptr", "pl_to_text", &format!("i64 {}, ptr {}", s, d));
+                }
+                let t = self.ty(target);
+                let (func, ret) = match t.name() {
+                    "Text" => ("pl_ask_text", "ptr"),
+                    "Int" => ("pl_ask_int", "i64"),
+                    _ => ("pl_ask_float", "double"),
+                };
+                let r = self.call(ret, func, &format!("ptr {}", p));
+                self.write_target(target, r, &t)?;
+            }
+            St::CallStmt(c) => {
+                self.call_fn(c)?;
+            }
+            St::FuncDef(_) | St::Handler { .. } | St::Persist(_) => {}
+        }
+        Ok(())
+    }
+
+    // ── functions and the module ──
+
+    fn function(&mut self, sig: &Sig) -> Res<String> {
+        let params = self.types.param_types(sig);
+        let ret = if sig.returns { Some(self.types.ret_type(sig)) } else { None };
+        let ps: Vec<String> = sig.params.iter().zip(params.iter()).map(|(n, t)| format!("{} %p.{}", llt(t), san(n))).collect();
+        let header = format!(
+            "define internal {} @plain.{}({})",
+            ret.as_ref().map(llt).unwrap_or("void"),
+            sig.name,
+            ps.join(", ")
+        );
+        self.f = Fn::new(header);
+        self.f.volatile = walk(&sig.body.borrow()).iter().any(|s| matches!(s.k, St::Try { .. }));
+        self.sig = Some(sig.clone());
+        let local_types: IndexMap<String, Ty> =
+            self.types.variables("local").into_iter().filter(|(_, f, _)| f == &sig.name).map(|(n, _, t)| (n, t)).collect();
+        for (name, t) in &local_types {
+            self.alloca(&format!("%l.{}", san(name)), llt(t));
+        }
+        for (name, t) in sig.params.iter().zip(params.iter()) {
+            self.emit(format!("store {} %p.{}, ptr %l.{}", llt(t), san(name), san(name)));
+        }
+        for (name, t) in &local_types {
+            if !sig.params.contains(name) {
+                let z = self.zero(t);
+                self.emit(format!("store {} {}, ptr %l.{}", llt(t), z, san(name)));
+            }
+        }
+        self.debug_frame(sig, &local_types);
+        let b = sig.body.borrow().clone();
+        self.block(&b)?;
+        self.debug_leave();
+        match &ret {
+            None => self.term("ret void"),
+            Some(ret) => {
+                if let Some(rt) = local_types.get("result") {
+                    let r = self.t();
+                    self.emit(format!("{} = load {}, ptr %l.result", r, llt(rt)));
+                    let v = self.conv(r, rt, ret);
+                    self.term(format!("ret {} {}", llt(ret), v));
+                } else {
+                    let z = self.zero(ret);
+                    self.term(format!("ret {} {}", llt(ret), z));
+                }
+            }
+        }
+        Ok(self.f.text())
+    }
+
+    /// The code of a function value: it gets the value itself (with the copied names) and its arguments.
+    fn lambda_function(&mut self, lam: &E) -> Res<String> {
+        let (name, params, body, captures) = match &lam.k {
+            Ex::Lambda { name, params, body, captures } => (name, params, body, captures),
+            _ => unreachable!(),
+        };
+        let ft = self.ty(lam);
+        let ret = ft.arg(0).clone();
+        let ps: String = params.iter().enumerate().map(|(k, n)| format!(", {} %p.{}", llt(ft.arg(k + 1)), san(n))).collect();
+        let header = format!("define internal {} @plain.{}(ptr %env{})", llt(&ret), san(name), ps);
+        self.f = Fn::new(header);
+        self.sig = None;
+        let local_types: IndexMap<String, Ty> =
+            self.types.variables("local").into_iter().filter(|(_, f, _)| f == name).map(|(n, _, t)| (n, t)).collect();
+        for (n, t) in &local_types {
+            self.alloca(&format!("%l.{}", san(n)), llt(t));
+        }
+        for (k, n) in params.iter().enumerate() {
+            self.emit(format!("store {} %p.{}, ptr %l.{}", llt(ft.arg(k + 1)), san(n), san(n)));
+        }
+        let copied: Vec<String> = captures.iter().map(|(inner, _)| inner.var().unwrap().name.clone()).collect();
+        for (k, n) in copied.iter().enumerate() {
+            let t = local_types[n].clone();
+            let (p, v) = (self.t(), self.t());
+            self.emit(format!("{} = getelementptr inbounds i64, ptr %env, i64 {}", p, k + 1));
+            self.emit(format!("{} = load i64, ptr {}", v, p));
+            let got = self.from_slot(v, &t);
+            self.emit(format!("store {} {}, ptr %l.{}", llt(&t), got, san(n)));
+        }
+        for (n, t) in &local_types {
+            if !params.contains(n) && !copied.contains(n) {
+                let z = self.zero(t);
+                self.emit(format!("store {} {}, ptr %l.{}", llt(t), z, san(n)));
+            }
+        }
+        let r = self.expr(body)?;
+        let bt = self.ty(body);
+        let v = self.conv(r, &bt, &ret);
+        self.term(format!("ret {} {}", llt(&ret), v));
+        Ok(self.f.text())
+    }
+
+    /// Calls a C function with C types, or a Python function with JSON.
+    fn foreign_function(&mut self, node: &E) -> String {
+        let (name, lang, symbol, library, spec) = match &node.k {
+            Ex::Foreign { name, lang, symbol, library, ret, .. } => (name, lang, symbol, library, ret),
+            _ => unreachable!(),
+        };
+        let ft = self.ty(node);
+        let ret = ft.arg(0).clone();
+        let n = match &node.k {
+            Ex::Foreign { params, .. } => params.len(),
+            _ => 0,
+        };
+        let params: Vec<Ty> = (1..=n).map(|k| ft.arg(k).clone()).collect();
+        let ps: String = params.iter().enumerate().map(|(k, t)| format!(", {} %p{}", llt(t), k)).collect();
+        self.f = Fn::new(format!("define internal {} @plain.{}(ptr %env{})", llt(&ret), san(name), ps));
+        self.sig = None;
+        if lang == "C" {
+            let ctype = |t: &Ty| match t.name() {
+                "Int" => "i64",
+                "Float" => "double",
+                "Text" => "ptr",
+                _ => "i32",
+            };
+            let mut args = Vec::new();
+            for (k, t) in params.iter().enumerate() {
+                let mut v = format!("%p{}", k);
+                if t.name() == "Bool" {
+                    let r = self.t();
+                    self.emit(format!("{} = zext i1 {} to i32", r, v));
+                    v = r;
+                }
+                args.push(format!("{} {}", ctype(t), v));
+            }
+            if !DECLS.contains(&format!("@{}(", symbol)) && !self.cdecls.contains_key(symbol) {
+                let decl = format!(
+                    "declare {} @{}({})",
+                    ctype(&ret),
+                    symbol,
+                    params.iter().map(ctype).collect::<Vec<_>>().join(", ")
+                );
+                self.cdecls.insert(symbol.clone(), decl);
+            }
+            if !library.is_empty() && !self.links.contains(library) {
+                self.links.push(library.clone());
+            }
+            let mut r = self.t();
+            self.emit(format!("{} = call {} @{}({})", r, ctype(&ret), symbol, args.join(", ")));
+            if ret.name() == "Bool" {
+                let b = self.t();
+                self.emit(format!("{} = icmp ne i32 {}, 0", b, r));
+                r = b;
+            } else if ret.name() == "Text" {
+                r = self.call("ptr", "pl_strdup", &format!("ptr {}", r));
+            }
+            self.term(format!("ret {} {}", llt(&ret), r));
+            return self.f.text();
+        }
+        let n = params.len();
+        self.alloca("%args", &format!("[{} x ptr]", n));
+        for (k, t) in params.iter().enumerate() {
+            let s = self.to_slot(format!("%p{}", k), t);
+            let d = self.desc(t);
+            let j = self.call("ptr", "pl_to_json", &format!("i64 {}, ptr {}", s, d));
+            let g = self.t();
+            self.emit(format!("{} = getelementptr inbounds [{} x ptr], ptr %args, i64 0, i64 {}", g, n, k));
+            self.emit(format!("store ptr {}, ptr {}", j, g));
+        }
+        let sym = self.string(symbol);
+        let d = self.desc(&ret);
+        let want = self.string(&spec_phrase(spec));
+        let slot = self.call("i64", "pl_py_call", &format!("ptr {}, i32 {}, ptr %args, ptr {}, ptr {}", sym, n, d, want));
+        let v = self.from_slot(slot, &ret);
+        self.term(format!("ret {} {}", llt(&ret), v));
+        self.f.text()
+    }
+
+    /// Background work, as the runtime calls it from its thread: the result as a slot.
+    fn job_function(&mut self, lam: &E) -> String {
+        let name = match &lam.k {
+            Ex::Lambda { name, .. } => san(name),
+            _ => unreachable!(),
+        };
+        let ret = self.ty(lam).arg(0).clone();
+        self.f = Fn::new(format!("define internal i64 @plain.{}.job(ptr %env)", name));
+        let r = self.t();
+        self.emit(format!("{} = call {} @plain.{}(ptr %env)", r, llt(&ret), name));
+        let out = self.to_slot(r, &ret);
+        self.term(format!("ret i64 {}", out));
+        self.f.text()
+    }
+
+    /// The work for one item, as the runtime calls it from a thread: the item and the result as slots.
+    fn slot_function(&mut self, lam: &E) -> String {
+        let name = match &lam.k {
+            Ex::Lambda { name, .. } => san(name),
+            _ => unreachable!(),
+        };
+        let ft = self.ty(lam);
+        let (ret, pt) = (ft.arg(0).clone(), ft.arg(1).clone());
+        self.f = Fn::new(format!("define internal i64 @plain.{}.slot(ptr %env, i64 %item)", name));
+        let v = self.from_slot("%item".into(), &pt);
+        let r = self.t();
+        self.emit(format!("{} = call {} @plain.{}(ptr %env, {} {})", r, llt(&ret), name, llt(&pt), v));
+        let out = self.to_slot(r, &ret);
+        self.term(format!("ret i64 {}", out));
+        self.f.text()
+    }
+
+    fn main(&mut self) -> Res<String> {
+        self.f = Fn::new("define i32 @main(i32 %argc, ptr %argv)".into());
+        let top: Vec<S> = self.prog.iter().filter(|s| !matches!(s.k, St::FuncDef(_))).cloned().collect();
+        self.f.volatile = walk(&top).iter().any(|s| matches!(s.k, St::Try { .. })) || is_web(&self.prog);
+        self.sig = None;
+        self.emit("call void @pl_init(i32 %argc, ptr %argv)");
+        let kinds: Vec<Kind> = self.types.kinds().values().cloned().collect();
+        if !kinds.is_empty() {
+            let mut rows = Vec::new();
+            for k in &kinds {
+                let fields = self.types.kind_fields(k);
+                let mut names = Vec::new();
+                for (f, _) in &fields {
+                    names.push(format!("ptr {}", self.string(&k.field_display[f])));
+                }
+                let mut descs = Vec::new();
+                for (_, t) in &fields {
+                    descs.push(format!("ptr {}", self.desc(t)));
+                }
+                let id = k.id.get();
+                self.extra.push(format!("@pl.kind{}.fields = private constant [{} x ptr] [{}]", id, fields.len(), names.join(", ")));
+                self.extra.push(format!("@pl.kind{}.descs = private constant [{} x ptr] [{}]", id, fields.len(), descs.join(", ")));
+                let name = self.string(&k.name);
+                let parent: i64 = if k.parent.is_empty() { -1 } else { self.types.kinds()[&k.parent].id.get() as i64 };
+                rows.push(format!(
+                    "{{ptr, i32, ptr, ptr, i32}} {{ptr {}, i32 {}, ptr @pl.kind{}.fields, ptr @pl.kind{}.descs, i32 {}}}",
+                    name,
+                    fields.len(),
+                    id,
+                    id,
+                    parent
+                ));
+            }
+            self.extra.push(format!("@pl.kinds = private constant [{} x {{ptr, i32, ptr, ptr, i32}}] [{}]", rows.len(), rows.join(", ")));
+            self.emit(format!("call void @pl_register_kinds(ptr @pl.kinds, i32 {})", rows.len()));
+        }
+        let fname = self.string(&basename(&self.file));
+        self.emit(format!("store ptr {}, ptr @pl_file", fname));
+        if self.debug.is_none() {
+            self.check_settings();
+        }
+        for (name, _, t) in self.globals.clone() {
+            let local = self.main_locals.contains(&name);
+            let place = if local { format!("%m.{}", san(&name)) } else { format!("@g.{}", san(&name)) };
+            if local {
+                self.alloca(&place, llt(&t));
+            }
+            let z = self.zero(&t);
+            self.emit(format!("store {} {}, ptr {}", llt(&t), z, place));
+        }
+        if self.debug.is_some() {
+            self.debug_setup();
+            self.check_settings();
+        }
+        let setup: Vec<S> = self.prog.iter().filter(|s| !matches!(s.k, St::Handler { .. } | St::FuncDef(_))).cloned().collect();
+        self.block(&setup)?;
+        let handlers: Vec<S> = self.prog.iter().filter(|s| matches!(s.k, St::Handler { .. }) && !is_job(s)).cloned().collect();
+        if !handlers.is_empty() {
+            self.bot_loop(&handlers)?;
+        }
+        if self.debug.is_some() {
+            self.call("void", "pl_debug_end", "");
+        }
+        self.term("ret i32 0");
+        Ok(self.f.text())
+    }
+
+    fn check_settings(&mut self) {
+        if self.types.settings.is_empty() { return; }
+        let names: Vec<_> = self.types.settings.iter().map(|name| format!("ptr {}", self.string(name))).collect();
+        let count = names.len();
+        self.extra.push(format!("@pl.settings = private constant [{} x ptr] [{}]", count, names.join(", ")));
+        self.emit(format!("call void @pl_check_settings(ptr @pl.settings, i32 {})", count));
+    }
+
+    /// A site: rule threads work on requests (runtime/web.c), job threads on the schedule; main waits.
+    fn web_loop(&mut self, _handlers: &[S]) -> Res<()> {
+        let jobs: Vec<S> = self.prog.iter().filter(|s| is_job(s)).cloned().collect();
+        for (k, job) in jobs.iter().enumerate() {
+            if let St::Handler { cond, .. } = &job.k {
+                let (every, at, weekday) = job_timing(cond);
+                self.emit(format!("call void @pl_schedule(i64 {}, i32 {}, i32 {}, ptr @pl.every.{})", every, at, weekday, k));
+            }
+        }
+        self.emit("call void @pl_web_serve(ptr @pl.rules)".to_string());
+        Ok(())
+    }
+
+    /// every 5 minutes, …: what a job thread runs (runtime/web.c takes the lock and reports a failure).
+    fn every_function(&mut self, k: usize, job: &S) -> Res<String> {
+        self.f = Fn::new(format!("define internal void @pl.every.{}()", k));
+        let body = match &job.k {
+            St::Handler { body, .. } => body.borrow().clone(),
+            _ => unreachable!(),
+        };
+        self.f.volatile = walk(&body).iter().any(|s| matches!(s.k, St::Try { .. }));
+        self.sig = None;
+        self.emit(format!("store i32 {}, ptr @pl_line", job.line));
+        self.block(&body)?;
+        self.term("ret void");
+        Ok(self.f.text())
+    }
+
+    /// A site's rules, as each rule thread calls them for its request: the first rule that matches runs, after taking
+    /// the lock for what it may change (core::rule_kinds). A failing rule gives 500 (runtime/web.c).
+    fn rules_function(&mut self, handlers: &[S]) -> Res<String> {
+        self.f = Fn::new("define internal void @pl.rules()".into());
+        let bodies: Vec<S> = handlers
+            .iter()
+            .flat_map(|h| match &h.k {
+                St::Handler { body, .. } => body.borrow().clone(),
+                _ => vec![],
+            })
+            .collect();
+        self.f.volatile = walk(&bodies).iter().any(|s| matches!(s.k, St::Try { .. }));
+        self.sig = None;
+        for (name, _, t) in self.temps.clone() {
+            let ty = llt(&t);
+            self.alloca(&format!("%r.{}", san(&name)), &ty);
+            let z = self.zero(&t);
+            self.emit(format!("store {} {}, ptr %r.{}", ty, z, san(&name)));
+        }
+        for (h, kind) in handlers.iter().zip(self.kinds.clone()) {
+            // the first rule that matches wins
+            self.emit(format!("store i32 {}, ptr @pl_line", h.line));
+            let (cond, body) = match &h.k {
+                St::Handler { cond, body } => (cond, body.borrow().clone()),
+                _ => unreachable!(),
+            };
+            let c = self.expr(cond)?;
+            let (b, nxt) = (self.label("rule.body"), self.label("rule"));
+            self.term(format!("br i1 {}, label %{}, label %{}", c, b, nxt));
+            self.start(&b);
+            self.call("void", "pl_rules_lock", &format!("i32 {}", kind));
+            self.block(&body)?;
+            self.term("ret void");
+            self.start(&nxt);
+        }
+        self.term("ret void");
+        Ok(self.f.text())
+    }
+
+    fn bot_loop(&mut self, handlers: &[S]) -> Res<()> {
+        let users = self.types.variables("user");
+        let mut names = Vec::new();
+        let mut descs = Vec::new();
+        for (name, _, _) in &users {
+            names.push(format!("ptr {}", self.string(&name["their.".len()..])));
+        }
+        for (_, _, t) in &users {
+            descs.push(format!("ptr {}", self.desc(t)));
+        }
+        self.extra.push(format!("@pl.user_names = private constant [{} x ptr] [{}]", names.len(), names.join(", ")));
+        self.extra.push(format!("@pl.user_descs = private constant [{} x ptr] [{}]", descs.len(), descs.join(", ")));
+        let web = is_web(&self.prog);
+        self.emit(format!(
+            "call void @pl_{}_start(i32 {}, ptr @pl.user_names, ptr @pl.user_descs)",
+            if web { "web" } else { "bot" },
+            descs.len()
+        ));
+        let persist = self.prog.iter().find(|s| matches!(s.k, St::Persist(_))).cloned();
+        if let Some(p) = persist {
+            let mut rows = Vec::new();
+            let stored = stored_lists(&self.prog);
+            for (name, _, t) in self.globals.clone() {
+                if stored.contains(&name) || self.temp_names.contains(&name) {
+                    continue;
+                }
+                let s = self.string(&name);
+                let d = self.desc(&t);
+                rows.push(format!("{{ptr, ptr, ptr}} {{ptr {}, ptr {}, ptr @g.{}}}", s, d, san(&name)));
+            }
+            self.extra.push(format!("@pl.persist = private constant [{} x {{ptr, ptr, ptr}}] [{}]", rows.len(), rows.join(", ")));
+            let path = match &p.k {
+                St::Persist(e) => self.expr(e)?,
+                _ => unreachable!(),
+            };
+            self.emit(format!("call void @pl_persist(ptr {}, ptr @pl.persist, i32 {})", path, rows.len()));
+        }
+        if web {
+            let f = if handlers[0].file.is_empty() { self.file.clone() } else { handlers[0].file.clone() };
+            let f = if f.is_empty() { "site".to_string() } else { f };
+            let b = basename(&f);
+            let app = match b.rfind('.') {
+                Some(i) if i > 0 => b[..i].to_string(),
+                _ => b,
+            };
+            let s = self.string(&app);
+            self.emit(format!("call void @pl_web_name(ptr {})", s));
+            return self.web_loop(handlers);
+        }
+        let (poll, stop) = (self.label("bot.poll"), self.label("bot.stop"));
+        self.start(&poll);
+        let got = self.truthy("pl_bot_next", "");
+        let first = self.label("rule");
+        self.term(format!("br i1 {}, label %{}, label %{}", got, first, stop));
+        self.start(&first);
+        for h in handlers {
+            // the first rule that matches wins
+            self.emit(format!("store i32 {}, ptr @pl_line", h.line));
+            let (cond, body) = match &h.k {
+                St::Handler { cond, body } => (cond, body.borrow().clone()),
+                _ => unreachable!(),
+            };
+            let c = self.expr(cond)?;
+            let (b, nxt) = (self.label("rule.body"), self.label("rule"));
+            self.term(format!("br i1 {}, label %{}, label %{}", c, b, nxt));
+            self.start(&b);
+            self.block(&body)?;
+            self.term(format!("br label %{}", poll));
+            self.start(&nxt);
+        }
+        self.term(format!("br label %{}", poll));
+        self.start(&stop);
+        Ok(())
+    }
+
+    fn module(&mut self) -> Res<String> {
+        let mut fns = Vec::new();
+        for s in self.prog.clone() {
+            if let St::FuncDef(sig) = &s.k {
+                fns.push(self.function(sig)?);
+            }
+        }
+        for lam in lambdas_in(&self.prog.clone()) {
+            fns.push(self.lambda_function(&lam)?);
+        }
+        for lam in parallel_lambdas(&self.prog.clone()) {
+            fns.push(self.slot_function(&lam));
+        }
+        for lam in background_lambdas(&self.prog.clone()) {
+            fns.push(self.job_function(&lam));
+        }
+        for node in foreign_in(&self.prog.clone()) {
+            fns.push(self.foreign_function(&node));
+        }
+        let main = self.main()?;
+        if is_web(&self.prog) {
+            let handlers: Vec<S> = self.prog.iter().filter(|s| matches!(s.k, St::Handler { .. }) && !is_job(s)).cloned().collect();
+            fns.push(self.rules_function(&handlers)?);
+            let jobs: Vec<S> = self.prog.iter().filter(|s| is_job(s)).cloned().collect();
+            for (k, job) in jobs.iter().enumerate() {
+                fns.push(self.every_function(k, job)?);
+            }
+        }
+        let mut out = vec!["; generated by engc from Plain source; link with runtime/*.c and -lgc".to_string()];
+        out.extend(self.links.iter().map(|l| format!("; plain-link: {}", l)));
+        out.push(String::new());
+        for (name, _, t) in &self.globals {
+            if self.main_locals.contains(name) {
+                continue;
+            }
+            let init = match t.name() {
+                n if n.starts_with("Money:") => "0",
+                "Int" => "0",
+                "Float" => "0.0",
+                "Bool" => "false",
+                _ => "null",
+            };
+            out.push(format!("@g.{} = internal global {} {}", san(name), llt(t), init));
+        }
+        for (s, g) in &self.strings {
+            let mut data = s.as_bytes().to_vec();
+            data.push(0);
+            let enc: String = data
+                .iter()
+                .map(|&b| if (32..127).contains(&b) && b != b'"' && b != b'\\' { (b as char).to_string() } else { format!("\\{:02X}", b) })
+                .collect();
+            out.push(format!("{} = private unnamed_addr constant [{} x i8] c\"{}\"", g, data.len(), enc));
+        }
+        out.extend(self.extra.iter().cloned());
+        out.push(String::new());
+        out.push(DECLS.trim_end_matches('\n').to_string());
+        if self.debug.is_some() {
+            out.extend(["declare void @pl_debug_begin(ptr, i32, ptr, i32)",
+                        "declare void @pl_debug_enter(ptr, ptr, i32)",
+                        "declare void @pl_debug_leave()",
+                        "declare void @pl_debug_at(i32, ptr, i32)",
+                        "declare void @pl_debug_end()"].map(String::from));
+        }
+        out.extend(self.cdecls.values().cloned());
+        out.push(String::new());
+        out.extend(fns);
+        out.push(main);
+        out.push(String::new());
+        out.push("!0 = !{!\"branch_weights\", i32 2000, i32 1}".into());
+        out.push(String::new());
+        Ok(out.join("\n"))
+    }
+}
+
+/// The function values of work done at the same time, in a fixed order.
+fn parallel_lambdas(prog: &[S]) -> Vec<E> {
+    let mut out: Vec<E> = Vec::new();
+    let mut seen = HashSet::new();
+    for s in walk(prog) {
+        for top in stmt_exprs(&s) {
+            let mut all = Vec::new();
+            walk_expr(&top, &mut all);
+            for e in all {
+                if let Ex::Parallel { value, keep, .. } = &e.k {
+                    for l in [value, keep].into_iter().flatten() {
+                        if let Ex::Lambda { name, .. } = &l.k {
+                            if seen.insert(name.clone()) {
+                                out.push(l.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The exact value of a decimal as Python writes it ("0.1", "1e-05", "1.5e+17"), in lowest terms, if it fits.
+fn exact_of(text: &str) -> Option<(i64, i64)> {
+    let (mant, exp) = match text.split_once('e') {
+        Some((m, e)) => (m, e.parse::<i32>().ok()?),
+        None => (text, 0),
+    };
+    let neg = mant.starts_with('-');
+    let mant = mant.trim_start_matches('-');
+    let (whole, frac) = mant.split_once('.').unwrap_or((mant, ""));
+    let mut num: i128 = format!("{}{}", whole, frac).parse().ok()?;
+    let mut den: i128 = 1;
+    let shift = exp - frac.len() as i32;
+    for _ in 0..shift.max(0) {
+        num = num.checked_mul(10)?;
+    }
+    for _ in 0..(-shift).max(0) {
+        den = den.checked_mul(10)?;
+    }
+    let (mut a, mut b) = (num, den);
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    if a > 1 {
+        num /= a;
+        den /= a;
+    }
+    if neg {
+        num = -num;
+    }
+    if num.abs() >= 1i128 << 63 || den >= 1i128 << 63 {
+        return None;
+    }
+    Some((num as i64, den as i64))
+}
+
+/// The function values of background work, in a fixed order.
+fn background_lambdas(prog: &[S]) -> Vec<E> {
+    let mut out: Vec<E> = Vec::new();
+    let mut seen = HashSet::new();
+    for s in walk(prog) {
+        for top in stmt_exprs(&s) {
+            let mut all = Vec::new();
+            walk_expr(&top, &mut all);
+            for e in all {
+                if let Ex::Background(work) = &e.k {
+                    if let Ex::Lambda { name, .. } = &work.k {
+                        if seen.insert(name.clone()) {
+                            out.push(work.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn emit(prog: &[S], types: &Types, file: &str) -> Res<String> {
+    Gen::new(prog, types, file).module()
+}
+
+// ───────────── building ─────────────
+
+fn which(tool: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(tool).is_file()))
+}
+
+fn hash(parts: &[&str]) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for p in parts {
+        for b in p.bytes().chain(std::iter::once(0)) {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("{:016x}", h)
+}
+
+/// The C compiler and the garbage collector a native build uses. A release of plain carries its own next to the
+/// plain command (lib/plain/zig: Zig's C compiler and linker with the C library of each platform; lib/plain/gc: the
+/// Boehm GC built for it), so building programs needs nothing else on the computer. Without them (plain built from
+/// the source) it is the computer's clang and libgc.
+struct Toolchain {
+    cc: Vec<String>,
+    gc: Option<PathBuf>, // the folder with include/gc.h and lib/libgc.a
+}
+
+impl Toolchain {
+    fn find() -> Toolchain {
+        let home = std::env::var_os("PLAIN_HOME").filter(|p| !p.is_empty()).map(|p| {
+            let root = PathBuf::from(p);
+            let bundled = root.join("lib/plain");
+            if bundled.is_dir() { bundled } else { root }
+        }).or_else(|| {
+            let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+            Some(exe.parent()?.parent()?.join("lib").join("plain"))
+        });
+        if let Some(home) = home {
+            let zig = home.join("zig").join(if cfg!(windows) { "zig.exe" } else { "zig" });
+            let gc = home.join("gc");
+            if zig.is_file() && gc.join("lib").join("libgc.a").is_file() {
+                let mut cc = vec![zig.to_string_lossy().to_string(), "cc".into()];
+                if cfg!(target_os = "macos") {
+                    // Named, not native: Zig then links with the macOS libraries it carries and never looks for
+                    // Xcode's, so a Mac without Xcode builds programs too.
+                    cc.extend(["-target".into(), format!("{}-macos", std::env::consts::ARCH)]);
+                }
+                return Toolchain { cc, gc: Some(gc) };
+            }
+        }
+        Toolchain { cc: vec!["clang".into()], gc: None }
+    }
+
+    fn command(&self) -> Command {
+        let mut c = Command::new(&self.cc[0]);
+        c.args(&self.cc[1..]);
+        if let Some(gc) = &self.gc {
+            c.arg("-I").arg(gc.join("include")).arg("-Wno-unused-command-line-argument");
+        }
+        c
+    }
+
+    /// What tells cached runtimes of different toolchains apart.
+    fn key(&self) -> String {
+        format!("{} {} {}", env!("CARGO_PKG_VERSION"), self.cc.join(" "), self.gc.as_ref().map(|g| g.to_string_lossy().to_string()).unwrap_or_default())
+    }
+}
+
+fn run(cmd: &mut Command) -> Res<()> {
+    let status = cmd.status().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            EngError::new(
+                "Building a program needs a C compiler, and I can't find one. Install a Plain release with its bundled toolchain, or install clang and the Boehm GC (on Ubuntu or Debian: sudo apt install clang libgc-dev; on macOS: xcode-select --install and brew install bdw-gc).",
+                0,
+                "",
+            )
+        } else {
+            EngError::new(format!("I couldn't run {:?}: {}", cmd.get_program(), e), 0, "")
+        }
+    })?;
+    if !status.success() {
+        return Err(EngError::new("The C compiler (clang) failed while building the program.", 0, ""));
+    }
+    Ok(())
+}
+
+/// The compiled runtime, cached in the temp folder by a hash of its sources.
+fn is_web(prog: &[S]) -> bool {
+    prog.iter().any(|s| crate::parser::is_web_rule(s))
+}
+
+fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py: bool, debug: bool, lto: bool) -> Res<Vec<PathBuf>> {
+    let mut parts: Vec<&str> = RUNTIME.iter().flat_map(|(n, s)| [*n, *s]).collect();
+    if lto {
+        parts.push("-flto");
+    }
+    let key = tc.key();
+    parts.push(&key);
+    let cache = std::env::temp_dir().join(format!("plain-runtime-rs-{}", hash(&parts)));
+    std::fs::create_dir_all(&cache).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
+    for (name, src) in RUNTIME {
+        let p = cache.join(name);
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if !p.exists() {
+            std::fs::write(&p, src).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
+        }
+    }
+    let mut sources: Vec<&str> = CORE_SOURCES.to_vec();
+    if net || bot || web {
+        sources.push("net.c");
+    }
+    if bot || web {
+        sources.push("telegram.c"); // visitors keep "their ..." the same way bot users do
+    }
+    if web {
+        sources.push("web.c");
+    }
+    if db {
+        sources.push("db.c");
+    }
+    if py {
+        sources.push("python.c");
+    }
+    if debug {
+        sources.push("debug.c");
+    }
+    let mut objs = Vec::new();
+    for name in sources {
+        let obj = cache.join(format!("{}.o", &name[..name.len() - 2]));
+        if !obj.exists() {
+            let tmp = cache.join(format!("{}.{}.tmp", &name[..name.len() - 2], std::process::id()));
+            let mut cmd = tc.command();
+            cmd.arg("-O2");
+            if lto {
+                cmd.arg("-flto");
+            }
+            cmd.args(["-c", "-DPLAIN_TELEGRAM"]).arg(cache.join(name)).arg("-o").arg(&tmp);
+            run(&mut cmd)?;
+            std::fs::rename(&tmp, &obj).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
+        }
+        objs.push(obj);
+    }
+    Ok(objs)
+}
+
+pub fn temp_dir(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let d = std::env::temp_dir().join(format!("plain-{}-{}-{}", tag, std::process::id(), nanos));
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// What a program can't do on other platforms: (a call that shows it, what it does).
+const PLATFORM_LIMITS: &[(&str, &str)] = &[
+    ("call ptr @pl_fetch", "fetch pages from the network"),
+    ("call ptr @pl_post", "send to the network"),
+    ("call void @pl_email(", "send email"),
+    ("call void @pl_web_serve(", "serve a site"),
+    ("call i32 @pl_bot_next(", "answer messages"),
+    ("call ptr @pl_db_query(", "use a database"),
+    ("call ptr @pl_db_rows(", "use a database"),
+    ("call i64 @pl_py_call(", "call Python"),
+    ("call i64 @pl_run(", "run other programs"),
+    ("call ptr @pl_run_output(", "run other programs"),
+    ("; plain-link: ", "call C libraries"),
+];
+const WASM_SOURCES: [&str; 11] = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c", "wasm/sjlj.c"];
+
+/// The LLVM IR made for Linux, adjusted for another platform, or an error if the program can't run there.
+fn platform_ir(ir: &str, target: &str) -> Res<String> {
+    for (call, what) in PLATFORM_LIMITS {
+        if ir.contains(call) {
+            let name = if target == "windows" { "Windows" } else { "WebAssembly" };
+            let hint = if target == "windows" && cfg!(windows) {
+                " Build this program on Linux or macOS."
+            } else {
+                " Build it without --target to run it on this computer."
+            };
+            return Err(EngError::new(format!(
+                "This program can't be built for {name}: it would {what}, and {name} programs can't.{hint}"
+            ), 0, ""));
+        }
+    }
+    if target == "windows" {
+        // MinGW's _setjmp also takes a frame; none means longjmp jumps without unwinding
+        let mut out = String::with_capacity(ir.len());
+        let mut rest = ir;
+        while let Some(i) = rest.find("@_setjmp(ptr %") {
+            let start = i + "@_setjmp(ptr ".len();
+            let end = start + rest[start..].find(')').unwrap();
+            out.push_str(&rest[..end]);
+            out.push_str(", ptr null)");
+            rest = &rest[end + 1..];
+        }
+        out.push_str(rest);
+        return Ok(out.replace("declare i32 @_setjmp(ptr)", "declare i32 @_setjmp(ptr, ptr)"));
+    }
+    Ok(ir
+        .replace("@_setjmp(", "@setjmp(")
+        .replace(" thread_local ", " ")
+        .replace("define i32 @main(i32 %argc, ptr %argv)", "define i32 @__main_argc_argv(i32 %argc, ptr %argv)"))
+}
+
+const WINDOWS_SOURCES: [&str; 10] = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c"];
+
+/// Use the bundled Zig and GC on Windows, or the existing MinGW cross toolchain.
+fn build_windows(ir: &str, output: &Path, debug: bool) -> Res<()> {
+    let tc = if cfg!(windows) { Toolchain::find() } else {
+        Toolchain { cc: vec!["clang".into()], gc: None }
+    };
+    let bundled = tc.gc.is_some();
+    let gc = tc.gc.clone().or_else(|| std::env::var_os("PLAIN_WINDOWS_GC").map(PathBuf::from))
+        .filter(|p| p.join("lib/libgc.a").is_file());
+    let Some(gc) = gc else {
+        return Err(EngError::new(
+            "To build for Windows I need the Boehm GC built for MinGW-w64: set PLAIN_WINDOWS_GC to the folder that has include/gc.h and lib/libgc.a (see SPEC section 12).",
+            0,
+            "",
+        ));
+    };
+    let toolchain = tc.key();
+    let gc_path = gc.to_string_lossy();
+    let tls = if bundled { "-fno-emulated-tls" } else { "-femulated-tls" };
+    let parts: Vec<&str> = RUNTIME.iter().flat_map(|(n, s)| [*n, *s])
+        .chain([gc_path.as_ref(), &toolchain, tls]).collect();
+    let cache = std::env::temp_dir().join(format!("plain-runtime-rs-windows-{}", hash(&parts)));
+    for (name, src) in RUNTIME {
+        let p = cache.join(name);
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if !p.exists() {
+            std::fs::write(&p, src).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
+        }
+    }
+    // The cross toolchain uses emulated TLS with GNU ld. Zig supplies native TLS and UCRT's setjmp.
+    let target = if bundled { ["-target", "x86_64-windows-gnu"].as_slice() } else { ["--target=x86_64-w64-mingw32"].as_slice() };
+    let flags = [tls, "-D__USE_MINGW_ANSI_STDIO=1", "-DGC_WIN32_PTHREADS", "-O2"];
+    let mut objs = Vec::new();
+    for name in WINDOWS_SOURCES.into_iter().chain(debug.then_some("debug.c")) {
+        let obj = cache.join(format!("{}.o", &name[..name.len() - 2]));
+        if !obj.exists() {
+            let tmp = cache.join(format!("{}.{}.tmp", name, std::process::id()));
+            run(tc.command().args(target).args(flags).arg("-I").arg(gc.join("include"))
+                .arg("-I").arg(&cache).arg("-c").arg(cache.join(name)).arg("-o").arg(&tmp))?;
+            std::fs::rename(&tmp, &obj).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
+        }
+        objs.push(obj);
+    }
+    let dir = temp_dir("build");
+    let ll = dir.join("out.ll");
+    let ir = if bundled { std::borrow::Cow::Owned(ir.replace("@_setjmp(", "@__intrinsic_setjmpex(")) }
+        else { std::borrow::Cow::Borrowed(ir) };
+    std::fs::write(&ll, ir.as_bytes()).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
+    let r = run(tc.command()
+        .args(target)
+        .args(flags)
+        .arg("-Wno-override-module")
+        .arg(&ll)
+        .args(&objs)
+        .arg("-L")
+        .arg(gc.join("lib"))
+        .args(["-static", "-lgc", "-lbcrypt", "-lpthread", "-lm", "-o"])
+        .arg(output));
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
+/// Build for another platform: "wasm" gives a WebAssembly (WASI) program, run with wasmtime, wasmer or node.
+fn build_for(ir: &str, target: &str, output: &Path) -> Res<()> {
+    let ir = platform_ir(ir, target)?;
+    if target == "windows" {
+        return build_windows(&ir, output, false);
+    }
+    let parts: Vec<&str> = RUNTIME.iter().flat_map(|(n, s)| [*n, *s]).collect();
+    let cache = std::env::temp_dir().join(format!("plain-runtime-rs-{}-{}", target, hash(&parts)));
+    for (name, src) in RUNTIME {
+        let p = cache.join(name);
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if !p.exists() {
+            std::fs::write(&p, src).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
+        }
+    }
+    let flags: Vec<String> = [
+        "--target=wasm32-wasi",
+        "-nostdlibinc",
+        "-isystem",
+        "/usr/include/wasm32-wasi",
+        "-mllvm",
+        "-wasm-enable-sjlj",
+        "-mexception-handling",
+        "-O2",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .chain(["-I".to_string(), cache.join("wasm").to_string_lossy().to_string(), "-I".to_string(), cache.to_string_lossy().to_string()])
+    .collect();
+    let mut objs = Vec::new();
+    for name in WASM_SOURCES {
+        let base = name.rsplit('/').next().unwrap();
+        let obj = cache.join(format!("{}.o", &base[..base.len() - 2]));
+        if !obj.exists() {
+            let tmp = cache.join(format!("{}.{}.tmp", base, std::process::id()));
+            run(Command::new("clang").args(&flags).arg("-c").arg(cache.join(name)).arg("-o").arg(&tmp))?;
+            std::fs::rename(&tmp, &obj).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
+        }
+        objs.push(obj);
+    }
+    let dir = temp_dir("build");
+    let ll = dir.join("out.ll");
+    std::fs::write(&ll, &ir).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
+    let r = run(Command::new("clang")
+        .args(&flags)
+        .arg("-Wno-override-module")
+        .arg(&ll)
+        .args(&objs)
+        .args(["-L/usr/lib/wasm32-wasi", "-lm", "-o"])
+        .arg(output));
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
+pub fn build_target(prog: &[S], types: &Types, file: &str, output: &Path, target: &str) -> Res<()> {
+    let ir = emit(prog, types, file)?;
+    build_for(&ir, target, output)
+}
+
+pub fn build(prog: &[S], types: &Types, file: &str, output: &Path) -> Res<()> {
+    let ir = emit(prog, types, file)?;
+    build_native(prog, &ir, output, false)
+}
+
+pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: &Path) -> Res<()> {
+    let mut lines: Vec<_> = source.split('\n').map(|s| (s.trim().to_string(), String::new())).collect();
+    let mut here = true;
+    let main = format!("{}:", basename(file));
+    for row in crate::explain::explain(prog, types, file).lines() {
+        if let Some((line, reading)) = row.split_once(" | ") {
+            if !here { continue; }
+            let n = line.trim().parse::<usize>().unwrap_or(0);
+            if let Some((_, text)) = n.checked_sub(1).and_then(|i| lines.get_mut(i)) {
+                if !text.is_empty() { text.push('\n'); }
+                text.push_str(reading);
+            }
+        } else {
+            here = row == main;
+        }
+    }
+    let mut gen = Gen::new(prog, types, file);
+    gen.debug = Some(lines);
+    gen.main_locals.clear();
+    // The reference debugger can see the most recent values of rule temporaries. In this build
+    // rule bodies are serialized by the runtime, so those names can use regular global storage.
+    gen.globals = types.variables("global");
+    gen.temps.clear();
+    let ir = gen.module()?;
+    build_native(prog, &ir, output, true)
+}
+
+fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool) -> Res<()> {
+    if cfg!(windows) {
+        return build_windows(&platform_ir(ir, "windows")?, output, debug);
+    }
+    let bot = is_bot(prog);
+    let tc = Toolchain::find();
+    let lto = tc.gc.is_none() && which("ld.lld");
+    let dir = temp_dir("build");
+    let ll = dir.join("out.ll");
+    std::fs::write(&ll, &ir).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
+    let net = ["call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("].iter().any(|call| ir.contains(call));
+    let web = is_web(prog);
+    let db = ir.contains("call ptr @pl_db_query(") || ir.contains("call ptr @pl_db_rows(");
+    let py = ir.contains("call i64 @pl_py_call(");
+    let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, lto)?;
+    let mut cmd = tc.command();
+    cmd.arg("-O3");
+    if lto {
+        cmd.args(["-flto", "-fuse-ld=lld"]);
+    }
+    cmd.arg("-Wno-override-module").arg(&ll).args(&objs).arg("-o").arg(output);
+    match &tc.gc {
+        Some(gc) => {
+            cmd.arg(gc.join("lib").join("libgc.a")).arg("-lpthread");
+            if cfg!(target_os = "linux") {
+                cmd.arg("-ldl"); // the GC finds the libraries a program loaded
+            }
+        }
+        None => {
+            cmd.arg("-lgc");
+        }
+    }
+    cmd.arg("-lm");
+    if (bot || net || web || db) && cfg!(target_os = "linux") {
+        cmd.arg("-ldl"); // libcurl and SQLite are loaded when first needed (runtime/libs.h)
+    }
+    for line in ir.lines() {
+        if let Some(lib) = line.strip_prefix("; plain-link: ") {
+            let lib = lib.strip_prefix("lib").unwrap_or(lib);
+            cmd.arg(format!("-l{}", lib.split(".so").next().unwrap_or(lib)));
+        }
+    }
+    let r = run(&mut cmd);
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}

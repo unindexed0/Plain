@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""engc: compiler for Plain, a programming language written as plain English.
+
+Usage:
+    engc.py run   FILE [ARGS...]      run the program right away
+    engc.py build FILE [-o OUT] [--target wasm|windows]
+                                      compile to a native executable (LLVM + clang), or to WebAssembly
+    engc.py ir    FILE                print the LLVM IR       (alias: --emit-llvm)
+    engc.py core  FILE                print the Core IR       (alias: --dump-core)
+    engc.py explain FILE              show how each sentence was read, with brackets
+    engc.py fmt   FILE [--check]      lay the program out the one standard way (the words stay)
+    engc.py check FILE [--json]       only check the program
+    engc.py test  FILE                run the app's tests with fresh state for each case
+    engc.py get   FILE                download the packages FILE uses; write plain.lock
+    engc.py search WORD               find packages in the registry
+    engc.py publish FILE --name N --version V --url U
+                                      the registry entry for a file you have put online
+    engc.py debug FILE [ARGS...]      run sentence by sentence: breakpoints, stepping, names
+    engc.py mcp                       serve the tools to AI agents (Model Context Protocol, stdio)
+    engc.py lsp                       serve editors (Language Server Protocol, stdio)
+
+Telegram bots (programs with "when someone sends ...") read the token from the
+TELEGRAM_BOT_TOKEN environment variable.
+"""
+
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from plainc import interpreter  # noqa: E402
+from plainc.core import dump_program, is_bot  # noqa: E402
+from plainc.errors import AmbiguityError, EngError  # noqa: E402
+from plainc.parser import parse_program  # noqa: E402
+from plainc.types import check  # noqa: E402
+
+
+class Program:
+    def __init__(self, prog, funcs, types, file):
+        self.prog, self.funcs, self.types, self.file = prog, funcs, types, file
+
+    @property
+    def is_bot(self):
+        return is_bot(self.prog)
+
+
+def compile_source(src, file=""):
+    prog, funcs = parse_program(src, file)
+    return Program(prog, funcs, check(prog, funcs), file)
+
+
+def compile_file(path):
+    with open(path, encoding="utf-8") as f:
+        return compile_source(f.read(), path)
+
+
+def run(program, argv=(), out=sys.stdout, inp=sys.stdin):
+    interpreter.run(program.prog, program.types, argv, out, inp)
+
+
+def emit_llvm(program):
+    from plainc import llvm
+    return llvm.emit(program.prog, program.funcs, program.types, program.file)
+
+
+def build(program, output, target=None):
+    from plainc import llvm
+    llvm.build(program.prog, program.funcs, program.types, program.file, output, target)
+
+
+ALIASES = {"--emit-llvm": "ir", "--dump-core": "core"}
+
+
+def format_program(src, program):
+    """The program laid out the standard way; its Core IR must stay the same."""
+    from plainc.fmt import layout
+    from plainc.syntax import HERE as LEXICON_DIR
+    # the layout comes from the sentences as read, before checking (which leaves out generic functions never used)
+    parsed, _ = parse_program(src, program.file, as_written=True)
+    text = layout(src, parsed, program.file, os.path.join(LEXICON_DIR, "lexicon.json"))
+    if dump_program(compile_source(text, program.file).prog) != dump_program(program.prog):
+        raise EngError("fmt would change what the program means, so it changed nothing. Please report this.")
+    return text
+
+
+def check_report(path, error=None):
+    """The result of checking, as one line of JSON (compiler-rs prints the same)."""
+    import json
+    name = os.path.basename(path)
+    if error is None:
+        return json.dumps({"ok": True, "file": name}, ensure_ascii=False)
+    one = lambda e: {"file": os.path.basename(e.file or path), "line": e.line or 0, "message": e.message,
+                     "ambiguous": isinstance(e, AmbiguityError)}
+    out = {"ok": False, **one(error)}
+    if error.more:
+        out["errors"] = [one(e) for e in [error] + error.more]
+    return json.dumps(out, ensure_ascii=False)
+
+
+def main(argv):
+    as_json = "--json" in argv
+    argv = [a for a in argv if a != "--json"]
+    if argv[:1] == ["mcp"]:
+        from plainc import mcp
+        mcp.serve()
+        return 0
+    if argv[:1] == ["lsp"]:
+        from plainc import lsp
+        lsp.serve()
+        return 0
+    if len(argv) < 2:
+        print(__doc__.strip())
+        return 2
+    cmd, path = ALIASES.get(argv[0], argv[0]), argv[1]
+    if cmd in ("search", "publish"):
+        from plainc import packages
+        try:
+            if cmd == "search":
+                lines = packages.search(path, packages.download)
+                print("\n".join(lines) if lines else f'No packages match "{path}".')
+            else:
+                opt = lambda k: argv[argv.index(k) + 1] if k in argv and argv.index(k) + 1 < len(argv) else ""
+                print(packages.publish(path, opt("--name"), opt("--version"), opt("--url")))
+        except EngError as e:
+            print(e.report(os.path.basename(path)), file=sys.stderr)
+            return 1
+        except FileNotFoundError:
+            print(f"I can't find the file {path}.", file=sys.stderr)
+            return 1
+        return 0
+    if cmd == "get":
+        from plainc import packages
+        from plainc.syntax import Lexicon
+        try:
+            n = packages.get(path, packages.download, Lexicon())
+        except EngError as e:
+            print(e.report(os.path.basename(path)), file=sys.stderr)
+            return 1
+        except FileNotFoundError:
+            print(f"I can't find the file {path}.", file=sys.stderr)
+            return 1
+        print(f"got {n} package{'' if n == 1 else 's'}; wrote plain.lock")
+        return 0
+    if cmd == "check" and as_json:
+        try:
+            compile_file(path)
+            print(check_report(path))
+            return 0
+        except EngError as e:
+            print(check_report(path, e))
+        except FileNotFoundError:
+            print(check_report(path, EngError(f"I can't find the file {path}.", 0, path)))
+        return 1
+    try:
+        if cmd == "test":
+            from plainc.app_tests import run_tests
+            with open(path, encoding="utf-8") as f:
+                return run_tests(f.read(), path, compile_source)
+        program = compile_file(path)
+        if cmd == "run":
+            run(program, argv[2:])
+        elif cmd == "debug":
+            from plainc.debug import debug
+            return debug(program, argv[2:])
+        elif cmd == "core":
+            print(dump_program(program.prog))
+        elif cmd == "fmt":
+            with open(path, encoding="utf-8") as f:
+                src = f.read()
+            text = format_program(src, program)
+            if text == src:
+                print(f"{os.path.basename(path)} is already formatted.")
+            elif "--check" in argv:
+                print(f"{os.path.basename(path)} is not formatted.")
+                return 1
+            else:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                print(f"formatted {os.path.basename(path)}")
+        elif cmd == "check":
+            print(f"{os.path.basename(path)}: no problems found.")
+        elif cmd == "explain":
+            from plainc.explain import explain
+            print(explain(program.prog, program.types, program.file))
+        elif cmd == "ir":
+            print(emit_llvm(program), end="")
+        elif cmd == "build":
+            target = argv[argv.index("--target") + 1] if "--target" in argv else None
+            if target not in (None, "wasm", "windows"):
+                print(f"I can build for this computer, wasm or windows, not for {target}.", file=sys.stderr)
+                return 2
+            default = os.path.splitext(path)[0] + {None: "", "wasm": ".wasm", "windows": ".exe"}[target]
+            out = argv[argv.index("-o") + 1] if "-o" in argv else default
+            build(program, out, target)
+            print(f"built {out}")
+        else:
+            print(f"unknown command {cmd}\n\n{__doc__.strip()}")
+            return 2
+    except EngError as e:
+        sys.stdout.flush()
+        print(e.report(os.path.basename(path)), file=sys.stderr)
+        return 1
+    except FileNotFoundError:
+        print(f"I can't find the file {path}.", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

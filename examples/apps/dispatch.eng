@@ -1,0 +1,185 @@
+Note: A local delivery dispatch desk with fictional customer and courier records.
+
+the app is called "Dispatch".
+the app uses a light theme with the accent color "#2455D6".
+the app uses a compact layout.
+the app uses sharp corners.
+the app uses the full width.
+the navigation bar has "Board" with the icon "dashboard", "Couriers" with the icon "users" and "Account" with the icon "user".
+a badge saying "Unassigned" is amber, "Assigned" is violet, "Out for delivery" is blue and "Delivered" is green.
+
+the app has accounts with the roles "dispatcher" and "observer".
+remember everything in "dispatch-sessions.json".
+only someone signed in can open the "Board" screen.
+only someone signed in can open the "Delivery" screen.
+only someone signed in can open the "Couriers" screen.
+only someone signed in can open the "Account" screen.
+only someone whose role is "dispatcher" can open the "New delivery" screen.
+only someone whose role is "dispatcher" can tap "Create delivery".
+only someone whose role is "dispatcher" can tap "Assign courier".
+only someone whose role is "dispatcher" can tap "Start delivery".
+only someone whose role is "dispatcher" can tap "Mark delivered".
+
+a delivery has a reference, a customer, a zone, a time window, parcels (number), a courier and a status.
+a driver has a name and a zone.
+the app keeps deliveries in the database "dispatch.db".
+
+set drivers to an empty list.
+add a new driver with name "Amara Ellis" and zone "Central" to drivers.
+add a new driver with name "Eli Novak" and zone "Central" to drivers.
+add a new driver with name "Jules Reyes" and zone "North" to drivers.
+add a new driver with name "Nina Park" and zone "North" to drivers.
+add a new driver with name "Samir Diaz" and zone "South" to drivers.
+add a new driver with name "Tessa Malik" and zone "South" to drivers.
+
+add a new delivery with reference "DLV-1048", customer "Fable Pharmacy", zone "Central",
+  time window "10:00–12:00", parcels 4, courier "Unassigned" and status "Unassigned" to the deliveries.
+add a new delivery with reference "DLV-1047", customer "Lark & Loom", zone "North",
+  time window "10:00–12:00", parcels 8, courier "Unassigned" and status "Unassigned" to the deliveries.
+add a new delivery with reference "DLV-1046", customer "Juniper Coffee", zone "Central",
+  time window "12:00–14:00", parcels 3, courier "Amara Ellis" and status "Assigned" to the deliveries.
+add a new delivery with reference "DLV-1045", customer "Beacon Office", zone "South",
+  time window "12:00–14:00", parcels 6, courier "Tessa Malik" and status "Assigned" to the deliveries.
+add a new delivery with reference "DLV-1044", customer "Iris Optics", zone "Central",
+  time window "08:00–10:00", parcels 2, courier "Eli Novak" and status "Out for delivery" to the deliveries.
+add a new delivery with reference "DLV-1043", customer "Northline Catering", zone "North",
+  time window "08:00–10:00", parcels 12, courier "Nina Park" and status "Out for delivery" to the deliveries.
+add a new delivery with reference "DLV-1042", customer "Workshop Goods", zone "South",
+  time window "08:00–10:00", parcels 5, courier "Samir Diaz" and status "Delivered" to the deliveries.
+add a new delivery with reference "DLV-1041", customer "Harrow Medical Supply", zone "North",
+  time window "08:00–10:00", parcels 3, courier "Jules Reyes" and status "Delivered" to the deliveries.
+
+to show a delivery queue for some jobs
+  show a table of jobs with the columns reference as "Delivery", customer, zone, time window as "Window",
+    parcels, courier and status as a badge, opening the "Delivery" screen.
+that's all.
+
+on the "Board" screen
+  show a heading "Dispatch board" with the icon "dashboard".
+  if their role is "dispatcher", show a link "New delivery" to the "New delivery" screen with the icon "plus".
+  set waiting to the number of items in (every d in the deliveries where the status of d is "Unassigned").
+  set queued to the number of items in (every d in the deliveries where the status of d is "Assigned").
+  set outbound to the number of items in (every d in the deliveries where the status of d is "Out for delivery").
+  set finished to the number of items in (every d in the deliveries where the status of d is "Delivered").
+  side by side
+    show a stat "Unassigned" with waiting with the icon "clock".
+    show a stat "Assigned" with queued with the icon "user".
+    show a stat "Out for delivery" with outbound with the icon "truck".
+    show a stat "Delivered" with finished with the icon "check".
+  that's all.
+  show a title "Delivery queue".
+  in the "Active" tab
+    set active to every d in the deliveries where the status of d is not "Delivered".
+    show a delivery queue for active.
+    when active is empty, show a title "No active deliveries".
+  that's all.
+  in the "Delivered" tab
+    set completed to every d in the deliveries where the status of d is "Delivered".
+    show a delivery queue for completed.
+    when completed is empty, show a title "No deliveries completed yet".
+  that's all.
+that's all.
+
+on the "Delivery" screen for a delivery in the deliveries by its reference
+  show a link "Back to board" to the "Board" screen.
+  show a heading the customer of delivery with the icon "package".
+  say the reference of delivery.
+  show the status of delivery as a badge.
+  side by side
+    show a stat "Zone" with the zone of delivery with the icon "pin".
+    show a stat "Window" with the time window of delivery with the icon "clock".
+    show a stat "Parcels" with the parcels of delivery with the icon "box".
+    show a stat "Courier" with the courier of delivery with the icon "user".
+  that's all.
+  if their role is "dispatcher" and the status of delivery is "Unassigned"
+    show a title "Assign to a courier".
+    if the zone of delivery is "Central"
+      show a choice "Courier" of "Amara Ellis" and "Eli Novak" as their central.
+    otherwise, if the zone of delivery is "North"
+      show a choice "Courier" of "Jules Reyes" and "Nina Park" as their north.
+    otherwise
+      show a choice "Courier" of "Samir Diaz" and "Tessa Malik" as their south.
+    that's all.
+    show a button "Assign courier" with the icon "user".
+  otherwise, if the status of delivery is "Assigned"
+    show a button "Start delivery" with the icon "truck".
+  otherwise, if the status of delivery is "Out for delivery"
+    show a button "Mark delivered" with the icon "check".
+  that's all.
+that's all.
+
+on the "Couriers" screen
+  show a heading "Courier workload" with the icon "users".
+  in three columns
+    for every driver in drivers
+      set jobs to every d in the deliveries where the courier of d is the name of driver and the status of d is not "Delivered".
+      show a card with the name of driver, the zone of driver and ((the number of items in jobs) and then "active") with the icon "user".
+    that's all.
+  that's all.
+that's all.
+
+on the "New delivery" screen
+  show a heading "New delivery" with the icon "plus".
+  in two columns
+    show a text box "Customer" as their customer, required, from 2 to 70 letters.
+    show a choice "Zone" of "Central", "North" and "South" as their zone.
+    show a choice "Delivery window" of "08:00–10:00", "10:00–12:00", "12:00–14:00" and "14:00–16:00" as their window.
+    show a number box "Parcels" as their parcels, required, from 1 to 200.
+  that's all.
+  show a button "Create delivery" with the icon "plus".
+that's all.
+
+on the "Account" screen
+  show a heading "Account" with the icon "user".
+  show a stat "Email" with their email with the icon "mail".
+  show a stat "Role" with their role with the icon "shield".
+  show a button "Sign out" with the icon "sign-out".
+that's all.
+
+when someone taps "Create delivery"
+  set eligible to every candidate in drivers where the zone of candidate is their zone.
+  if (their customer trimmed) is empty or eligible is empty or their window is empty
+    show a popup "Enter a customer and select a zone and delivery window.".
+  otherwise
+    set reference to a new id like "DLV-".
+    add a new delivery with reference reference, customer (their customer trimmed), zone their zone,
+      time window their window, parcels their parcels, courier "Unassigned" and status "Unassigned" to the deliveries.
+    set their customer to "".
+    set their parcels to 0.
+    show a popup "Delivery created".
+    go to the "Board" screen.
+  that's all.
+that's all.
+
+when someone taps "Assign courier"
+  set selected to their central.
+  if the zone of delivery is "North", set selected to their north.
+  if the zone of delivery is "South", set selected to their south.
+  set matches to every candidate in drivers where the name of candidate is selected and
+    the zone of candidate is the zone of delivery.
+  if the status of delivery is "Unassigned" and matches is not empty
+    set the courier of delivery to selected.
+    set the status of delivery to "Assigned".
+    show a popup "Courier assigned".
+  otherwise
+    show a popup "This delivery must be unassigned and the courier must cover its zone.".
+  that's all.
+that's all.
+
+when someone taps "Start delivery"
+  if the status of delivery is "Assigned"
+    set the status of delivery to "Out for delivery".
+    show a popup "Delivery started".
+  otherwise
+    show a popup "Assign a courier before starting this delivery.".
+  that's all.
+that's all.
+
+when someone taps "Mark delivered"
+  if the status of delivery is "Out for delivery"
+    set the status of delivery to "Delivered".
+    show a popup "Delivery completed".
+  otherwise
+    show a popup "Only a delivery that is out for delivery can be completed.".
+  that's all.
+that's all.

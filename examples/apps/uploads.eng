@@ -1,0 +1,12 @@
+on the "Home" screen
+  show a heading "Photo".
+  show a file box "Photo" as their photo, at most 1 MB, of the kinds "png" and "jpg".
+  show a button "Save".
+  if their photo is something
+    show a picture the address of their photo described as "Uploaded photo".
+    show a stat "File name" with the name of their photo.
+    show a stat "Size" with the size of their photo as bytes.
+  that's all.
+that's all.
+
+when someone taps "Save", show a popup "Saved.".

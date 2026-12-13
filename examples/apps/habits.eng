@@ -1,0 +1,62 @@
+Note: A personal habit tracker with sample progress for the current visit.
+
+the app is called "Habits".
+the app uses glass cards.
+the app uses a light theme with the accent color emerald.
+the navigation bar has "Today" with the icon "home", "Progress" with the icon "chart" and "New habit" with the icon "plus".
+a badge saying "Done" is green, "Started" is amber and "Not yet" is gray.
+
+a habit has a name, a tally (number) and a goal (number).
+remember everything in "habits.json".
+
+when someone opens the app
+  add a new habit with name "Drink water", tally 6 and goal 8 to their habits.
+  add a new habit with name "Read", tally 30 and goal 30 to their habits.
+  add a new habit with name "Walk", tally 0 and goal 10 to their habits.
+  add a new habit with name "Stretch", tally 15 and goal 15 to their habits.
+that's all.
+
+on the "Today" screen
+  show a heading "Today" with the icon "sun".
+  set completed to 0.
+  for every habit in their habits
+    if the tally of habit is at least the goal of habit, add 1 to completed.
+  that's all.
+  set habit count to the number of items in their habits.
+  side by side
+    show a progress ring of completed out of habit count with the label "habits done".
+    show a stat "Done today" with completed with the icon "check".
+    show a stat "Habits" with habit count with the icon "list".
+  that's all.
+  for every habit in their habits
+    if the tally of habit is at least the goal of habit, set state to "Done".
+    otherwise, if the tally of habit is more than 0, set state to "Started".
+    otherwise set state to "Not yet".
+    show a card with the name of habit, ((the tally of habit) and then "of" and then (the goal of habit)),
+      state as a badge.
+  that's all.
+  show a button "Mark all done" with the icon "check".
+that's all.
+
+on the "Progress" screen
+  show a heading "Progress" with the icon "chart".
+  show a table of their habits with the columns name, tally and goal.
+that's all.
+
+on the "New habit" screen
+  show a heading "New habit" with the icon "plus".
+  show a text box "Name" as their entry, required, from 1 to 80 letters.
+  show a number box "Goal" as their goal, required, from 1 to 10000.
+  show a button "Add habit" with the icon "check".
+that's all.
+
+when someone taps "Mark all done"
+  for every habit in their habits, set the tally of habit to the goal of habit.
+that's all.
+
+when someone taps "Add habit"
+  add a new habit with name their entry, tally 0 and goal their goal to their habits.
+  set their entry to "".
+  set their goal to 0.
+  go to the "Today" screen.
+that's all.

@@ -1,0 +1,45 @@
+Note: a team board with accounts: everyone signed in reads and writes notes, only an admin clears them.
+the app is called "Team".
+the app has accounts with the roles "admin" and "member".
+the navigation bar has "Notes" with the icon "list", "People" with the icon "users" and "Sign in" with the icon "user".
+the app keeps notes.
+remember everything in "team.json".
+
+only someone signed in can open the "Notes" screen.
+only someone whose role is "admin" can open the "People" screen.
+only someone whose role is "admin" can open the "Person" screen.
+only someone whose role is "admin" can tap "Save role".
+only someone whose role is "admin" can tap "Clear the board".
+
+on the "Notes" screen
+  show a heading "Notes".
+  say "Signed in as" and then their email and then "(" and then their role and then ").".
+  for every note in the notes, show a card with note.
+  when the notes are empty, say "No notes yet.".
+  show a text box "Note" as their note, required.
+  show a button "Add".
+  show a button "Clear the board".
+that's all.
+
+on the "People" screen
+  show a heading "People".
+  show a table of the accounts with the columns email and role, opening the "Person" screen.
+that's all.
+
+on the "Person" screen for an account in the accounts by its email
+  show a heading the email of the account.
+  show a choice "Role" of "admin" and "member" as the role of the account.
+  show a button "Save role".
+that's all.
+
+when someone taps "Add"
+  add their note to the notes.
+  set their note to "".
+that's all.
+
+when someone taps "Clear the board"
+  ask "Clear every note?" first.
+  set the notes to an empty list.
+that's all.
+
+when someone taps "Save role", show a popup "Saved.".

@@ -1,0 +1,13 @@
+Note: validate: is a text an email address, a phone number, a date, a whole number, a number, a link or a postcode?
+Note: Each is a yes/no check written as "if x is an email". The rules are simple on purpose: they say what most
+Note: people mean, not every case a standard allows.
+
+a text is an email if it matches the pattern "[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}".
+a text is a phone if it matches the pattern "\\+?[0-9][0-9 ()-]{5,18}[0-9]" and it is not a date.
+a text is an integer if it matches the pattern "[+-]?[0-9]+".
+a text is numeric if it matches the pattern "[+-]?[0-9]+(\\.[0-9]+)?".
+a text is a link if it matches the pattern "https?://[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+(:[0-9]+)?(/[^ ]*)?".
+a text is a postcode if it matches the pattern "[A-Za-z0-9][A-Za-z0-9 -]{1,8}[A-Za-z0-9]".
+a text is a date if it matches the pattern "[0-9]{4}-[0-9]{2}-[0-9]{2}" and
+  (the text written in the format "YYYY-MM-DD") is the text.
+a text is blank if it matches the pattern "\\s*".

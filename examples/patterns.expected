@@ -1,0 +1,10 @@
+12, 3, 45, 2026, 12 and 01
+Order ## has # items for ## dollars, sent on ####-##-##.
+Dates: 2026-12-01
+ana@example.com looks right.
+bob at home is not an address.
+eve@example.org looks right.
+It talks about money.
+"matches" needs the whole text; "contains a match for" needs a part.
+7 words, the longest is dollars
+pattern: The pattern "(ab" is not understood: a ( is not closed.

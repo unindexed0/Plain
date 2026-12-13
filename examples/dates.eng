@@ -1,0 +1,28 @@
+Note: dates and times are text in ISO 8601: "2026-12-01", "2026-12-01T10:30:00", "2026-12-01T10:30:00+05:00".
+
+set start to "2026-01-31".
+say "One month later:" and then 1 month after start.
+say "Ten days earlier:" and then 10 days before start.
+say "Days to New Year:" and then the days between start and "2027-01-01".
+
+Note: a time in UTC, shown in two time zones.
+set call to "2026-07-01T09:30:00Z".
+say "Lisbon:" and then call in the time zone "Europe/Lisbon".
+say "New York:" and then call in the time zone "America/New_York".
+say call written in the format "Weekday, DD Month YYYY at hh:mm".
+
+Note: a time without a zone is taken as a time in the zone it is put in.
+set midnight to "2026-10-25T00:00:00" in the time zone "Europe/Berlin".
+set next midnight to "2026-10-26T00:00:00" in the time zone "Europe/Berlin".
+say "Berlin:" and then midnight and then "to" and then next midnight and then "is" and then
+  the hours between midnight and next midnight and then "hours: the clocks go back that night.".
+
+Note: reading dates written in other ways.
+set due dates to "05.12.2026", "31.12.2026" and "15.01.2027".
+for every due in due dates
+  set day to due read in the format "DD.MM.YYYY".
+  say day and then "is a" and then (day written in the format "Weekday") and then "," and then
+    the days between start and day and then "days after the start.".
+that's all.
+
+try to say "2026-02-30" read in the format "YYYY-MM-DD", and if that fails, say the error kind and then ":" and then the error.

@@ -1,0 +1,55 @@
+name: Windows probe
+
+# Small programs, from plain C up to a Plain program, built on Linux and run on Windows to see where they break.
+on:
+  push:
+    paths: ["tools/windows-probe/**", ".github/workflows/windows-probe.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: sudo apt-get update && sudo apt-get install -y clang lld mingw-w64
+      - name: Cache the GC built for Windows
+        id: gc-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/gc-mingw
+          key: gc-mingw-8.2.8
+      - name: Build the GC for Windows (MinGW-w64)
+        if: steps.gc-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL https://github.com/ivmai/bdwgc/releases/download/v8.2.8/gc-8.2.8.tar.gz | tar xz
+          cd gc-8.2.8
+          ./configure --host=x86_64-w64-mingw32 --enable-threads=posix --disable-shared \
+            --with-libatomic-ops=none --prefix="$HOME/gc-mingw"
+          make -j"$(nproc)"
+          make install
+      - name: Build plain
+        run: cargo build --release --manifest-path compiler-rs/Cargo.toml
+      - name: Build the probes
+        run: PLAIN_WINDOWS_GC="$HOME/gc-mingw" sh tools/windows-probe/probe.sh probes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probes
+          path: probes
+
+  run:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: probes
+          path: probes
+      - name: Run the probes
+        shell: pwsh
+        run: |
+          foreach ($exe in Get-ChildItem probes/*.exe | Sort-Object Name) {
+            $out = & $exe.FullName 2>&1 | Out-String
+            "{0}: exit {1}: {2}" -f $exe.Name, $LASTEXITCODE, $out.Trim()
+          }
+          exit 0

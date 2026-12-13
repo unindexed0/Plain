@@ -1,0 +1,25 @@
+Note: money is exact. Amounts keep whole cents (or currency subunits); 0.1 + 0.2 is 0.3.
+Note: anything that can give part of a cent must say how to round, or it does not compile.
+
+a dish has a name, a price and a count.
+set order to (a new dish with name "latte", price 4.50 dollars and count 2) and
+  (a new dish with name "croissant", price 3.25 dollars and count 1).
+
+set subtotal to the sum of (the price of l * the count of l for every l in order).
+set discount to (subtotal * 0.15) rounded down.
+set tax to ((subtotal - discount) * 0.0825) rounded.
+set total to subtotal - discount + tax.
+
+for every l in order, say the name of l padded to 10 and then the price of l * the count of l.
+say "subtotal:" and then subtotal.
+say "discount:" and then discount.
+say "tax:" and then tax.
+say "total:" and then total.
+
+Note: split the bill three ways; the last share takes what is left.
+set share to (total / 3) rounded down.
+say "each pays" and then share and then ", the last one pays" and then total - share * 2.
+
+if 0.1 dollars + 0.2 dollars is 0.3 dollars, say "exact: 0.1 + 0.2 is 0.3".
+say 1500 euros * 3 and then 500 yen.
+say total as json.

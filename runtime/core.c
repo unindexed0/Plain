@@ -1,0 +1,1365 @@
+/* Start-up, errors, printing, numbers, input and command-line arguments, work done at the same time. */
+#define GC_THREADS
+#include <gc.h>
+#include <pthread.h>
+#include <math.h>
+#include <setjmp.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#if !defined(__wasi__) && !defined(_WIN32)
+#include <sys/wait.h>
+#endif
+#ifdef _WIN32
+#include <windows.h>
+#define LOCALTIME(t, out) localtime_s((out), (t))
+static long CORES(void) {
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return (long)si.dwNumberOfProcessors;
+}
+#else
+#define LOCALTIME(t, out) localtime_r((t), (out))
+#define CORES() sysconf(_SC_NPROCESSORS_ONLN)
+#endif
+#include <time.h>
+#include <unistd.h>
+
+#include "plain_rt.h"
+
+/* Each thread has its own place in the program, its own "try" blocks and its own last error. */
+_Thread_local int pl_line;
+_Thread_local const char *pl_file = "";
+void (*pl_debug_finished)(void), (*pl_debug_failed)(void), (*pl_debug_unwind)(int);
+int (*pl_debug_depth)(void);
+
+static int g_argc;
+static char **g_argv;
+static _Thread_local unsigned long long rng_state;
+
+void pl_init(int argc, char **argv) {
+    GC_set_all_interior_pointers(1);   /* texts that grow in place are pointed to past their header */
+    GC_INIT();
+    g_argc = argc;
+    g_argv = argv;
+#ifdef __wasi__
+    rng_state = (unsigned long long)time(NULL) ^ 0x9E3779B97F4A7C15ULL;
+#else
+    rng_state = (unsigned long long)time(NULL) ^ ((unsigned long long)getpid() << 32) ^ 0x9E3779B97F4A7C15ULL;
+#endif
+}
+
+void pl_exit(void) {
+    fflush(stdout);
+    if (pl_debug_finished) pl_debug_finished();
+    exit(0);
+}
+
+/* "try the following": a stack of places to jump back to when something goes wrong */
+typedef struct Trap {
+    jmp_buf jb;
+    struct Trap *prev;
+    int debug_depth;
+} Trap;
+
+static _Thread_local Trap *traps;
+static _Thread_local const char *error_kind = "failure";   /* what sort of thing went wrong; always a constant */
+/* The garbage collector does not look into thread-local memory, so what a thread keeps there lives in
+   memory it does look at: static memory for the main thread, uncollectable cells for the others. */
+static char *main_error = "";
+static _Thread_local char **error_cell;
+#define last_error (*(error_cell ? error_cell : &main_error))
+
+void *pl_try_push(void) {
+    Trap *t = GC_MALLOC(sizeof *t);
+    t->prev = traps;
+    t->debug_depth = pl_debug_depth ? pl_debug_depth() : 0;
+    traps = t;
+    return t->jb;
+}
+
+void pl_try_pop(void) {
+    if (traps) traps = traps->prev;
+}
+
+char *pl_error_text(void) { return last_error; }
+
+static void fail_with(const char *kind, const char *fmt, va_list ap) __attribute__((noreturn));
+
+static void fail_with(const char *kind, const char *fmt, va_list ap) {
+    char msg[4096];
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    if (traps) {
+        Trap *t = traps;
+        traps = t->prev;
+        last_error = pl_strdup(msg);
+        error_kind = kind;
+        if (pl_debug_unwind) pl_debug_unwind(t->debug_depth);
+        longjmp(t->jb, 1);
+    }
+    fflush(stdout);
+    fprintf(stderr, "%s, line %d:\n%s\n", pl_file, pl_line, msg);
+    if (pl_debug_failed) pl_debug_failed();
+    exit(1);
+}
+
+void pl_fail(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    fail_with("failure", fmt, ap);
+}
+
+void pl_fail_kind(const char *kind, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    fail_with(kind, fmt, ap);
+}
+
+char *pl_error_kind(void) { return (char *)error_kind; }
+
+/* "fail with ... as "payment"" */
+void pl_raise_kind(const char *text, const char *kind) { pl_fail_kind(nz(kind), "%s", nz(text)); }   /* kind: a constant */
+
+void pl_raise(const char *text) { pl_fail("%s", nz(text)); }
+
+/* the error that was caught goes on, as it was (after a change made as one was undone) */
+void pl_fail_again(void) { pl_fail_kind(error_kind, "%s", last_error); }
+
+/* "f applied to x" where f was never given a function */
+void pl_no_function(const char *what) { pl_fail_kind("function", "\"%s\" holds no function yet.", what); }
+
+void *pl_alloc(int64_t n) { return GC_MALLOC(n ? (size_t)n : 1); }   /* 64-bit on every platform, as the generated code calls it */
+char *pl_alloc_text(size_t n) { return GC_MALLOC_ATOMIC(n ? n : 1); }
+const char *nz(const char *s) { return s ? s : ""; }
+
+char *pl_strdup(const char *s) {
+    s = nz(s);
+    size_t n = strlen(s);
+    char *p = pl_alloc_text(n + 1);
+    memcpy(p, s, n + 1);
+    return p;
+}
+
+/* ── growable text ── */
+
+void buf_put(Buf *b, const char *s, size_t n) {
+    if (b->n + n + 1 > b->cap) {
+        size_t cap = (b->n + n + 1) * 2;
+        char *p = pl_alloc_text(cap);
+        if (b->p) memcpy(p, b->p, b->n);
+        b->p = p;
+        b->cap = cap;
+    }
+    memcpy(b->p + b->n, s, n);
+    b->n += n;
+    b->p[b->n] = 0;
+}
+
+void buf_putc(Buf *b, char c) { buf_put(b, &c, 1); }
+void buf_puts(Buf *b, const char *s) { buf_put(b, nz(s), strlen(nz(s))); }
+
+char *buf_take(Buf *b) {
+    char *p = b->p ? b->p : pl_strdup("");
+    b->p = NULL;
+    b->n = b->cap = 0;
+    return p;
+}
+
+static int is_space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+/* parts of a line are joined with one space, except around spaces and before punctuation */
+void buf_piece(Buf *b, const char *s) {
+    if (!s || !*s) return;
+    if (b->n && !is_space(b->p[b->n - 1]) && !strchr("([", b->p[b->n - 1]) && !is_space(s[0]) &&
+        !strchr(".,!?;:)]", s[0]))
+        buf_putc(b, ' ');
+    buf_puts(b, s);
+}
+
+/* ── formatting values ── */
+
+void pl_format_float(char *out, size_t size, double x) {
+    snprintf(out, size, "%.12g", x);
+    if (!strpbrk(out, ".eni")) strncat(out, ".0", size - strlen(out) - 1);
+}
+
+int pl_desc_boxed(const char *d) { return *d == 'i' || *d == 'f' || *d == 'b' || *d == 'C'; }
+
+void *pl_box(int64_t v) {
+    int64_t *p = GC_MALLOC_ATOMIC(sizeof(int64_t));
+    *p = v;
+    return p;
+}
+
+int64_t pl_unbox_or(void *box, int64_t otherwise) { return box ? *(int64_t *)box : otherwise; }
+
+const char *pl_skip_desc(const char *d) {
+    if (*d == 'L' || *d == '?') return pl_skip_desc(d + 1);
+    if (*d == 'M') return pl_skip_desc(pl_skip_desc(d + 1));
+    if (*d == 'K' || *d == 'C') return strchr(d, '.') + 1;
+    return d + 1;
+}
+
+/* ── things of declared kinds: a row of slots, one per field ── */
+
+static const Kind *kinds;
+static int nkinds;
+
+void pl_register_kinds(const Kind *table, int32_t n) {
+    kinds = table;
+    nkinds = n;
+}
+
+const Kind *pl_kind(const char *desc) { return &kinds[atoi(desc + 1)]; }
+const Kind *pl_kind_at(int32_t id) { return &kinds[id]; }
+
+int64_t *pl_obj_new(int32_t id) {
+    const Kind *k = &kinds[id];
+    int64_t *o = pl_alloc((k->nfields + 1) * sizeof(int64_t));
+    o[0] = id;
+    for (int i = 0; i < k->nfields; i++) o[i + 1] = pl_zero_slot(k->descs[i]);
+    return o;
+}
+
+static int64_t *object(int64_t *o, int32_t id) {
+    if (!o) pl_fail_kind("nothing", "There is no %s here: it is nothing.", kinds[id].name);
+    return o;
+}
+
+int64_t pl_obj_get(int64_t *o, int32_t id, int32_t field) { return object(o, id)[field + 1]; }
+void pl_obj_set(int64_t *o, int32_t id, int32_t field, int64_t v) { object(o, id)[field + 1] = v; }
+
+/* "pet is a dog": the thing's kind is that kind or a kind of it */
+int32_t pl_is_kind(int64_t *o, int32_t id) {
+    for (int32_t k = o ? (int32_t)o[0] : -1; k >= 0; k = kinds[k].parent)
+        if (k == id) return 1;
+    return 0;
+}
+
+/* "pet as a dog" */
+int64_t *pl_as_kind(int64_t *o, int32_t id, const char *what) {
+    if (!pl_is_kind(o, id)) {
+        if (!o) pl_fail_kind("kind", "\"%s\" is nothing, not a %s.", what, kinds[id].name);
+        pl_fail_kind("kind", "\"%s\" is a %s, not a %s.", what, kinds[o[0]].name, kinds[id].name);
+    }
+    return o;
+}
+
+char *pl_kind_name(int64_t *o) { return pl_strdup(o ? kinds[o[0]].name : "nothing"); }
+
+static _Thread_local int format_depth;
+
+const char *pl_format(Buf *b, int64_t v, const char *d) {
+    char tmp[64];
+    double x;
+    switch (*d) {
+    case 'i':
+        snprintf(tmp, sizeof tmp, "%lld", (long long)v);
+        buf_puts(b, tmp);
+        return d + 1;
+    case 'f':
+        memcpy(&x, &v, sizeof x);
+        pl_format_float(tmp, sizeof tmp, x);
+        buf_puts(b, tmp);
+        return d + 1;
+    case 's':
+        buf_puts(b, (const char *)(intptr_t)v);
+        return d + 1;
+    case 'b':
+        buf_puts(b, v ? "true" : "false");
+        return d + 1;
+    case 'F':
+        buf_puts(b, "function");
+        return d + 1;
+    case 'J':
+        buf_puts(b, "background work");
+        return d + 1;
+    case 'R':
+        pl_ratio_text(b, (Ratio *)(intptr_t)v);
+        return d + 1;
+    case 'C':
+        pl_money_text(b, v, d);
+        return pl_skip_desc(d);
+    case '?':
+        if (!v) buf_puts(b, "nothing");
+        else pl_format(b, pl_desc_boxed(d + 1) ? *(int64_t *)(intptr_t)v : v, d + 1);
+        return pl_skip_desc(d);
+    case 'L': {
+        List *l = (List *)(intptr_t)v;
+        if (!l || l->len == 0) buf_puts(b, "nothing");
+        for (int64_t i = 0; l && i < l->len; i++) {
+            if (i) buf_puts(b, i == l->len - 1 ? " and " : ", ");
+            pl_format(b, l->items[i], d + 1);
+        }
+        return pl_skip_desc(d);
+    }
+    case 'K': {
+        int64_t *o = (int64_t *)(intptr_t)v;
+        const Kind *k = o ? &kinds[o[0]] : pl_kind(d);   /* the kind it really is */
+        if (!o) buf_puts(b, "nothing");
+        else if (format_depth >= 3) {
+            buf_puts(b, k->name);
+            buf_puts(b, " (...)");
+        } else {
+            format_depth++;
+            buf_puts(b, k->name);
+            buf_puts(b, " (");
+            for (int i = 0; i < k->nfields; i++) {
+                if (i) buf_puts(b, ", ");
+                buf_puts(b, k->fields[i]);
+                buf_puts(b, ": ");
+                pl_format(b, o[i + 1], k->descs[i]);
+            }
+            buf_putc(b, ')');
+            format_depth--;
+        }
+        return pl_skip_desc(d);
+    }
+    default: { /* 'M' */
+        Map *m = (Map *)(intptr_t)v;
+        const char *kd = d + 1, *vd = pl_skip_desc(kd);
+        List *keys = m ? pl_map_keys(m) : NULL;
+        if (!keys || keys->len == 0) buf_puts(b, "nothing");
+        for (int64_t i = 0; keys && i < keys->len; i++) {
+            if (i) buf_puts(b, ", ");
+            pl_format(b, keys->items[i], kd);
+            buf_puts(b, ": ");
+            pl_format(b, pl_map_value_at(m, keys->items[i]), vd);
+        }
+        return pl_skip_desc(d);
+    }
+    }
+}
+
+char *pl_to_text(int64_t v, const char *desc) {
+    Buf b = {0};
+    pl_format(&b, v, desc);
+    return buf_take(&b);
+}
+
+static Buf main_out, main_cat;   /* out: the line being said; cat: text being glued for "and then" values */
+static _Thread_local Buf *cat_buf, *out_buf;
+void (*pl_log_say)(const char *, int);
+#define cat (*(cat_buf ? cat_buf : &main_cat))
+#define said (*(out_buf ? out_buf : &main_out))
+
+/* A thread that runs a site's rules: its own line being said, text being glued, error and random numbers, kept
+   where the collector looks (it does not look into thread-local memory). */
+void pl_thread_begin(const char *file) {
+    cat_buf = GC_MALLOC_UNCOLLECTABLE(sizeof(Buf));
+    out_buf = GC_MALLOC_UNCOLLECTABLE(sizeof(Buf));
+    error_cell = GC_MALLOC_UNCOLLECTABLE(sizeof(char *));
+    *error_cell = "";
+    pl_file = file;
+    pl_random_bytes(&rng_state, sizeof rng_state);
+}
+
+static void piece_value(Buf *b, int64_t v, const char *desc) {
+    Buf tmp = {0};
+    pl_format(&tmp, v, desc);
+    buf_piece(b, tmp.p);
+}
+
+void pl_out_text(const char *s) { buf_piece(&said, s); }
+void pl_out_value(int64_t v, const char *desc) { piece_value(&said, v, desc); }
+
+void pl_out_int(int64_t v) {
+    char tmp[32];
+    snprintf(tmp, sizeof tmp, "%lld", (long long)v);
+    buf_piece(&said, tmp);
+}
+
+void pl_out_float(double x) {
+    char tmp[64];
+    pl_format_float(tmp, sizeof tmp, x);
+    buf_piece(&said, tmp);
+}
+
+void pl_out_print(void) {
+    if (pl_log_say) pl_log_say(said.p ? said.p : "", pl_line);
+    else {
+#if !defined(__wasi__) && !defined(_WIN32)
+        flockfile(stdout);
+#endif
+        fwrite(said.p ? said.p : "", 1, said.n, stdout);
+        fputc('\n', stdout);
+#if !defined(__wasi__) && !defined(_WIN32)
+        funlockfile(stdout);
+#endif
+    }
+    said.n = 0;
+    if (said.p) said.p[0] = 0;
+}
+
+/* the text of the line being built, for replies; the buffer is reset */
+char *pl_out_take(void) {
+    char *s = pl_strdup(said.p ? said.p : "");
+    said.n = 0;
+    if (said.p) said.p[0] = 0;
+    return s;
+}
+
+void pl_cat_begin(void) {
+    cat.n = 0;
+    if (cat.p) cat.p[0] = 0;
+}
+
+void pl_cat_text(const char *s) { buf_piece(&cat, s); }
+void pl_cat_value(int64_t v, const char *desc) { piece_value(&cat, v, desc); }
+
+void pl_cat_int(int64_t v) {
+    char tmp[32];
+    snprintf(tmp, sizeof tmp, "%lld", (long long)v);
+    buf_piece(&cat, tmp);
+}
+
+void pl_cat_float(double x) {
+    char tmp[64];
+    pl_format_float(tmp, sizeof tmp, x);
+    buf_piece(&cat, tmp);
+}
+
+char *pl_cat_end(void) { return pl_strdup(cat.p ? cat.p : ""); }
+
+/* ── slots ── */
+
+int pl_slot_equal(int64_t a, int64_t b, char kind) {
+    if (kind == 'R') return pl_ratio_cmp((Ratio *)(intptr_t)a, (Ratio *)(intptr_t)b) == 0;
+    if (kind == 'f') {
+        double x, y;
+        memcpy(&x, &a, sizeof x);
+        memcpy(&y, &b, sizeof y);
+        return x == y;
+    }
+    if (kind == 's') return strcmp(nz((const char *)(intptr_t)a), nz((const char *)(intptr_t)b)) == 0;
+    return a == b;
+}
+
+int pl_slot_compare(int64_t a, int64_t b, char kind) {
+    if (kind == 'R') return pl_ratio_cmp((Ratio *)(intptr_t)a, (Ratio *)(intptr_t)b);
+    if (kind == 'f') {
+        double x, y;
+        memcpy(&x, &a, sizeof x);
+        memcpy(&y, &b, sizeof y);
+        return (x > y) - (x < y);
+    }
+    if (kind == 's') return strcmp(nz((const char *)(intptr_t)a), nz((const char *)(intptr_t)b));
+    return (a > b) - (a < b);
+}
+
+int64_t pl_zero_slot(const char *desc) {
+    switch (*desc) {
+    case 's': return (int64_t)(intptr_t)pl_strdup("");
+    case 'L': return (int64_t)(intptr_t)pl_list_of(desc + 1);
+    case 'M': return (int64_t)(intptr_t)pl_map_new(desc[1] == 's');
+    case 'R': return (int64_t)(intptr_t)pl_ratio_from_int(0);
+    default: return 0; /* 0, 0.0 and false are all zero bits */
+    }
+}
+
+/* ── numbers ── */
+
+int64_t pl_div(int64_t a, int64_t b) {
+    if (b == 0) pl_fail_kind("math", "Division by zero.");
+    if (b == -1) return (int64_t)(0 - (uint64_t)a);
+    return a / b;
+}
+
+int64_t pl_rem(int64_t a, int64_t b) {
+    if (b == 0) pl_fail_kind("math", "Division by zero.");
+    if (b == -1) return 0;
+    return a % b;
+}
+
+int64_t pl_ipow(int64_t a, int64_t b) {
+    if (b < 0) pl_fail_kind("math", "A whole number to a negative power is a fraction. Use a decimal, for example 2.0.");
+    uint64_t r = 1, x = (uint64_t)a;
+    while (b) {
+        if (b & 1) r *= x;
+        x *= x;
+        b >>= 1;
+    }
+    return (int64_t)r;
+}
+
+double pl_fdiv(double a, double b) {
+    if (b == 0) pl_fail_kind("math", "Division by zero.");
+    return a / b;
+}
+
+double pl_fmod(double a, double b) {
+    if (b == 0) pl_fail_kind("math", "Division by zero.");
+    return fmod(a, b);
+}
+
+double pl_fpow(double a, double b) { return pow(a, b); }
+
+double pl_sqrt(double x) {
+    if (x < 0) pl_fail_kind("math", "I can't take the square root of a negative number.");
+    return sqrt(x);
+}
+
+int64_t pl_round(double x) { return (int64_t)llround(x); }
+int64_t pl_floor(double x) { return (int64_t)floor(x); }
+int64_t pl_ceil(double x) { return (int64_t)ceil(x); }
+
+/* "  -42 " is a whole number; up to 18 digits */
+int pl_match_int(const char *s, int64_t *out) {
+    s = nz(s);
+    while (is_space(*s)) s++;
+    const char *start = s;
+    if (*s == '+' || *s == '-') s++;
+    const char *digits = s;
+    while (*s >= '0' && *s <= '9') s++;
+    size_t n = s - digits;
+    while (is_space(*s)) s++;
+    if (*s || n == 0 || n > 18) return 0;
+    if (out) *out = strtoll(start, NULL, 10);
+    return 1;
+}
+
+/* "3", "-2.5"; digits are required on both sides of the point */
+int pl_match_decimal(const char *s, double *out) {
+    s = nz(s);
+    while (is_space(*s)) s++;
+    const char *start = s;
+    if (*s == '+' || *s == '-') s++;
+    const char *digits = s;
+    while (*s >= '0' && *s <= '9') s++;
+    if (s == digits) return 0;
+    if (*s == '.') {
+        const char *frac = ++s;
+        while (*s >= '0' && *s <= '9') s++;
+        if (s == frac) return 0;
+    }
+    const char *end = s;
+    while (is_space(*s)) s++;
+    if (*s) return 0;
+    if (out) {
+        char tmp[400];
+        size_t n = end - start < 399 ? (size_t)(end - start) : 399;
+        memcpy(tmp, start, n);
+        tmp[n] = 0;
+        *out = strtod(tmp, NULL);
+    }
+    return 1;
+}
+
+int64_t pl_text_to_int(const char *s) {
+    int64_t v;
+    if (!pl_match_int(s, &v)) pl_fail_kind("number", "\"%s\" is not a whole number.", nz(s));
+    return v;
+}
+
+double pl_text_to_float(const char *s) {
+    double v;
+    if (!pl_match_decimal(s, &v)) pl_fail_kind("number", "\"%s\" is not a number.", nz(s));
+    return v;
+}
+
+int32_t pl_text_is_number(const char *s) { return pl_match_decimal(s, NULL); }
+
+int64_t pl_random(int64_t lo, int64_t hi) {
+    if (hi < lo) {
+        int64_t t = lo;
+        lo = hi;
+        hi = t;
+    }
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 7;
+    rng_state ^= rng_state << 17;
+    unsigned long long range = (unsigned long long)(hi - lo) + 1;
+    return lo + (int64_t)(range ? rng_state % range : rng_state);
+}
+
+double pl_random_float(double lo, double hi) {
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 7;
+    rng_state ^= rng_state << 17;
+    return lo + (hi - lo) * ((double)(rng_state >> 11) * (1.0 / 9007199254740992.0));
+}
+
+double pl_log(double x) {
+    if (x <= 0) pl_fail_kind("math", "I can't take the logarithm of zero or a negative number.");
+    return log(x);
+}
+
+/* ── time ── */
+
+int64_t *pl_obj_new(int32_t id);
+
+int64_t *pl_now(int32_t moment) {
+    static const char *days[] = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"};
+    time_t t = time(NULL);
+    struct tm tm;
+    LOCALTIME(&t, &tm);
+    int64_t *o = pl_obj_new(moment);
+    o[1] = tm.tm_year + 1900, o[2] = tm.tm_mon + 1, o[3] = tm.tm_mday;   /* o[0] is the kind */
+    o[4] = tm.tm_hour, o[5] = tm.tm_min, o[6] = tm.tm_sec;
+    o[7] = (int64_t)(intptr_t)days[(tm.tm_wday + 6) % 7];
+    return o;
+}
+
+int64_t pl_timestamp(void) { return (int64_t)time(NULL); }
+
+int64_t pl_millis(void) {
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+}
+
+/* "a new id": 16 letters of Crockford's base 32, 10 for the milliseconds since 1970 and 6 random (30 bits), so
+ * ids sort by when they were made. Within one program each id is greater than the one before: one made in the
+ * same millisecond takes the last random part plus one. */
+static pthread_mutex_t id_lock = PTHREAD_MUTEX_INITIALIZER;
+static int64_t id_ms, id_rnd = -1;
+
+char *pl_new_id(const char *prefix) {
+    static const char digits[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    uint32_t r;
+    pl_random_bytes(&r, sizeof r);
+    int64_t ms = pl_millis();
+    pthread_mutex_lock(&id_lock);
+    if (ms > id_ms || id_rnd < 0) id_ms = ms, id_rnd = r & 0x3FFFFFFF;
+    else if (++id_rnd > 0x3FFFFFFF) id_ms++, id_rnd = 0;
+    ms = id_ms, r = (uint32_t)id_rnd;
+    pthread_mutex_unlock(&id_lock);
+    size_t n = strlen(nz(prefix));
+    char *out = pl_alloc_text(n + 17);
+    memcpy(out, nz(prefix), n);
+    for (int i = 9; i >= 0; i--) out[n + i] = digits[ms & 31], ms >>= 5;
+    for (int i = 15; i >= 10; i--) out[n + i] = digits[r & 31], r >>= 5;
+    out[n + 16] = 0;
+    return out;
+}
+
+void pl_wait(double ms) {
+    if (ms <= 0) return;
+    fflush(stdout);
+    struct timespec ts = {(time_t)(ms / 1000), (long)((ms - (double)(time_t)(ms / 1000) * 1000) * 1e6)};
+    nanosleep(&ts, NULL);
+}
+
+/* ── the system: environment and other programs ── */
+
+static int64_t exit_code;
+
+char *pl_env(const char *name) { return pl_strdup(getenv(nz(name))); }
+
+void pl_check_settings(const char **names, int32_t count) {
+    Buf missing = {0};
+    for (int32_t i = 0; i < count; i++) {
+        const char *value = getenv(names[i]);
+        if (value && *value) continue;
+        buf_puts(&missing, missing.n ? ", " : "Missing settings: ");
+        buf_puts(&missing, names[i]);
+    }
+    if (missing.n) {
+        fprintf(stderr, "%s:\n%s.\n", pl_file, missing.p);
+        if (pl_debug_failed) pl_debug_failed();
+        exit(1);
+    }
+}
+
+int32_t pl_secret_eq(const char *a, const char *b) {
+    size_t n = strlen(a);
+    if (n != strlen(b)) return 0;
+    unsigned mismatch = 0;
+    for (size_t i = 0; i < n; i++) mismatch |= (unsigned)(a[i] ^ b[i]);
+    return mismatch == 0;
+}
+int64_t pl_exit_code(void) { return exit_code; }
+
+#ifdef __wasi__
+/* WebAssembly can't start other programs; "plain build --target wasm" refuses programs that do. */
+int64_t pl_run(const char *cmd) { pl_fail("I couldn't run \"%s\".", nz(cmd)); }
+char *pl_run_output(const char *cmd) { pl_fail("I couldn't run \"%s\".", nz(cmd)); }
+#else
+#ifdef _WIN32
+static int64_t status_code(int status) { return status; }   /* Windows gives the exit code itself */
+#else
+static int64_t status_code(int status) { return WIFEXITED(status) ? WEXITSTATUS(status) : 1; }
+#endif
+
+int64_t pl_run(const char *cmd) {
+    fflush(stdout);
+    exit_code = status_code(system(nz(cmd)));
+    return exit_code;
+}
+
+char *pl_run_output(const char *cmd) {
+    fflush(stdout);
+    FILE *p = popen(nz(cmd), "r");
+    if (!p) pl_fail("I couldn't run \"%s\".", nz(cmd));
+    Buf b = {0};
+    char chunk[4096];
+    size_t n;
+    while ((n = fread(chunk, 1, sizeof chunk, p)) > 0) buf_put(&b, chunk, n);
+    exit_code = status_code(pclose(p));
+    return buf_take(&b);
+}
+
+#endif
+
+/* ── input ── */
+
+static char *read_answer(const char *prompt) {
+    prompt = nz(prompt);
+    size_t n = strlen(prompt);
+    fputs(prompt, stdout);
+    if (n && prompt[n - 1] != ' ' && prompt[n - 1] != '\n') fputc(' ', stdout);
+    fflush(stdout);
+    Buf b = {0};
+    int c;
+    while ((c = getchar()) != EOF && c != '\n') buf_putc(&b, (char)c);
+    if (c == EOF && b.n == 0) pl_fail_kind("input", "There is no more input to read.");
+    if (b.n && b.p[b.n - 1] == '\r') b.p[--b.n] = 0;
+    return buf_take(&b);
+}
+
+char *pl_ask_text(const char *prompt) { return read_answer(prompt); }
+
+int64_t pl_ask_int(const char *prompt) {
+    int64_t v;
+    for (;;) {
+        if (pl_match_int(read_answer(prompt), &v)) return v;
+        fputs("Please type a whole number.\n", stdout);
+    }
+}
+
+double pl_ask_float(const char *prompt) {
+    double v;
+    for (;;) {
+        if (pl_match_decimal(read_answer(prompt), &v)) return v;
+        fputs("Please type a number.\n", stdout);
+    }
+}
+
+List *pl_arguments(void) {
+    List *l = pl_list_new();
+    for (int i = 1; i < g_argc; i++) pl_list_add(l, (int64_t)(intptr_t)pl_strdup(g_argv[i]));
+    return l;
+}
+
+/* ── "E for every x in L, at the same time": every item in its own thread, results in order ── */
+
+typedef int64_t (*SlotFn)(void *env, int64_t item);
+
+typedef struct {
+    List *items;
+    int64_t n;
+    void *venv, *kenv;
+    SlotFn vfn, kfn;          /* the value of an item; whether to keep it ("where"); either may be missing */
+    int64_t *vals;
+    char *keep;
+    int64_t next, err_at;     /* the next item to work on; the first item that failed */
+    char *err;
+    const char *err_kind;
+    int err_line, line;
+    const char *err_file, *file;
+    unsigned long long seed;
+    pthread_mutex_t mu;
+} Job;
+
+static void *par_worker(void *arg) {
+    Job *j = arg;
+    cat_buf = GC_MALLOC_UNCOLLECTABLE(sizeof(Buf));
+    error_cell = GC_MALLOC_UNCOLLECTABLE(sizeof(char *));
+    *error_cell = "";
+    rng_state = j->seed ^ (unsigned long long)(uintptr_t)cat_buf;
+    for (;;) {
+        int64_t i = __atomic_fetch_add(&j->next, 1, __ATOMIC_SEQ_CST);
+        if (i >= j->n) break;
+        if (i > __atomic_load_n(&j->err_at, __ATOMIC_SEQ_CST)) continue;   /* an earlier item failed */
+        pl_line = j->line;
+        pl_file = j->file;
+        Trap t;
+        t.prev = NULL;
+        t.debug_depth = 0;
+        traps = &t;
+        if (setjmp(t.jb) == 0) {
+            int64_t item = j->items->items[i];
+            int64_t k = j->kfn ? j->kfn(j->kenv, item) : 1;
+            j->keep[i] = (char)(k & 1);
+            if (k & 1) j->vals[i] = j->vfn ? j->vfn(j->venv, item) : item;
+        } else {
+            pthread_mutex_lock(&j->mu);
+            if (i < j->err_at) {
+                __atomic_store_n(&j->err_at, i, __ATOMIC_SEQ_CST);
+                j->err = last_error;
+                j->err_kind = error_kind;
+                j->err_line = pl_line;
+                j->err_file = pl_file;
+            }
+            pthread_mutex_unlock(&j->mu);
+        }
+        traps = NULL;
+    }
+    GC_FREE(cat_buf);
+    GC_FREE(error_cell);
+    cat_buf = NULL;
+    error_cell = NULL;
+    return NULL;
+}
+
+List *pl_par_map(List *items, void *venv, SlotFn vfn, void *kenv, SlotFn kfn, const char *out_desc) {
+    if (pl_debug_depth) {
+        /* Keep the same order as the reference interpreter while stepping through calls. */
+        List *out = pl_list_of(out_desc);
+        int64_t count = items->len;
+        for (int64_t i = 0; i < count; i++) {
+            int64_t item = items->items[i];
+            if (!kfn || (kfn(kenv, item) & 1))
+                pl_list_add(out, vfn ? vfn(venv, item) : item);
+        }
+        return out;
+    }
+    Job *j = GC_MALLOC(sizeof *j);
+    j->items = items;
+    j->n = items->len;
+    j->venv = venv, j->vfn = vfn, j->kenv = kenv, j->kfn = kfn;
+    j->vals = GC_MALLOC((j->n ? j->n : 1) * sizeof(int64_t));
+    j->keep = GC_MALLOC_ATOMIC(j->n ? j->n : 1);
+    j->err_at = INT64_MAX;
+    j->line = pl_line;
+    j->file = pl_file;
+    j->seed = rng_state ^ 0x9E3779B97F4A7C15ULL;
+    pthread_mutex_init(&j->mu, NULL);
+    long cores = CORES();
+    int64_t nt = cores > 0 ? cores * 4 : 4;   /* waiting for the network is common: more threads than cores */
+    if (nt > 64) nt = 64;
+    if (nt > j->n) nt = j->n;
+    pthread_t threads[64];
+    int64_t started = 0;
+    for (int64_t k = 0; k < nt; k++)
+        if (pthread_create(&threads[started], NULL, par_worker, j) == 0) started++;
+    if (j->n && !started) par_worker(j);      /* no threads to be had: do the work here */
+    for (int64_t k = 0; k < started; k++) pthread_join(threads[k], NULL);
+    pthread_mutex_destroy(&j->mu);
+    if (j->err_at != INT64_MAX) {
+        pl_line = j->err_line;
+        pl_file = j->err_file;
+        pl_fail_kind(j->err_kind, "%s", j->err);
+    }
+    List *out = pl_list_of(out_desc);
+    for (int64_t i = 0; i < j->n; i++)
+        if (j->keep[i]) pl_list_add(out, j->vals[i]);
+    return out;
+}
+
+/* ── "E, in the background": work in its own thread while the program goes on ── */
+
+typedef int64_t (*JobFn)(void *env);
+
+typedef struct {
+    JobFn fn;
+    void *env;
+    pthread_t thread;
+    int started, joined, failed;
+    int64_t value;
+    char *err;
+    const char *err_kind, *err_file, *file;
+    int err_line, line;
+    unsigned long long seed;
+    pthread_mutex_t mu;
+} BgJob;
+
+static void run_job(BgJob *j) {
+    int line = pl_line;
+    const char *file = pl_file;
+    Trap t;
+    t.prev = traps;
+    t.debug_depth = pl_debug_depth ? pl_debug_depth() : 0;
+    traps = &t;
+    if (setjmp(t.jb) == 0) {
+        j->value = j->fn(j->env);
+    } else {
+        j->failed = 1;
+        j->err = last_error;
+        j->err_kind = error_kind;
+        j->err_line = pl_line;
+        j->err_file = pl_file;
+    }
+    traps = t.prev;
+    pl_line = line;
+    pl_file = file;
+}
+
+static void *job_worker(void *arg) {
+    BgJob *j = arg;
+    cat_buf = GC_MALLOC_UNCOLLECTABLE(sizeof(Buf));
+    error_cell = GC_MALLOC_UNCOLLECTABLE(sizeof(char *));
+    *error_cell = "";
+    rng_state = j->seed ^ (unsigned long long)(uintptr_t)cat_buf;
+    pl_line = j->line;
+    pl_file = j->file;
+    run_job(j);
+    GC_FREE(cat_buf);
+    GC_FREE(error_cell);
+    cat_buf = NULL;
+    error_cell = NULL;
+    return NULL;
+}
+
+void *pl_job_start(JobFn fn, void *env) {
+    BgJob *j = GC_MALLOC_UNCOLLECTABLE(sizeof *j);   /* the thread holds it until the program waits */
+    j->fn = fn;
+    j->env = env;
+    j->line = pl_line;
+    j->file = pl_file;
+    j->seed = rng_state ^ 0xD1B54A32D192ED03ULL;
+    pthread_mutex_init(&j->mu, NULL);
+    if (pl_debug_depth) run_job(j);
+    else {
+        j->started = pthread_create(&j->thread, NULL, job_worker, j) == 0;
+        if (!j->started) job_worker(j);                  /* no thread to be had: do the work now */
+    }
+    return j;
+}
+
+int64_t pl_job_wait(void *job, const char *what) {
+    BgJob *j = job;
+    if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
+    pthread_mutex_lock(&j->mu);
+    if (j->started && !j->joined) {
+        pthread_join(j->thread, NULL);
+        j->joined = 1;
+    }
+    pthread_mutex_unlock(&j->mu);
+    if (j->failed) {
+        pl_line = j->err_line;
+        pl_file = j->err_file;
+        pl_fail_kind(j->err_kind, "%s", j->err);
+    }
+    return j->value;
+}
+
+/* A copy of a value that shares nothing that can change: lists, tables, things and texts are copied all
+ * the way down (a thing met again is the same copy again, so rings of things stay rings). */
+typedef struct {
+    int64_t *from, *to;
+    int64_t n, cap;
+} Seen;
+
+static int64_t deep(int64_t v, const char *d, Seen *seen) {
+    switch (*d) {
+    case '?': return !v || pl_desc_boxed(d + 1) ? v : deep(v, d + 1, seen);   /* a box never changes */
+    case 's': return (int64_t)(intptr_t)pl_strdup((const char *)(intptr_t)v);
+    case 'L': {
+        List *l = (List *)(intptr_t)v, *c = pl_list_of(d + 1);
+        for (int64_t i = 0; l && i < l->len; i++) pl_list_add(c, deep(l->items[i], d + 1, seen));
+        return (int64_t)(intptr_t)c;
+    }
+    case 'M': {
+        Map *m = (Map *)(intptr_t)v;
+        Map *c = pl_map_new(d[1] == 's');
+        const char *vd = pl_skip_desc(d + 1);
+        List *keys = pl_map_keys(m);
+        for (int64_t i = 0; i < keys->len; i++) {
+            int64_t k = keys->items[i];
+            pl_map_set(c, d[1] == 's' ? deep(k, "s", seen) : k, deep(pl_map_value_at(m, k), vd, seen));
+        }
+        return (int64_t)(intptr_t)c;
+    }
+    case 'K': {
+        int64_t *o = (int64_t *)(intptr_t)v;
+        if (!o) return 0;
+        for (int64_t i = 0; i < seen->n; i++)
+            if (seen->from[i] == v) return seen->to[i];
+        const Kind *k = &kinds[o[0]];
+        int64_t *c = pl_alloc((k->nfields + 1) * sizeof(int64_t));
+        c[0] = o[0];
+        if (seen->n == seen->cap) {
+            seen->cap = seen->cap ? seen->cap * 2 : 16;
+            int64_t *f = GC_MALLOC(seen->cap * sizeof(int64_t)), *t = GC_MALLOC(seen->cap * sizeof(int64_t));
+            if (seen->n) memcpy(f, seen->from, seen->n * sizeof(int64_t)), memcpy(t, seen->to, seen->n * sizeof(int64_t));
+            seen->from = f, seen->to = t;
+        }
+        seen->from[seen->n] = v;
+        seen->to[seen->n++] = (int64_t)(intptr_t)c;
+        for (int i = 0; i < k->nfields; i++) c[i + 1] = deep(o[i + 1], k->descs[i], seen);
+        return (int64_t)(intptr_t)c;
+    }
+    default: return v;   /* numbers, yes/no, money, functions: nothing in them can change */
+    }
+}
+
+int64_t pl_deep_copy(int64_t v, const char *desc) {
+    Seen seen = {0};
+    return deep(v, desc, &seen);
+}
+
+/* "do the following as one change": before it, what every list, table and thing reachable from the names it can
+ * change holds is kept; if it fails, each one gets back what it held, in place, so every name holding the same
+ * one sees it as it was. */
+typedef struct {
+    char kind;          /* 'L' list, 'M' table, 'K' thing */
+    void *obj;
+    int64_t len;
+    void *old;
+} Kept;
+
+typedef struct {
+    Kept *items;
+    int64_t n, cap;
+    Seen seen;          /* lists, tables and things already kept */
+} Snap;
+
+void *pl_map_save(Map *m);
+void pl_map_restore(Map *m, void *saved);
+
+void *pl_snap_new(void) { return pl_alloc(sizeof(Snap)); }
+
+static int snap_seen(Snap *s, int64_t v) {
+    for (int64_t i = 0; i < s->seen.n; i++)
+        if (s->seen.from[i] == v) return 1;
+    if (s->seen.n == s->seen.cap) {
+        s->seen.cap = s->seen.cap ? s->seen.cap * 2 : 16;
+        int64_t *f = GC_MALLOC(s->seen.cap * sizeof(int64_t));
+        if (s->seen.n) memcpy(f, s->seen.from, s->seen.n * sizeof(int64_t));
+        s->seen.from = f;
+    }
+    s->seen.from[s->seen.n++] = v;
+    return 0;
+}
+
+static void snap_keep(Snap *s, char kind, void *obj, int64_t len, void *old) {
+    if (s->n == s->cap) {
+        s->cap = s->cap ? s->cap * 2 : 16;
+        Kept *k = GC_MALLOC(s->cap * sizeof *k);
+        if (s->n) memcpy(k, s->items, s->n * sizeof *k);
+        s->items = k;
+    }
+    s->items[s->n++] = (Kept){kind, obj, len, old};
+}
+
+void pl_snap_add(void *snap, int64_t v, const char *d) {
+    Snap *s = snap;
+    switch (*d) {
+    case '?':
+        if (v && !pl_desc_boxed(d + 1)) pl_snap_add(snap, v, d + 1);
+        return;
+    case 'L': {
+        List *l = (List *)(intptr_t)v;
+        if (!l || snap_seen(s, v)) return;
+        int64_t *old = l->len ? (l->plain ? GC_MALLOC_ATOMIC(l->len * sizeof(int64_t)) : GC_MALLOC(l->len * sizeof(int64_t))) : NULL;
+        if (l->len) memcpy(old, l->items, l->len * sizeof(int64_t));
+        snap_keep(s, 'L', l, l->len, old);
+        for (int64_t i = 0; i < l->len; i++) pl_snap_add(snap, l->items[i], d + 1);
+        return;
+    }
+    case 'M': {
+        Map *m = (Map *)(intptr_t)v;
+        if (!m || snap_seen(s, v)) return;
+        snap_keep(s, 'M', m, 0, pl_map_save(m));
+        const char *vd = pl_skip_desc(d + 1);
+        List *keys = pl_map_keys(m);
+        for (int64_t i = 0; i < keys->len; i++) pl_snap_add(snap, pl_map_value_at(m, keys->items[i]), vd);
+        return;
+    }
+    case 'K': {
+        int64_t *o = (int64_t *)(intptr_t)v;
+        if (!o || snap_seen(s, v)) return;
+        const Kind *k = &kinds[o[0]];
+        int64_t *old = GC_MALLOC((k->nfields + 1) * sizeof(int64_t));
+        memcpy(old, o, (k->nfields + 1) * sizeof(int64_t));
+        snap_keep(s, 'K', o, k->nfields + 1, old);
+        for (int i = 0; i < k->nfields; i++) pl_snap_add(snap, o[i + 1], k->descs[i]);
+        return;
+    }
+    default: return;   /* numbers, texts, money, functions: nothing in them can change */
+    }
+}
+
+void pl_snap_restore(void *snap) {
+    Snap *s = snap;
+    for (int64_t i = 0; i < s->n; i++) {
+        Kept *k = &s->items[i];
+        if (k->kind == 'L') {
+            List *l = k->obj;
+            l->len = l->cap = k->len;
+            l->items = k->old;
+        } else if (k->kind == 'M') pl_map_restore(k->obj, k->old);
+        else memcpy(k->obj, k->old, k->len * sizeof(int64_t));
+    }
+}
+
+/* ── money: whole cents in a slot; money that still has to be rounded is an exact fraction of cents ── */
+
+typedef struct {
+    int64_t n, d;
+} Exact;
+
+static Exact exact_make(__int128 n, __int128 d) {
+    if (d == 0) pl_fail_kind("math", "Division by zero.");
+    if (d < 0) n = -n, d = -d;
+    __int128 a = n < 0 ? -n : n, b = d;
+    while (b) {
+        __int128 t = a % b;
+        a = b;
+        b = t;
+    }
+    if (a > 1) n /= a, d /= a;
+    if (n >= ((__int128)1 << 63) || -n >= ((__int128)1 << 63) || d >= ((__int128)1 << 63))
+        pl_fail_kind("money", "This amount of money is too large.");
+    Exact e = {(int64_t)n, (int64_t)d};
+    return e;
+}
+
+Exact pl_exact_add(int64_t n1, int64_t d1, int64_t n2, int64_t d2) {
+    return exact_make((__int128)n1 * d2 + (__int128)n2 * d1, (__int128)d1 * d2);
+}
+
+Exact pl_exact_mul(int64_t n1, int64_t d1, int64_t n2, int64_t d2) {
+    return exact_make((__int128)n1 * n2, (__int128)d1 * d2);
+}
+
+/* a decimal number as an exact fraction, to nine places */
+Exact pl_float_ratio(double x) { return exact_make(llround(x * 1e9), 1000000000); }
+
+/* mode 0: to the nearest cent, halves away from zero; 1: up; 2: down */
+int64_t pl_exact_round(int64_t n, int64_t d, int32_t mode) {
+    int64_t q = n / d, r = n % d;
+    if (r == 0) return q;
+    if (mode == 1) return n > 0 ? q + 1 : q;
+    if (mode == 2) return n < 0 ? q - 1 : q;
+    __int128 twice = (__int128)(r < 0 ? -r : r) * 2;
+    return twice >= d ? (n < 0 ? q - 1 : q + 1) : q;
+}
+
+Exact pl_money_average(List *l) {
+    if (!l || l->len == 0) pl_fail_kind("list", "There is no average of an empty list.");
+    __int128 s = 0;
+    for (int64_t i = 0; i < l->len; i++) s += l->items[i];
+    return exact_make(s, l->len);
+}
+
+/* What programs call: the result is written where they say. A pair returned by value travels differently on
+   Linux (two registers) and Windows (memory the caller gives), so programs never take one back. */
+void pl_exact_add_to(Exact *out, int64_t n1, int64_t d1, int64_t n2, int64_t d2) { *out = pl_exact_add(n1, d1, n2, d2); }
+void pl_exact_mul_to(Exact *out, int64_t n1, int64_t d1, int64_t n2, int64_t d2) { *out = pl_exact_mul(n1, d1, n2, d2); }
+void pl_float_ratio_to(Exact *out, double x) { *out = pl_float_ratio(x); }
+void pl_money_average_to(Exact *out, List *l) { *out = pl_money_average(l); }
+
+/* ── exact numbers: "0.1 exactly" is the fraction 1/10, kept as a whole numerator and denominator ── */
+
+static Ratio *ratio_make(__int128 n, __int128 d) {
+    if (d == 0) pl_fail_kind("math", "Division by zero.");
+    if (d < 0) n = -n, d = -d;
+    __int128 a = n < 0 ? -n : n, b = d;
+    while (b) {
+        __int128 t = a % b;
+        a = b;
+        b = t;
+    }
+    if (a > 1) n /= a, d /= a;
+    if (n >= ((__int128)1 << 63) || -n >= ((__int128)1 << 63) || d >= ((__int128)1 << 63))
+        pl_fail_kind("math", "This exact number is too large.");
+    Ratio *r = GC_MALLOC_ATOMIC(sizeof *r);
+    r->n = (int64_t)n;
+    r->d = (int64_t)d;
+    return r;
+}
+
+Ratio *pl_ratio_from_int(int64_t v) { return ratio_make(v, 1); }
+
+/* "  -12.345 " exactly; anything else is not a number */
+Ratio *pl_ratio_from_text(const char *s) {
+    const char *t = nz(s);
+    while (is_space(*t)) t++;
+    int neg = *t == '-';
+    if (*t == '-' || *t == '+') t++;
+    __int128 n = 0, d = 1;
+    int digits = 0, point = 0;
+    for (; *t; t++) {
+        if (*t >= '0' && *t <= '9') {
+            if (n > ((__int128)1 << 100)) pl_fail_kind("math", "This exact number is too large.");
+            n = n * 10 + (*t - '0');
+            if (point) d *= 10;
+            digits++;
+        } else if (*t == '.' && !point) {
+            point = 1;
+        } else {
+            break;
+        }
+    }
+    while (is_space(*t)) t++;
+    if (!digits || *t) pl_fail_kind("number", "\"%s\" is not a number.", nz(s));
+    return ratio_make(neg ? -n : n, d);
+}
+
+Ratio *pl_ratio_op(Ratio *a, Ratio *b, int32_t op) {
+    switch (op) {
+    case 0: return ratio_make((__int128)a->n * b->d + (__int128)b->n * a->d, (__int128)a->d * b->d);
+    case 1: return ratio_make((__int128)a->n * b->d - (__int128)b->n * a->d, (__int128)a->d * b->d);
+    case 2: return ratio_make((__int128)a->n * b->n, (__int128)a->d * b->d);
+    default: return ratio_make((__int128)a->n * b->d, (__int128)a->d * b->n);
+    }
+}
+
+Ratio *pl_ratio_new(int64_t n, int64_t d) { return ratio_make(n, d); }
+
+void pl_ratio_too_large(void) { pl_fail_kind("math", "This exact number is too large."); }
+
+Ratio *pl_ratio_pow(Ratio *a, int64_t e) {
+    if (a->d == 1 && (a->n == 1 || a->n == -1)) return pl_ratio_from_int(a->n == -1 && e % 2 != 0 ? -1 : 1);
+    Ratio *r = pl_ratio_from_int(1);
+    Ratio *base = e < 0 ? ratio_make(a->d, a->n) : a;
+    for (int64_t k = e < 0 ? -e : e; k > 0; k--) r = pl_ratio_op(r, base, 2);
+    return r;
+}
+
+int32_t pl_ratio_cmp(Ratio *a, Ratio *b) {
+    __int128 x = (__int128)a->n * b->d, y = (__int128)b->n * a->d;
+    return (x > y) - (x < y);
+}
+
+Ratio *pl_ratio_abs(Ratio *a) { return a->n < 0 ? ratio_make(-(__int128)a->n, a->d) : a; }
+
+/* rounded: half away from zero; up and down: towards bigger and smaller */
+int64_t pl_ratio_round(Ratio *a, int32_t mode) { return pl_exact_round(a->n, a->d, mode); }
+
+int64_t pl_ratio_to_int(Ratio *a) { return a->n / a->d; }
+
+double pl_ratio_to_float(Ratio *a) { return (double)a->n / (double)a->d; }
+
+Ratio *pl_ratio_sum(List *l) {
+    Ratio *s = pl_ratio_from_int(0);
+    for (int64_t i = 0; l && i < l->len; i++) s = pl_ratio_op(s, (Ratio *)(intptr_t)l->items[i], 0);
+    return s;
+}
+
+Ratio *pl_ratio_average(List *l) {
+    if (!l || l->len == 0) pl_fail_kind("list", "There is no average of an empty list.");
+    return pl_ratio_op(pl_ratio_sum(l), pl_ratio_from_int(l->len), 3);
+}
+
+/* 1/4 is 0.25 and 3 is 3: written in full when it has an end; otherwise as a fraction, 1/3 */
+void pl_ratio_text(Buf *b, Ratio *a) {
+    char tmp[96];
+    int64_t d = a->d;
+    int twos = 0, fives = 0;
+    while (d % 2 == 0) d /= 2, twos++;
+    while (d % 5 == 0) d /= 5, fives++;
+    if (d != 1) {
+        snprintf(tmp, sizeof tmp, "%lld/%lld", (long long)a->n, (long long)a->d);
+        buf_puts(b, tmp);
+        return;
+    }
+    int k = twos > fives ? twos : fives;
+    __int128 scaled = (__int128)a->n;
+    for (int i = 0; i < k; i++) scaled *= 10;
+    scaled /= a->d;
+    int neg = scaled < 0;
+    unsigned __int128 u = neg ? -scaled : scaled;
+    char digits[64];
+    int n = 0;
+    do {
+        digits[n++] = (char)('0' + (int)(u % 10));
+        u /= 10;
+    } while (u);
+    while (n <= k) digits[n++] = '0';
+    if (neg) buf_putc(b, '-');
+    for (int i = n - 1; i >= 0; i--) {
+        buf_putc(b, digits[i]);
+        if (i == k && k > 0) buf_putc(b, '.');
+    }
+}
+
+/* "x with 2 decimals", rounded half away from zero */
+char *pl_ratio_decimals(Ratio *a, int64_t places) {
+    if (places < 0) places = 0;
+    if (places > 18) places = 18;
+    __int128 scale = 1;
+    for (int64_t i = 0; i < places; i++) scale *= 10;
+    __int128 n = (__int128)a->n * scale, q = n / a->d, r = n % a->d;
+    if (r != 0 && (r < 0 ? -r : r) * 2 >= a->d) q += n < 0 ? -1 : 1;
+    int neg = q < 0;
+    unsigned __int128 u = neg ? -q : q;
+    char digits[64];
+    int k = 0;
+    do {
+        digits[k++] = (char)('0' + (int)(u % 10));
+        u /= 10;
+    } while (u);
+    while (k <= places) digits[k++] = '0';
+    Buf b = {0};
+    if (neg) buf_putc(&b, '-');
+    for (int i = k - 1; i >= 0; i--) {
+        buf_putc(&b, digits[i]);
+        if (i == places && places > 0) buf_putc(&b, '.');
+    }
+    return buf_take(&b);
+}
+
+/* "C2dollars." -> places after the point and the currency's name */
+static const char *money_desc(const char *d, int *digits, char *name, size_t size) {
+    *digits = d[1] - '0';
+    const char *end = strchr(d, '.');
+    size_t n = (size_t)(end - d - 2);
+    if (n >= size) n = size - 1;
+    memcpy(name, d + 2, n);
+    name[n] = 0;
+    return end + 1;
+}
+
+void pl_money_text(Buf *b, int64_t v, const char *d) {
+    int digits;
+    char name[64], tmp[96];
+    money_desc(d, &digits, name, sizeof name);
+    unsigned long long a = v < 0 ? 0ULL - (unsigned long long)v : (unsigned long long)v, p = 1;
+    for (int i = 0; i < digits; i++) p *= 10;
+    if (digits == 0) snprintf(tmp, sizeof tmp, "%s%llu %s", v < 0 ? "-" : "", a, name);
+    else snprintf(tmp, sizeof tmp, "%s%llu.%0*llu %s", v < 0 ? "-" : "", a / p, digits, a % p, name);
+    buf_puts(b, tmp);
+}
+
+double pl_money_scale(const char *d) {
+    double p = 1;
+    for (int i = 0; i < d[1] - '0'; i++) p *= 10;
+    return p;
+}
+
+/* ── text for web pages: "x as html", "page filled with values" ── */
+
+char *pl_html(const char *s) {
+    Buf b = {0};
+    buf_puts(&b, "");
+    for (; *s; s++) {
+        switch (*s) {
+        case '&': buf_puts(&b, "&amp;"); break;
+        case '<': buf_puts(&b, "&lt;"); break;
+        case '>': buf_puts(&b, "&gt;"); break;
+        case '"': buf_puts(&b, "&quot;"); break;
+        case '\'': buf_puts(&b, "&#39;"); break;
+        default: buf_putc(&b, *s);
+        }
+    }
+    return buf_take(&b);
+}
+
+/* {{name}} in the text becomes the value of name from the table, made safe for HTML */
+char *pl_fill(const char *text, Map *m, const char *value_desc) {
+    Buf b = {0};
+    buf_puts(&b, "");
+    const char *s = nz(text);
+    for (;;) {
+        const char *a = strstr(s, "{{"), *e = a ? strstr(a + 2, "}}") : NULL;
+        if (!a || !e) {
+            buf_puts(&b, s);
+            return buf_take(&b);
+        }
+        char *name = pl_alloc_text((size_t)(e - a - 2) + 1);
+        memcpy(name, a + 2, (size_t)(e - a - 2));
+        name[e - a - 2] = 0;
+        int64_t key = (int64_t)(intptr_t)name;
+        if (pl_map_has(m, key)) {
+            buf_put(&b, s, (size_t)(a - s));
+            buf_puts(&b, pl_html(pl_to_text(pl_map_value_at(m, key), value_desc)));
+        } else buf_put(&b, s, (size_t)(e + 2 - s));
+        s = e + 2;
+    }
+}
+

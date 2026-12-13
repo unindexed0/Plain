@@ -1,0 +1,27 @@
+<main><form method="post" action="/parts"><input type="hidden" name="_back" value="/parts"><input type="hidden" name="_csrf" value="[csrf]">
+<h1>Shards</h1>
+<p>Every shard in every zone.</p>
+<div class="row">
+<div class="stat"><span>Count</span><b>3</b></div>
+<div class="stat"><span>Total</span><b>2,550</b></div>
+<div class="stat"><span>Average</span><b>850.0</b></div>
+<div class="stat"><span>Lowest</span><b>450</b></div>
+<div class="stat"><span>Highest</span><b>1,200</b></div>
+</div>
+<div class="empty">
+<p>No numbers yet</p>
+</div>
+<div class="stat"><span>Zone</span><b>eu-west</b></div>
+<div class="stat"><span>Owner</span><b>Ana</b></div>
+<p>1. Pick a zone</p>
+<p>2. Name the shard</p>
+<p>3. Create it</p>
+<p>• Healthy</p>
+<p>• Degraded</p>
+<p>• Healthy</p>
+<div class="row">
+<div class="stat"><span>Healthy</span><b>2</b></div>
+<div class="stat"><span>Degraded</span><b>1</b></div>
+</div>
+<div class="ring"><svg viewBox="0 0 120 120" aria-hidden="true"><circle class="track" cx="60" cy="60" r="52"/><circle class="done" cx="60" cy="60" r="52" stroke-dasharray="217.60 326.73"/></svg><div><b>2</b><small>/ 3</small><span>Healthy</span></div></div>
+</form></main>

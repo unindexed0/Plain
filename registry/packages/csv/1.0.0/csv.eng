@@ -1,0 +1,46 @@
+Note: csv: read and write lines of comma-separated values, with fields in quotes ("a, b") and quotes in them ("").
+
+to find the fields of a line
+  set fields to an empty list.
+  set field to "".
+  set quoted to 1 is 2.
+  set just closed to 1 is 2.
+  for every letter in the letters of the line
+    if quoted and letter is "\""
+      set quoted to 1 is 2.
+      set just closed to 1 is 1.
+    otherwise, if quoted
+      add letter to field.
+    otherwise, if letter is "\""
+      if just closed, add "\"" to field.
+      set quoted to 1 is 1.
+      set just closed to 1 is 2.
+    otherwise, if letter is ","
+      add field to fields.
+      set field to "".
+      set just closed to 1 is 2.
+    otherwise
+      add letter to field.
+      set just closed to 1 is 2.
+    that's all.
+  that's all.
+  add field to fields.
+  give back fields.
+that's all.
+
+to find the csv field of a value
+  set text to the value as text.
+  if text contains "," or text contains "\"" or text contains "\n"
+    set parts to "\"", (text with "\"" replaced by "\"\"") and "\"".
+    give back parts joined together.
+  that's all.
+  give back text.
+that's all.
+
+to find the csv line of some values
+  give back (the csv field of v for every v in the values) joined with ",".
+that's all.
+
+to find the rows of a text
+  give back the fields of line for every line in the lines of the text.
+that's all.

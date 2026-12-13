@@ -1,0 +1,34 @@
+Note: calendar: weekdays, weekends, the start and end of a month, ages and the days of a month.
+Note: Days are text in ISO 8601, like "2026-12-01" (see dates in the reference).
+
+a day is a weekend if (the day written in the format "Weekday") is "Saturday" or
+  (the day written in the format "Weekday") is "Sunday".
+
+to find the month start of a day
+  give back the day written in the format "YYYY-MM-01".
+that's all.
+
+to find the month end of a day
+  give back 1 day before (1 month after (the month start of the day)).
+that's all.
+
+to find the days in the month of a day
+  set days to an empty list.
+  set first to the month start of the day.
+  for every n from 0 to the days between first and (the month end of the day), add n days after first to days.
+  give back days.
+that's all.
+
+to find the age on a day of someone born on a birthday
+  give back the years between the birthday and the day.
+that's all.
+
+to find the working days from a start to a finish
+  set count to 0.
+  set current to the start.
+  while the days between current and the finish is at least 0
+    if current is not a weekend, add 1 to count.
+    set current to 1 day after current.
+  that's all.
+  give back count.
+that's all.

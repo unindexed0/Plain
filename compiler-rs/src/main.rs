@@ -1,0 +1,315 @@
+//! plain: compiler for Plain, a programming language written as plain English.
+
+mod api;
+mod app_tests;
+mod core;
+mod dates;
+mod deploy;
+mod explain;
+mod fmt;
+mod llvm;
+mod packages;
+mod parser;
+mod pattern;
+mod pyfmt;
+mod servers;
+mod syntax;
+mod types;
+mod update;
+
+use std::path::PathBuf;
+use std::process::{exit, Command};
+
+use crate::syntax::{EngError, Lexicon};
+
+const USAGE: &str = "plain: compiler for Plain, a programming language written as plain English.
+
+Usage:
+    plain --version                 the version and the edition of the vocabulary
+    plain update                    install the latest verified release
+    plain run   FILE [ARGS...]      build the program and run it right away
+    plain build FILE [-o OUT] [--target wasm|windows]
+                                    compile to a native executable (LLVM + clang), or to WebAssembly
+    plain deploy FILE user@host     install a site as a systemd service and check its health
+    plain test  FILE                run the app's tests with fresh state for each case
+    plain debug FILE [ARGS...]      build and step through the program sentence by sentence
+    plain check FILE [--json]       only check the program, build nothing
+    plain ir    FILE                print the LLVM IR
+    plain core  FILE                print the Core IR
+    plain get   FILE                download the packages FILE uses; write plain.lock
+    plain search WORD               find packages in the registry
+    plain publish FILE --name N --version V --url U
+                                    the registry entry for a file you have put online
+    plain explain FILE              show how each sentence was read, with brackets
+    plain fmt   FILE [--check]      lay the program out the one standard way (the words stay)
+    plain mcp                       a Model Context Protocol server for AI agents (stdio)
+    plain lsp                       a Language Server for editors (stdio)
+
+Telegram bots (programs with \"when someone sends ...\") read the token from the
+TELEGRAM_BOT_TOKEN environment variable.";
+
+struct Program {
+    prog: Vec<core::S>,
+    types: types::Types,
+    funcs: parser::Funcs,
+    file: String,
+}
+
+fn compile(path: &str) -> Result<Program, EngError> {
+    let src = std::fs::read_to_string(path).map_err(|_| EngError::new(format!("I can't find the file {}.", path), 0, ""))?;
+    compile_source(&src, path)
+}
+
+fn compile_source(src: &str, path: &str) -> Result<Program, EngError> {
+    let mut lx = Lexicon::load();
+    let (mut prog, funcs) = parser::parse_program(src, path, &mut lx)?;
+    let types = types::check(&mut prog, &funcs)?;
+    Ok(Program { prog, types, funcs, file: path.to_string() })
+}
+
+fn main() {
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    let as_json = all.iter().any(|a| a == "--json");
+    let args: Vec<String> = all.into_iter().filter(|a| a != "--json").collect();
+    if args.first().is_some_and(|a| a == "--version" || a == "version") {
+        let lexicon: serde_json::Value = serde_json::from_str(syntax::LEXICON_JSON).unwrap_or_default();
+        println!("plain {} (edition {})", update::version(), lexicon["edition"].as_str().unwrap_or("?"));
+        exit(0);
+    }
+    match args.first().map(|a| a.as_str()) {
+        Some("update") => {
+            if args.len() != 1 || as_json {
+                eprintln!("Write it like: plain update");
+                exit(2);
+            }
+            match update::update() {
+                Ok(()) => exit(0),
+                Err(error) => {
+                    eprintln!("{error}");
+                    exit(1);
+                }
+            }
+        }
+        Some("mcp") => {
+            servers::mcp();
+            exit(0)
+        }
+        Some("lsp") => {
+            servers::lsp();
+            exit(0)
+        }
+        _ => {}
+    }
+    if args.len() < 2 {
+        println!("{}", USAGE);
+        exit(2);
+    }
+    let cmd = match args[0].as_str() {
+        "--emit-llvm" => "ir",
+        "--dump-core" => "core",
+        c => c,
+    };
+    let path = &args[1];
+    let report = |e: EngError| -> ! {
+        if e.line == 0 && e.file.is_empty() && e.message.starts_with("I can't find the file") {
+            eprintln!("{}", e.message);
+        } else {
+            eprintln!("{}", e.report(&pyfmt::basename(path)));
+        }
+        exit(1)
+    };
+    if !["run", "build", "deploy", "test", "debug", "check", "ir", "core", "explain", "fmt", "get", "search", "publish"].contains(&cmd) {
+        println!("unknown command {}\n\n{}", cmd, USAGE);
+        exit(2);
+    }
+    if cmd == "search" || cmd == "publish" {
+        let r = if cmd == "search" {
+            packages::search(path).map(|lines| if lines.is_empty() { format!("No packages match \"{}\".", path) } else { lines.join("\n") })
+        } else {
+            let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+            packages::publish(path, &opt("--name"), &opt("--version"), &opt("--url"))
+        };
+        match r {
+            Ok(text) => {
+                println!("{}", text);
+                exit(0)
+            }
+            Err(e) => report(e),
+        }
+    }
+    if cmd == "get" {
+        let n = packages::get(path, &Lexicon::load()).unwrap_or_else(|e| report(e));
+        println!("got {} package{}; wrote plain.lock", n, if n == 1 { "" } else { "s" });
+        exit(0);
+    }
+    if cmd == "check" && as_json {
+        update::notify();
+        let name = pyfmt::basename(path);
+        match compile(path) {
+            Ok(_) => {
+                println!("{{\"ok\": true, \"file\": {}}}", pyfmt::json_str(&name));
+                exit(0)
+            }
+            Err(e) => {
+                let one = |e: &EngError| {
+                    let file = if e.file.is_empty() { name.clone() } else { pyfmt::basename(&e.file) };
+                    format!(
+                        "\"file\": {}, \"line\": {}, \"message\": {}, \"ambiguous\": {}",
+                        pyfmt::json_str(&file),
+                        e.line,
+                        pyfmt::json_str(&e.message),
+                        e.ambiguity
+                    )
+                };
+                let mut out = format!("{{\"ok\": false, {}", one(&e));
+                if !e.more.is_empty() {
+                    let all: Vec<String> = std::iter::once(&e).chain(e.more.iter()).map(|x| format!("{{{}}}", one(x))).collect();
+                    out += &format!(", \"errors\": [{}]", all.join(", "));
+                }
+                println!("{}}}", out);
+                exit(1)
+            }
+        }
+    }
+    if cmd == "run" || cmd == "check" {
+        update::notify();
+    }
+    if cmd == "test" {
+        let source = std::fs::read_to_string(path)
+            .unwrap_or_else(|_| report(EngError::new(format!("I can't find the file {}.", path), 0, "")));
+        let passed = app_tests::run_tests(&source, path).unwrap_or_else(|e| report(e));
+        exit(if passed { 0 } else { 1 });
+    }
+    let program = compile(path).unwrap_or_else(|e| report(e));
+    match cmd {
+        "check" => println!("{}: no problems found.", pyfmt::basename(path)),
+        "core" => println!("{}", core::dump_program(&program.prog)),
+        "fmt" => {
+            let src = std::fs::read_to_string(path).unwrap_or_default();
+            // the layout comes from the sentences as read, before checking (which leaves out generic
+            // functions that are never used)
+            let (parsed, _) = parser::parse_as_written(&src, path, &mut Lexicon::load()).unwrap_or_else(|e| report(e));
+            let text = fmt::layout(&src, &parsed, &program.file);
+            let same = compile_source(&text, path)
+                .map(|p| core::dump_program(&p.prog) == core::dump_program(&program.prog))
+                .unwrap_or(false);
+            if !same {
+                report(EngError::new("fmt would change what the program means, so it changed nothing. Please report this.", 0, ""));
+            }
+            let name = pyfmt::basename(path);
+            if text == src {
+                println!("{} is already formatted.", name);
+            } else if args.iter().any(|a| a == "--check") {
+                println!("{} is not formatted.", name);
+                exit(1);
+            } else {
+                std::fs::write(path, &text).unwrap_or_else(|e| report(EngError::new(e.to_string(), 0, "")));
+                println!("formatted {}", name);
+            }
+        }
+        "explain" => println!("{}", explain::explain(&program.prog, &program.types, &program.file)),
+        "ir" => print!("{}", llvm::emit(&program.prog, &program.types, &program.file).unwrap_or_else(|e| report(e))),
+        "deploy" => {
+            if args.len() != 3 {
+                eprintln!("Write it like: plain deploy app.eng user@host");
+                exit(2);
+            }
+            println!("{}", deploy::deploy(&program, &args[2]).unwrap_or_else(|e| report(e)));
+        }
+        "build" => {
+            let target = args.iter().position(|a| a == "--target").and_then(|i| args.get(i + 1)).cloned();
+            if let Some(t) = &target {
+                if t != "wasm" && t != "windows" {
+                    eprintln!("I can build for this computer, wasm or windows, not for {}.", t);
+                    exit(2);
+                }
+            }
+            let base = path.strip_suffix(".eng").unwrap_or(path).to_string();
+            let out = match args.iter().position(|a| a == "-o") {
+                Some(i) if i + 1 < args.len() => args[i + 1].clone(),
+                _ => match target.as_deref() {
+                    Some("wasm") => format!("{}.wasm", base),
+                    Some(_) => format!("{}.exe", base),
+                    None if cfg!(windows) => format!("{}.exe", base),
+                    None => base,
+                },
+            };
+            match &target {
+                Some(t) => llvm::build_target(&program.prog, &program.types, &program.file, &PathBuf::from(&out), t),
+                None => llvm::build(&program.prog, &program.types, &program.file, &PathBuf::from(&out)),
+            }
+            .unwrap_or_else(|e| report(e));
+            println!("built {}", out);
+        }
+        _ => {
+            // run: build into a temporary folder and start it, like "go run"
+            let dir = llvm::temp_dir("run");
+            let name = pyfmt::basename(path.strip_suffix(".eng").unwrap_or(path));
+            let exe = if cfg!(windows) { dir.join(format!("{name}.exe")) } else { dir.join(name) };
+            let built = if cmd == "debug" {
+                let source = std::fs::read_to_string(path)
+                    .map_err(|_| EngError::new(format!("I can't find the file {}.", path), 0, ""));
+                source.and_then(|source| llvm::build_debug(&program.prog, &program.types, &program.file, &source, &exe))
+            } else {
+                llvm::build(&program.prog, &program.types, &program.file, &exe)
+            };
+            if let Err(err) = built {
+                let _ = std::fs::remove_dir_all(&dir);
+                report(err);
+            }
+            let mut child = Command::new(&exe);
+            child.args(&args[2..]);
+            #[cfg(unix)]
+            let status = if program.prog.iter().any(|s| parser::is_web_rule(s)) {
+                site_status(&mut child)
+            } else {
+                child.status()
+            };
+            #[cfg(not(unix))]
+            let status = child.status();
+            let _ = std::fs::remove_dir_all(&dir);
+            match status {
+                Ok(s) => exit(s.code().unwrap_or(1)),
+                Err(e) => {
+                    eprintln!("I couldn't start the program: {}", e);
+                    exit(1)
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn site_status(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static CHILD: AtomicI32 = AtomicI32::new(0);
+    static PENDING: AtomicI32 = AtomicI32::new(0);
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    extern "C" fn forward(sig: i32) {
+        PENDING.store(sig, Ordering::SeqCst);
+        let child = CHILD.load(Ordering::SeqCst);
+        if child > 0 {
+            unsafe { kill(child, sig); }
+        }
+    }
+    // The CLI owns the temporary executable and waits for the site's graceful shutdown.
+    unsafe {
+        signal(SIGINT, forward);
+        signal(SIGTERM, forward);
+    }
+    let mut child = command.spawn()?;
+    CHILD.store(child.id() as i32, Ordering::SeqCst);
+    let pending = PENDING.swap(0, Ordering::SeqCst);
+    if pending != 0 {
+        unsafe { kill(child.id() as i32, pending); }
+    }
+    let status = child.wait();
+    CHILD.store(0, Ordering::SeqCst);
+    status
+}

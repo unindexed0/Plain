@@ -1,0 +1,15 @@
+use "../packages/validate/1.0.0/validate.eng".
+
+set samples to "ana@example.com", "ana@example", "+1 (202) 555-0100", "12", "-3.25", "https://example.com/a?b=1",
+  "2026-12-01", "   " and "hello".
+for every sample in samples
+  set kinds to an empty list.
+  if sample is an email, add "email" to kinds.
+  if sample is a phone, add "phone" to kinds.
+  if sample is an integer, add "whole number" to kinds.
+  if sample is numeric, add "decimal" to kinds.
+  if sample is a link, add "web address" to kinds.
+  if sample is a date, add "date" to kinds.
+  if sample is blank, add "blank" to kinds.
+  say "[" and then sample and then "]:" and then kinds.
+that's all.

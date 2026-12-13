@@ -1,0 +1,57 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Plain",
+  "scopeName": "source.plain",
+  "fileTypes": [
+    "eng"
+  ],
+  "patterns": [
+    {
+      "name": "comment.line.plain",
+      "match": "(?i)^\\s*(?:note:|#).*$"
+    },
+    {
+      "name": "string.quoted.double.plain",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.plain",
+          "match": "\\\\[\"\\\\nt]"
+        },
+        {
+          "name": "variable.other.placeholder.plain",
+          "match": "\\{\\{\\w+\\}\\}"
+        }
+      ]
+    },
+    {
+      "name": "constant.numeric.plain",
+      "match": "(?<![\\w.])-?\\d+(?:\\.\\d+)?\\b"
+    },
+    {
+      "name": "constant.language.plain",
+      "match": "(?i)\\b(?:true|false|yes|no|nothing|pi)\\b"
+    },
+    {
+      "name": "support.type.currency.plain",
+      "match": "(?i)\\b(?:dollars|roubles|dollar|pounds|rouble|rubles|rupees|euros|pound|ruble|rupee|euro|yuan|cny|eur|gbp|inr|jpy|rub|usd|yen)\\b"
+    },
+    {
+      "name": "keyword.control.plain",
+      "match": "(?i)\\b(?:when\\s+someone\\s+sends\\s+form\\s+to|keep\\s+repeating\\s+following|if\\s+something\\s+goes\\s+wrong|when\\s+someone\\s+submits\\s+to|if\\s+anything\\s+goes\\s+wrong|when\\s+someone\\s+posts\\s+to|keep\\s+doing\\s+following|when\\s+someone\\s+goes\\s+to|move\\s+on\\s+to\\s+next\\s+one|when\\s+someone\\s+visits|as\\s+background\\s+work|when\\s+someone\\s+opens|break\\s+out\\s+of\\s+loop|all\\s+at\\s+same\\s+time|in\\s+case\\s+of\\s+error|repeat\\s+following|skip\\s+to\\s+next\\s+one|go\\s+to\\s+next\\s+one|simultaneously|stop\\s+repeating|if\\s+that\\s+fails|if\\s+this\\s+fails|in\\s+background|provided\\s+that|skip\\s+this\\s+one|try\\s+following|at\\s+same\\s+time|do\\s+following|exit\\s+program|quit\\s+program|skip\\s+to\\s+next|stop\\s+program|all\\s+at\\s+once|but\\s+only\\s+if|end\\s+program|if\\s+it\\s+fails|in\\s+parallel|that\\s+is\\s+all|as\\s+long\\s+as|leave\\s+loop|that\\s+is\\s+it|exit\\s+loop|for\\s+every|give\\s+back|otherwise|pause\\s+for|stop\\s+loop|for\\s+each|on\\s+error|provided|try\\s+this|up\\s+until|do\\s+this|for\\s+all|only\\s+if|or\\s+else|repeats|but\\s+if|repeat|return|whilst|sleep|until|while|done|else|quit|then|till|wait|when|end|if)\\b"
+    },
+    {
+      "name": "keyword.operator.word.plain",
+      "match": "(?i)\\b(?:is\\s+greater\\s+than\\s+or\\s+equal\\s+to|contains\\s+match\\s+for\\s+pattern|contain\\s+match\\s+for\\s+pattern|is\\s+less\\s+than\\s+or\\s+equal\\s+to|have\\s+match\\s+for\\s+pattern|has\\s+match\\s+for\\s+pattern|matches\\s+password\\s+hash|is\\s+different\\s+from|gets\\s+bigger\\s+than|is\\s+not\\s+less\\s+than|is\\s+not\\s+more\\s+than|that\\s+starts\\s+with|is\\s+greater\\s+than|is\\s+smaller\\s+than|matches\\s+pattern|beginning\\s+with|does\\s+not\\s+equal|is\\s+bigger\\s+than|is\\s+higher\\s+than|is\\s+larger\\s+than|which\\s+contains|is\\s+fewer\\s+than|is\\s+lower\\s+than|match\\s+pattern|multiplied\\s+by|starting\\s+with|that\\s+contains|is\\s+less\\s+than|is\\s+more\\s+than|matches\\s+hash|begins\\s+with|called\\s+with|followed\\s+by|is\\s+at\\s+least|is\\s+equal\\s+to|starts\\s+with|to\\s+power\\s+of|applied\\s+to|containing|divided\\s+by|goes\\s+above|is\\s+at\\s+most|including|raised\\s+to|take\\s+away|which\\s+are|and\\s+then|contains|includes|is\\s+above|is\\s+below|is\\s+under|that\\s+are|which\\s+is|are\\s+not|becomes|contain|exceeds|include|is\\s+over|that\\s+is|will\\s+be|equals|is\\s+not|modulo|minus|times|where|whose|plus|and|are|mod|not|is|or)\\b"
+    },
+    {
+      "name": "support.function.plain",
+      "match": "(?i)\\b(?:current\\s+time\\s+in\\s+milliseconds|how\\s+many\\s+characters\\s+are\\s+in|with\\s+thousands\\s+separators|and\\s+remember\\s+response\\s+as|from\\s+biggest\\s+to\\s+smallest|from\\s+largest\\s+to\\s+smallest|from\\s+smallest\\s+to\\s+largest|with\\s+thousand\\s+separators|with\\s+thousands\\s+separator|how\\s+many\\s+letters\\s+are\\s+in|number\\s+of\\s+characters\\s+in|serve\\s+files\\s+from\\s+folder|and\\s+remember\\s+answer\\s+as|and\\s+remember\\s+output\\s+as|and\\s+remember\\s+result\\s+as|command\\s+line\\s+arguments|decimal\\s+number\\s+at\\s+path|every\\s+match\\s+of\\s+pattern|from\\s+highest\\s+to\\s+lowest|from\\s+lowest\\s+to\\s+highest|how\\s+many\\s+things\\s+are\\s+in|remember\\s+everything\\s+in|and\\s+remember\\s+reply\\s+as|each\\s+match\\s+of\\s+pattern|how\\s+many\\s+items\\s+are\\s+in|serve\\s+files\\s+in\\s+folder|whole\\s+numbers\\s+at\\s+path|and\\s+remember\\s+rows\\s+as|environment\\s+variable|function\\s+which\\s+takes|function\\s+which\\s+turns|natural\\s+logarithm\\s+of|number\\s+of\\s+letters\\s+in|password\\s+field\\s+named|when\\s+someone\\s+presses|whole\\s+number\\s+at\\s+path|and\\s+store\\s+answer\\s+in|character\\s+with\\s+code|function\\s+that\\s+takes|function\\s+that\\s+turns|in\\s+descending\\s+order|is\\s+not\\s+whole\\s+number|number\\s+of\\s+things\\s+in|when\\s+somebody\\s+sends|when\\s+someone\\s+writes|and\\s+keep\\s+answer\\s+as|and\\s+keep\\s+output\\s+as|and\\s+remember\\s+it\\s+as|and\\s+save\\s+answer\\s+as|from\\s+least\\s+to\\s+most|from\\s+most\\s+to\\s+least|hashed\\s+as\\s+password|in\\s+ascending\\s+order|in\\s+capital\\s+letters|keep\\s+everything\\s+in|number\\s+of\\s+items\\s+in|remember\\s+answer\\s+as|save\\s+everything\\s+in|when\\s+someone\\s+sends|when\\s+someone\\s+types|absolute\\s+value\\s+of|and\\s+put\\s+answer\\s+in|as\\s+compact\\s+number|as\\s+decimal\\s+number|current\\s+timestamp|number\\s+they\\s+wrote|padded\\s+on\\s+left\\s+to|when\\s+anyone\\s+sends|when\\s+someone\\s+says|written\\s+in\\s+format|yes\\s+or\\s+no\\s+at\\s+path|as\\s+password\\s+hash|decimals\\s+at\\s+path|empty\\s+dictionary|escaped\\s+for\\s+html|function\\s+turning|if\\s+someone\\s+sends|in\\s+reverse\\s+order|in\\s+small\\s+letters|letter\\s+with\\s+code|number\\s+they\\s+sent|paragraph\\s+saying|path\\s+they\\s+opened|text\\s+field\\s+named|their\\s+first\\s+name|and\\s+call\\s+answer|as\\s+exact\\s+number|as\\s+whole\\s+number|body\\s+of\\s+request|decimal\\s+at\\s+path|field\\s+from\\s+form|form\\s+posting\\s+to|form\\s+sending\\s+to|function\\s+taking|in\\s+compact\\s+form|is\\s+whole\\s+number|joined\\s+together|minutes\\s+between|numbers\\s+at\\s+path|python\\s+function|randomly\\s+one\\s+of|seconds\\s+between|stop\\s+with\\s+error|what\\s+they\\s+wrote|what\\s+went\\s+wrong|when\\s+user\\s+sends|and\\s+gives\\s+back|current\\s+moment|filled\\s+in\\s+with|heading\\s+saying|is\\s+not\\s+nothing|minutes\\s+before|months\\s+between|number\\s+at\\s+path|random\\s+decimal|read\\s+in\\s+format|seconds\\s+before|something\\s+else|square\\s+root\\s+of|what\\s+they\\s+sent|when\\s+they\\s+send|anything\\s+else|as\\s+percentage|button\\s+saying|characters\\s+of|defaulting\\s+to|hours\\s+between|in\\s+lower\\s+case|in\\s+short\\s+form|in\\s+upper\\s+case|is\\s+not\\s+number|items\\s+at\\s+path|kind\\s+of\\s+error|minute\\s+before|minutes\\s+after|months\\s+before|random\\s+number|replaced\\s+with|second\\s+before|seconds\\s+after|shape\\s+at\\s+path|texts\\s+at\\s+path|their\\s+message|weeks\\s+between|years\\s+between|current\\s+date|current\\s+time|days\\s+between|hours\\s+before|in\\s+lowercase|in\\s+time\\s+zone|in\\s+uppercase|is\\s+not\\s+known|is\\s+something|joined\\s+using|json\\s+at\\s+path|keys\\s+at\\s+path|list\\s+at\\s+path|list\\s+showing|logarithm\\s+of|minute\\s+after|month\\s+before|months\\s+after|remainder\\s+of|request\\s+path|respond\\s+with|rounded\\s+down|second\\s+after|send\\s+them\\s+to|text\\s+at\\s+path|weeks\\s+before|with\\s+buttons|with\\s+choices|with\\s+options|years\\s+before|and\\s+returns|answer\\s+with|contents\\s+of|days\\s+before|empty\\s+table|filled\\s+with|from\\s+a\\s+to\\s+z|from\\s+z\\s+to\\s+a|giving\\s+back|hour\\s+before|hours\\s+after|in\\s+capitals|in\\s+timezone|joined\\s+with|link\\s+saying|month\\s+after|page\\s+titled|position\\s+of|query\\s+field|raise\\s+error|redirect\\s+to|replaced\\s+by|rounded\\s+off|smallest\\s+in|smallest\\s+of|subtracting|week\\s+before|weeks\\s+after|with\\s+button|year\\s+before|years\\s+after|as\\s+decimal|as\\s+integer|as\\s+percent|average\\s+of|biggest\\s+in|biggest\\s+of|c\\s+function|day\\s+before|days\\s+after|decreasing|empty\\s+list|error\\s+kind|form\\s+field|highest\\s+of|hour\\s+after|increasing|is\\s+nothing|is\\s+unknown|largest\\s+in|largest\\s+of|letters\\s+in|letters\\s+of|line\\s+break|maximum\\s+of|minimum\\s+of|reply\\s+with|rounded\\s+up|tangent\\s+of|their\\s+name|week\\s+after|year\\s+after|arguments|as\\s+number|cosine\\s+of|day\\s+after|decreases|decrement|empty\\s+map|exit\\s+code|fail\\s+with|increases|increment|is\\s+number|joined\\s+by|length\\s+of|lowest\\s+of|new\\s+table|padded\\s+to|send\\s+back|something|subtracts|announce|anything|as\\s+bytes|ask\\s+user|decrease|displays|doubling|download|increase|is\\s+known|lines\\s+in|lines\\s+of|new\\s+line|new\\s+list|printing|split\\s+at|split\\s+by|split\\s+on|subtract|take\\s+out|time\\s+now|words\\s+in|words\\s+of|as\\s+html|as\\s+json|as\\s+text|between|code\\s+of|display|doubles|exactly|execute|halving|keep\\s+on|list\\s+of|mean\\s+of|message|newline|nothing|outputs|replies|respond|reverse|rounded|showing|sine\\s+of|size\\s+of|squared|trimmed|adding|answer|any\\s+of|delete|double|exists|halves|joined|one\\s+of|output|prints|reduce|remove|saying|sum\\s+of|try\\s+to|writes|error|fetch|go\\s+to|halve|keeps|lower|print|raise|reply|shows|write|adds|bump|echo|from|keep|make|post|read|says|send|show|sort|tell|add|ask|let|run|say|set|use|be|by|it|pi|to)\\b"
+    },
+    {
+      "name": "storage.type.plain",
+      "match": "(?i)\\b(?:has|is a kind of|to find|to)\\b"
+    }
+  ]
+}

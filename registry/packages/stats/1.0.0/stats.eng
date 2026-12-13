@@ -1,0 +1,40 @@
+Note: stats: the median, the mode, the range, the variance and the standard deviation of a list of numbers.
+
+to find the median of some values
+  if the number of items in the values is 0, fail with "There is no median of an empty list." as "math".
+  set ordered to v for every v in the values.
+  sort ordered.
+  set middle to (the number of items in ordered plus 1) divided by 2.
+  if the number of items in ordered mod 2 is 1, give back item middle of ordered times 1.0.
+  give back (item middle of ordered plus item (middle plus 1) of ordered) divided by 2.0.
+that's all.
+
+to find the mode of some values
+  if the number of items in the values is 0, fail with "There is no mode of an empty list." as "math".
+  set best to item 1 of the values.
+  set best count to 0.
+  for every v in the values
+    set count to the number of items in (every w in the values where w is v).
+    if count is more than best count
+      set best to v.
+      set best count to count.
+    that's all.
+  that's all.
+  give back best.
+that's all.
+
+to find the spread of some values
+  give back (the largest of the values) minus (the smallest of the values).
+that's all.
+
+to find the variance of some values
+  if the number of items in the values is 0, fail with "There is no variance of an empty list." as "math".
+  set mean to (the sum of the values) divided by (the number of items in the values times 1.0).
+  set total to 0.0.
+  for every v in the values, add (v minus mean) squared to total.
+  give back total divided by the number of items in the values.
+that's all.
+
+to find the standard deviation of some values
+  give back the square root of (the variance of the values).
+that's all.

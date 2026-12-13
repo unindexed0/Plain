@@ -1,0 +1,20 @@
+Note: work that only works out values can be done at the same time, one thread per item.
+Note: the compiler checks that nothing in it prints or changes names, lists or files outside it,
+Note: so the result is the same as one item after another, only faster.
+
+to find the steps of a start
+  set n to start.
+  set steps to 0.
+  as long as n is more than 1
+    if n mod 2 is 0, halve n.
+    otherwise set n to 3 * n + 1.
+    add 1 to steps.
+  that's all.
+  give back steps.
+that's all.
+
+set starts to 27, 97, 871, 6171, 77031 and 837799.
+set steps to the steps of s for every s in starts, at the same time.
+say steps.
+say every s in starts where the steps of s is more than 200, at the same time.
+say "longest:" and then the largest of steps and then "steps".

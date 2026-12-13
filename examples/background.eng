@@ -1,0 +1,27 @@
+Note: work in the background runs in its own thread while the program goes on.
+Note: "the result of" waits for it to finish. What the work uses from outside is copied when it starts,
+Note: so changing it afterwards does not change the work.
+
+to find the steps of a start
+  set n to start.
+  set count to 0.
+  while n is more than 1
+    if n mod 2 is 0, set n to n divided by 2.
+    otherwise set n to (3 times n) plus 1.
+    add 1 to count.
+  that's all.
+  give back count.
+that's all.
+
+set numbers to 27, 97 and 871.
+set slow job to the steps of n for every n in numbers, in the background.
+set total job to the sum of numbers, in the background.
+add 1000 to numbers.
+say "The program goes on while the work is done.".
+say "Steps:" and then the result of slow job.
+say "Sum when the work started:" and then the result of total job.
+say "Sum now:" and then the sum of numbers.
+
+Note: an error in the work comes out where the program waits for it.
+set risky job to item 10 of numbers, in the background.
+try to say the result of risky job, and if that fails, say "Failed (" and then the error kind and then "):" and then the error.

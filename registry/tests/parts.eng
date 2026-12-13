@@ -1,0 +1,18 @@
+use "../packages/parts/1.0.0/parts.eng".
+
+the app is called "Parts".
+when someone opens the app
+  set their sizes to 1200, 900 and 450.
+  set their states to "Healthy", "Degraded" and "Healthy".
+that's all.
+
+on the "Parts" screen
+  show a page top with "Shards" and "Every shard in every zone.".
+  show a number summary of their sizes.
+  show a number summary of (every s in their sizes where s is more than 5000).
+  show a fact list of ("Zone" and "Owner") and ("eu-west" and "Ana").
+  show a step list of ("Pick a zone", "Name the shard" and "Create it").
+  show a bullet list of their states.
+  show a tally of their states.
+  show a share of 2 out of 3 titled "Healthy".
+that's all.

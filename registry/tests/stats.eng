@@ -1,0 +1,12 @@
+use "../packages/stats/1.0.0/stats.eng".
+
+set marks to 72, 45, 90, 38 and 90.
+say the median of marks and then the median of (1, 2, 3 and 4).
+say the mode of marks and then the mode of ("tea", "coffee" and "tea").
+say the spread of marks.
+say (the variance of (2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0 and 9.0)) and then
+  (the standard deviation of (2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0 and 9.0)).
+say "marks still in their order:" and then marks.
+set few marks to an empty list.
+add 1 to few marks.
+try to say the median of (every n in few marks where n is more than 5), and if that fails, say the error.

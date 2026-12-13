@@ -1,0 +1,277 @@
+name: Release
+
+# Push a tag like v0.3.0 to build plain for Linux and macOS and publish a release with the archives. A push to a
+# branch that changes how plain is built or installed builds and tests the archives without publishing them.
+#
+# Each archive holds everything building a program needs, so installing plain is one command:
+#   bin/plain             the compiler (on Linux a static program, so it runs on any distribution)
+#   lib/plain/zig         Zig's C compiler and linker, with the C library headers of each platform
+#   lib/plain/gc          the Boehm GC, built for that platform (include/ and lib/libgc.a)
+on:
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+    paths:
+      - .github/workflows/release.yml
+      - install.sh
+      - install.ps1
+      - tools/build_gc.sh
+      - compiler-rs/src/llvm.rs
+      - compiler-rs/src/main.rs
+      - compiler-rs/src/parser.rs
+      - compiler-rs/src/pyfmt.rs
+      - compiler-rs/src/update.rs
+      - runtime/**
+
+permissions:
+  contents: write
+
+env:
+  ZIG_VERSION: "0.14.1"
+  GC_VERSION: "8.2.8"
+  GC_SHA256: "7649020621cb26325e1fb5c8742590d92fb48ce5c259b502faf7d9fb5dabb160"
+  VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'dev' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-linux
+            runner: ubuntu-24.04
+            rust: x86_64-unknown-linux-musl
+            zig: x86_64-linux
+            zig_sha256: 24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
+            gc_target: x86_64-linux-gnu.2.17
+          - target: aarch64-linux
+            runner: ubuntu-24.04-arm
+            rust: aarch64-unknown-linux-musl
+            zig: aarch64-linux
+            zig_sha256: f7a654acc967864f7a050ddacfaa778c7504a0eca8d2b678839c21eea47c992b
+            gc_target: aarch64-linux-gnu.2.17
+          - target: aarch64-macos
+            runner: macos-latest
+            rust: aarch64-apple-darwin
+            zig: aarch64-macos
+            zig_sha256: 39f3dc5e79c22088ce878edc821dedb4ca5a1cd9f5ef915e9b3cc3053e8faefa
+            gc_cc: clang -arch arm64 -mmacosx-version-min=11.0
+          # Built on the Apple silicon runner for Intel Macs
+          - target: x86_64-macos
+            runner: macos-latest
+            rust: x86_64-apple-darwin
+            zig: x86_64-macos
+            zig_sha256: b0f8bdfb9035783db58dd6c19d7dea89892acc3814421853e5752fe4573e5f43
+            gc_cc: clang -arch x86_64 -mmacosx-version-min=11.0
+            cross: true
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      # the examples call Python too, and its messages differ between versions; the recorded ones are 3.13's
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build plain
+        shell: bash
+        run: |
+          if [[ "$VERSION" == v* && "$(cat release-repository)" != "$GITHUB_REPOSITORY" ]]; then
+            echo "Configure release-repository for this GitHub repository before publishing a tag."
+            exit 1
+          fi
+          rustup target add ${{ matrix.rust }}
+          PLAIN_RELEASE_TAG="$VERSION" RUSTFLAGS="--remap-path-prefix=$PWD=." \
+            cargo build --release --locked --manifest-path compiler-rs/Cargo.toml --target ${{ matrix.rust }}
+
+      - name: Download Zig
+        shell: bash
+        run: |
+          get_zig() {  # platform, sha256, folder
+            curl -fsSL "https://ziglang.org/download/$ZIG_VERSION/zig-$1-$ZIG_VERSION.tar.xz" -o "zig-$1.tar.xz"
+            echo "$2  zig-$1.tar.xz" | shasum -a 256 -c -
+            mkdir -p "$3"
+            tar xJf "zig-$1.tar.xz" -C "$3" --strip-components 1
+          }
+          get_zig ${{ matrix.zig }} ${{ matrix.zig_sha256 }} zig
+          # What building for this platform never uses: C++, the thread sanitizer, Windows and WebAssembly
+          rm -rf zig/doc zig/lib/docs zig/lib/libcxx zig/lib/libcxxabi zig/lib/tsan \
+            zig/lib/libc/mingw zig/lib/libc/include/any-windows-any zig/lib/libc/wasi zig/lib/libc/include/wasm-*
+
+      - name: Build the GC
+        shell: bash
+        run: |
+          curl -fsSL "https://github.com/ivmai/bdwgc/releases/download/v$GC_VERSION/gc-$GC_VERSION.tar.gz" -o gc.tar.gz
+          echo "$GC_SHA256  gc.tar.gz" | shasum -a 256 -c -
+          tar xzf gc.tar.gz
+          # Linux: with the Zig in the archive and the headers of glibc 2.17, so it links on any Linux since 2012
+          # (built against the runner's own glibc it would need functions older ones don't have). macOS: with
+          # Xcode's clang, because the GC reads Mach-O headers only Apple's SDK has; for macOS 11 and later.
+          if [ -n "${{ matrix.gc_cc }}" ]; then
+            sh tools/build_gc.sh "gc-$GC_VERSION" gc ${{ matrix.gc_cc }}
+          else
+            sh tools/build_gc.sh "gc-$GC_VERSION" gc "$PWD/zig/zig" cc -target ${{ matrix.gc_target }}
+          fi
+
+      - name: Pack
+        shell: bash
+        run: |
+          name="plain-$VERSION-${{ matrix.target }}"
+          mkdir -p "$name/bin" "$name/lib/plain"
+          cp "compiler-rs/target/${{ matrix.rust }}/release/plain" "$name/bin/"
+          mv zig "$name/lib/plain/zig"
+          mv gc "$name/lib/plain/gc"
+          cp README.md AGENTS.md SPEC.md LICENSE-MIT LICENSE-APACHE "$name/"
+          tar czf "$name.tar.gz" "$name"
+          shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          ls -la "$name.tar.gz"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+
+      - name: Build and run the examples with the plain in the archive
+        if: matrix.cross != true
+        shell: bash
+        run: |
+          if [[ "$VERSION" == v* ]]; then
+            "$NAME/bin/plain" --version | grep -F "plain ${VERSION#v} (edition "
+          fi
+          PLAIN="$PWD/$NAME/bin/plain" python3 tools/native_examples.py
+
+      - name: Build a program on a Linux with no C compiler
+        if: matrix.target == 'x86_64-linux'
+        run: |
+          docker run --rm -e NAME -v "$PWD:/w" -w /w debian:bookworm-slim sh -c '
+            set -e
+            if command -v cc || command -v clang; then exit 1; fi
+            ./$NAME/bin/plain --version
+            printf "say \"Hello\" and then 6 times 7.\n" > /tmp/hello.eng
+            ./$NAME/bin/plain build /tmp/hello.eng -o /tmp/hello
+            test "$(/tmp/hello)" = "Hello 42"
+            cd examples && ../$NAME/bin/plain run parallel.eng | diff - parallel.expected'
+
+      - name: Install it with install.sh
+        if: matrix.cross != true
+        shell: bash
+        run: |
+          mkdir -p "dist/$VERSION" home
+          cp plain-*.tar.gz* "dist/$VERSION/"
+          env -i PATH=/usr/bin:/bin HOME="$PWD/home" SHELL=/bin/bash PLAIN_VERSION="$VERSION" \
+            PLAIN_DOWNLOAD="file://$PWD/dist" sh install.sh
+          grep -sqF .local/bin home/.bashrc || grep -sqF .local/bin home/.bash_profile
+          printf 'say "Hello" five times.\n' > hello.eng
+          test "$(home/.local/bin/plain run hello.eng | wc -l)" -eq 5
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: plain-*.tar.gz*
+
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Build plain.exe
+        run: |
+          if [[ "$VERSION" == v* && "$(cat release-repository)" != "$GITHUB_REPOSITORY" ]]; then
+            echo "Configure release-repository for this GitHub repository before publishing a tag."
+            exit 1
+          fi
+          workspace=$(pwd -W)
+          PLAIN_RELEASE_TAG="$VERSION" MSYS2_ENV_CONV_EXCL=RUSTFLAGS \
+            RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$workspace=." \
+            cargo build --release --locked --manifest-path compiler-rs/Cargo.toml --target x86_64-pc-windows-msvc
+
+      - name: Prepare Zig and the GC
+        run: |
+          printf '%s\n' 'ziglang==0.14.1 --hash=sha256:e4f7e089a44d5ce34181853a90cdb8456e63c6640f5d44b844a117055326c375' > zig-requirements.txt
+          python -m pip install --only-binary=:all: --no-deps --require-hashes --target zig-wheel -r zig-requirements.txt
+          mv zig-wheel/ziglang zig
+          rm -rf zig/lib/libcxx zig/lib/libcxxabi zig/lib/tsan
+          curl -fsSL "https://github.com/ivmai/bdwgc/releases/download/v$GC_VERSION/gc-$GC_VERSION.tar.gz" -o gc.tar.gz
+          echo "$GC_SHA256  gc.tar.gz" | sha256sum -c -
+          tar xzf gc.tar.gz
+          sh tools/build_gc.sh --windows "gc-$GC_VERSION" gc ./zig/zig.exe cc -target x86_64-windows-gnu
+
+      - name: Pack the Windows release
+        run: |
+          name="plain-$VERSION-x86_64-windows"
+          mkdir -p "$name/bin" "$name/lib/plain" "dist/$VERSION"
+          cp compiler-rs/target/x86_64-pc-windows-msvc/release/plain.exe "$name/bin/"
+          mv zig "$name/lib/plain/zig"
+          mv gc "$name/lib/plain/gc"
+          cp README.md AGENTS.md SPEC.md LICENSE-MIT LICENSE-APACHE "$name/"
+          tar czf "dist/$VERSION/$name.tar.gz" "$name"
+          (cd "dist/$VERSION" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+
+      - name: Install and exercise Plain on Windows
+        shell: powershell
+        run: |
+          $env:PLAIN_VERSION = $env:VERSION
+          $env:PLAIN_DOWNLOAD = ([Uri](Join-Path $PWD.Path 'dist')).AbsoluteUri
+          $env:PLAIN_HOME = Join-Path $env:RUNNER_TEMP 'Plain test install'
+          . ./install.ps1
+          $reported = plain --version
+          if ($LASTEXITCODE -ne 0) { throw 'Plain is not available on PATH' }
+          if ($env:VERSION -ne 'dev' -and $reported -notlike "plain $($env:VERSION.Substring(1)) *") {
+            throw 'The installed executable reports the wrong version.'
+          }
+          Push-Location $env:RUNNER_TEMP
+          try {
+            New-Item -ItemType Directory -Path 'Plain sample app' | Out-Null
+            Set-Content -Encoding Ascii -Path 'Plain sample app/helpers.eng' -Value 'to greet a name, say "Hello," and then the name.'
+            Set-Content -Encoding Ascii -Path 'Plain sample app/hello.eng' -Value @'
+          use "helpers.eng".
+          try the following
+            greet "Windows".
+            fail with "Caught on Windows.".
+          if something goes wrong
+            say the error.
+          that's all.
+          '@
+            $example = Join-Path $PWD.Path 'Plain sample app\hello.eng'
+            $output = plain run $example
+            $expected = "Hello, Windows`nCaught on Windows."
+            if ($LASTEXITCODE -ne 0 -or ($output -join "`n") -ne $expected) { throw 'plain run failed' }
+            plain build $example
+            if ($LASTEXITCODE -ne 0) { throw 'plain build failed' }
+            $output = & '.\Plain sample app\hello.exe'
+            if ($LASTEXITCODE -ne 0 -or ($output -join "`n") -ne $expected) { throw 'The native executable failed' }
+          } finally { Pop-Location }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: x86_64-windows
+          path: dist/${{ env.VERSION }}/*.tar.gz*
+
+  publish:
+    needs: [build, build-windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Plain $GITHUB_REF_NAME" \
+            --notes "Install on Linux, macOS or Windows with Git Bash:
+
+          \`\`\`
+          curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install.sh | sh
+          \`\`\`
+
+          On Windows x64 with PowerShell, run:
+
+          \`\`\`powershell
+          irm https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install.ps1 | iex
+          \`\`\`
+
+          Each archive includes its own C compiler (Zig $ZIG_VERSION) and garbage collector (bdwgc $GC_VERSION). See the language reference for Windows program support."

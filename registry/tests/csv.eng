@@ -1,0 +1,10 @@
+use "../packages/csv/1.0.0/csv.eng".
+
+set line to "Dune,\"Herbert, Frank\",1965,\"He said \"\"hi\"\"\",".
+set fields to the fields of line.
+say the number of items in fields and then "fields:".
+for every field in fields, say "[" and then field and then "]".
+say the csv line of fields.
+say the csv line of (1, 2 and 3).
+set table to the rows of "name,age\nAna,30\nBob,41".
+say the number of items in table and then "rows; the second row is" and then (item 2 of table).

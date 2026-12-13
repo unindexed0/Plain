@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    name: Linux (both compilers, all tests)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install clang, the GC and what builds for WebAssembly and Windows
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld libgc-dev libcurl4-openssl-dev libsqlite3-dev \
+            wasi-libc libclang-rt-18-dev-wasm32 mingw-w64 tzdata
+      - name: Build plain
+        run: cargo build --release --manifest-path compiler-rs/Cargo.toml
+      - name: Cache the GC built for Windows
+        id: gc-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/gc-mingw
+          key: gc-mingw-8.2.8
+      - name: Build the GC for Windows (MinGW-w64)
+        if: steps.gc-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL https://github.com/ivmai/bdwgc/releases/download/v8.2.8/gc-8.2.8.tar.gz | tar xz
+          cd gc-8.2.8
+          ./configure --host=x86_64-w64-mingw32 --enable-threads=posix --disable-shared \
+            --with-libatomic-ops=none --prefix="$HOME/gc-mingw"
+          make -j"$(nproc)"
+          make install
+      - name: Run the tests
+        run: PLAIN_WINDOWS_GC="$HOME/gc-mingw" python -m unittest discover tests
+      - name: Build the examples as Windows programs
+        run: PLAIN_WINDOWS_GC="$HOME/gc-mingw" python tools/windows_examples.py build windows-examples
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-examples
+          path: windows-examples
+
+  windows:
+    name: Windows (the examples, run on Windows)
+    needs: linux
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-examples
+          path: windows-examples
+      - name: Run the examples and compare
+        run: python tools/windows_examples.py run windows-examples
+
+  macos:
+    name: macOS (plain, the examples natively)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install the GC
+        run: brew install bdw-gc
+      - name: Build plain
+        run: cargo build --release --manifest-path compiler-rs/Cargo.toml
+      - name: Build and run the examples
+        run: |
+          export CPATH="$(brew --prefix)/include" LIBRARY_PATH="$(brew --prefix)/lib"
+          python tools/native_examples.py

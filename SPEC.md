@@ -1,0 +1,1657 @@
+# The Plain language specification
+
+Vocabulary edition: 2026. This document describes how the `plain` compiler behaves (folder `compiler-rs/`). The repository also has a second implementation of the language, the reference compiler and interpreter `engc.py` (folder `plainc/`), which exists to check `plain`: the two produce the same LLVM IR and the same error messages, and the tests check this. Where this document mentions the interpreter, it is that one. If this document and the compilers disagree, that is a bug; please report it.
+
+## 1. The source file
+
+- The extension is `.eng`, the encoding UTF-8.
+- Letter case does not matter in words: `Say`, `say` and `SAY` are the same. Text in quotes keeps its case.
+- Indentation means nothing; it is there to make programs easy to read (`plain fmt` lays it out the standard way).
+- A comment is a line that starts with `Note:` or `#`.
+- Empty lines mean nothing.
+
+### 1.1 Sentences
+
+A program is made of sentences. A sentence ends with a period, the end of a line, or a colon followed by a body on the same line (`repeat 5 times: show 'Hello'`).
+
+A long sentence can go on to the next line. The next line continues the one before if that one ends with a comma or with one of the words `and`, `or`, `with`, `of`, `to`, `by`, `and then`, `followed by`, or if the next line itself starts with `and then` or `followed by`:
+
+```text
+say "This sentence is long" and then name and then ", and it goes on"
+  and then "on the next line".
+add a new book with title "Dune", author "Frank Herbert",
+  year 1965 and rating 4.5 to books.
+```
+
+The rule is mechanical: the compiler looks only at the last word of a line and the first words of the next.
+
+A period between two digits is part of a decimal number (`2.5`). Periods, colons and commas inside quotes belong to the text.
+
+### 1.2 Text in quotes
+
+Text goes in double `"…"` or single `'…'` quotes. Typographic quotes `“ ” ‘ ’` are the same as plain ones. An apostrophe between two letters (`don't`, `user's`) is part of the word. Empty text is `""`.
+
+Inside quotes, `\"` (a quote), `\\` (a backslash), `\n` (a new line) and `\t` (a tab) work: `say "She said \"hi\""`.
+
+### 1.3 Normalization
+
+Before reading a sentence, the compiler simplifies it mechanically, in this order:
+
+1. Contractions are expanded: `that's` → `that is`, `it's` → `it is`, `isn't` → `is not`, `what's` → `what is`, `doesn't` → `does not`.
+2. Numbers written as words become numbers (section 3.1).
+3. The possessive `X's Y` becomes one name (`the user's score`).
+4. The articles `the`, `a`, `an` and the polite words `please`, `just`, `kindly` are dropped. So `a`, `an` and `the` can't be names.
+5. The label words `word`, `words`, `text`, `number`, `value`, `phrase` are dropped when text in quotes or a number follows them (`say the number 5`), or when they come right after a verb that prints or replies and before another word (`print the word hello`).
+6. Synonyms become keywords, from the vocabulary in `lexicon.json`. The longest matching phrase wins: `is greater than or equal to` is recognised before `is greater than`.
+7. `their X` becomes memory of each user or visitor (sections 9.4 and 9.7).
+
+## 2. Types
+
+| Type | How it appears | How it prints |
+|---|---|---|
+| whole number | `18`, `five`, arithmetic with whole numbers | `18` |
+| decimal number | `2.5`, arithmetic with decimals, `square root of` | `2.5`, `4.0` |
+| exact number | `0.1 exactly` (section 3.4.2) | `0.3`, `1/3` |
+| text | `"hello"`, a single unknown word, `the message` | as it is |
+| yes/no | a condition (`x is 5`) | `true` / `false` |
+| list | `1, 2 and 3`, `an empty list` | `1, 2 and 3`; empty: `nothing` |
+| table | `the price of "tea" is 5` | `tea: 5, coffee: 9`; empty: `nothing` |
+| thing of your own kind | `a new book with title "Dune"` (section 6.4) | `book (title: Dune, year: 1965)` |
+| function | `a function that turns x into x times 2` (section 6.5) | `function` |
+| money | `19.99 dollars`, `1999 euros` (section 3.4.1) | `19.99 dollars` |
+| background work | `X, in the background` (section 5.5.2) | `background work` |
+| a value or nothing | a field written `(text or nothing)` (section 6.4.2) | the value, or `nothing` |
+
+Types are never declared. The compiler infers them from how values are used in the whole program, including the parameters of your own commands and the items of lists.
+
+- Whole numbers have 64 bits. On overflow the value wraps around, as in machine code.
+- Decimal numbers are 64-bit floating point numbers, printed with 12 significant digits.
+- A name holds values of one type. If `age` got a whole number, it can't become text: that is a compile error.
+- The only automatic conversion: a whole number becomes a decimal (or exact) number where one is needed. If a name is ever given a decimal value, it is a decimal name, and whole values in it are kept as decimals (`set total to 0. add 0.5 to total.` gives `0.5`).
+- All items of a list have one type. `1, 2.5 and 3` is a list of decimals: `1.0, 2.5 and 3.0`.
+- Table keys are text or whole numbers; the values are of any one type, lists included.
+- Things of your own kinds are passed by reference, like objects in Java and Python. An empty reference is written `nothing`.
+- Other values are never nothing, unless their type says so: `a phone (text or nothing)` (section 6.4.2).
+
+## 3. Values
+
+### 3.1 Numbers
+
+- In digits: `0`, `42`, `-7`, `2.5`, `-0.25`. The minus before a number is written as a symbol.
+- In words: `zero` … `nineteen`, `twenty` … `ninety`, `hundred`, `thousand` and their combinations: `twenty-one`, `one hundred and five`, `two thousand`.
+- `once`, `twice`, `thrice` mean `1 times`, `2 times`, `3 times`.
+- `one` stays a word in `one of …` and after `next`, `this`, `that`, `each`, `any` (`skip to the next one`).
+
+### 3.2 Text
+
+- In quotes: `"Hello, world"`.
+- A single word without quotes: if there is no name like it, it is text as written (`say Hello` prints `Hello`). If there is such a name, its value is taken.
+- Text of several words must be in quotes.
+- Keywords of the language (`done`, `end`, `it`, `times`, `message` and the others in `lexicon.json`) are not text without quotes.
+- `a new line` (also `line break`, `newline`) is text of one line break.
+
+### 3.3 Arithmetic
+
+| Operation | In words | As a symbol |
+|---|---|---|
+| addition | `plus` | `+` |
+| subtraction | `minus`, `take away` | `-` |
+| multiplication | `times`, `multiplied by` | `*`, `×` |
+| division | `divided by` | `/` |
+| remainder | `mod`, `modulo`, `the remainder of A divided by B` | `%` |
+| power | `to the power of`, `raised to` | `^` |
+
+- A whole number divided by a whole number is divided whole, rounding towards zero: `7 / 2` is 3. If either number is a decimal, the division is ordinary: `7.0 / 2` is 3.5.
+- The remainder has the sign of the number divided: `-7 mod 2` is -1.
+- A whole number to a negative power is a runtime error: write `2.0 to the power of -1`.
+- Division by zero stops the program with an error.
+- Brackets group expressions.
+
+Precedence:
+- symbols follow the rules from school: `1 + 2 * 3` is 7;
+- word operators of the same strength are read left to right: `10 minus 3 minus 2` is 5; powers are read right to left;
+- word operators of different strength without brackets are an ambiguity error: `1 plus 2 times 3` can be understood two ways;
+- if at least one operator of a pair is written as a symbol, the school rules apply.
+
+### 3.4 Number functions
+
+| Written | Result |
+|---|---|
+| `the square root of x` | a decimal; of a negative number, an error |
+| `the absolute value of x` | of the same type |
+| `x squared` | of the same type |
+| `x rounded` | a whole number, halves rounded away from zero: `2.5` → 3 |
+| `x rounded up`, `x rounded down` | a whole number |
+| `a random number from 1 to 6` | a whole number, both ends included (also `between 1 and 6`) |
+| `one of "a", "b" and "c"` | one of the values listed, at random |
+| `one of the guests` | a random item of a list |
+| `a random decimal from 0 to 1` | a decimal, from the first number included to the second |
+| `pi` | 3.141592653589793 |
+| `the sine of x`, `the cosine of x`, `the tangent of x` | a decimal, the angle in radians |
+| `the logarithm of x` | the natural logarithm; of zero and negative numbers, an error |
+| `x with 2 decimals` | text with two digits after the point: `3.14159 with 2 decimals` → `3.14` |
+| `x with thousands separators` | text with a comma between each three digits: `1234567` → `1,234,567`, `1234567.5 dollars` → `1,234,567.50 dollars` |
+| `x as a percent` (`as a percentage`) | x times 100 with at most one decimal and `%`: `0.425` → `42.5%`, `1` → `100%` |
+| `x as bytes` | a size in bytes, in units of 1024: `512` → `512 B`, `1536` → `1.5 KB`, then `MB`, `GB`, `TB`, `PB` |
+| `x in compact form` (`in short form`) | a short number with one decimal at most: `950` → `950`, `4200` → `4.2K`, `2100000` → `2.1M`, then `B`, `T` |
+
+### 3.4.1 Money
+
+```text
+set price to 1999 euros.
+set coffee to 4.50 dollars.
+set discount to (price * 0.15) rounded down.
+set total to the sum of prices + 500 euros - discount.
+say (total / 3) rounded.
+if 0.1 dollars + 0.2 dollars is 0.3 dollars, say "exact".
+```
+
+- An amount is a number with the name of a currency: `dollars`, `euros`, `pounds`, `rubles`, `yen`, `yuan`, `rupees` (also in the singular and as codes: `usd`, `eur`…). Money is kept exactly, in whole cents (or the smallest unit of the currency); the yen has no fraction.
+- A written amount can't have more digits after the point than the currency has: `19.999 dollars` is a compile error.
+- Money is added to and subtracted from money of the same currency only. Money is multiplied by whole numbers. Different currencies in one expression are a compile error.
+- Whatever could give part of a cent (multiplying by a decimal, dividing by a number, `the average of`) gives an amount that must be rounded. It can't be kept, printed, compared or passed on until `rounded` (to the nearest cent, halves away from zero), `rounded up` or `rounded down` is written; without it the program does not compile. Until it is rounded the arithmetic is exact: `(price * 0.15 + fee) rounded` is rounded once.
+- Money divided by money of the same currency gives a decimal number. `x as a decimal` turns an amount into a decimal number.
+- Printing: `19.99 dollars`, `1999.00 euros`, `500 yen`. In JSON an amount is written as a number: `19.99`.
+- `the sum of`, `the largest of`, `the smallest of`, sorting and comparisons work with money.
+
+### 3.4.2 Exact numbers
+
+```text
+if 0.1 exactly + 0.2 exactly is 0.3 exactly, say "exact".
+set discount to 1999 * 0.1 exactly.
+say discount and then discount rounded.                → 199.9 200
+say 1 exactly / 3 and then (1 exactly / 3) with 4 decimals.   → 1/3 0.3333
+set rate to "2.5" exactly.
+an item has a cost (exact number).
+```
+
+- `X exactly` (also `X as an exact number`) makes an exact number from a written number (`0.1 exactly` is exactly one tenth), a whole number or text such as `"2.50"`. A decimal number the program worked out can't become exact: it is already rounded.
+- An exact number is a fraction of two 64-bit whole numbers, always in lowest terms. `+ - * /` with exact or whole numbers give an exact number; `to the power of` takes a whole number. Mixing an exact number with a decimal number, and `mod`, are compile errors. A result that does not fit is the runtime error `This exact number is too large.` (kind `math`).
+- A whole number becomes an exact number where one is needed: `set total to 0. add 0.25 exactly to total.` makes `total` exact.
+- Printing: in full when the number has an end (`0.25`, `199.9`, `3`), otherwise as a fraction (`1/3`). `x with 2 decimals` rounds half away from zero. `rounded`, `rounded up` and `rounded down` give whole numbers, `as a decimal` gives a decimal number, `as a number` cuts towards zero.
+- Comparisons, sorting, `the sum of`, `the average of` (exact), `the largest of`, `the smallest of`, `the absolute value of` and `squared` work with exact numbers. In JSON an exact number is written as a number; read from JSON, a number becomes exact as written with up to 12 significant digits.
+- The field type is `(exact number)`.
+
+### 3.5 Conversions
+
+| Written | Result |
+|---|---|
+| `x as a number` | a whole number; text must be a whole number (`" 42 "` is fine); a decimal is cut towards zero |
+| `x as a decimal` | a decimal number; from text like `3` or `-2.5` |
+| `x as text` | the text as it would be printed |
+| `x is a number` | a condition: the text looks like a whole or decimal number |
+| `x is empty`, `x are empty`, `x is not empty` | a condition: a text, list or table with nothing in it (its length is 0); a program that says what `empty` means for itself (`a list is empty if …`) keeps its own meaning |
+
+### 3.6 Text
+
+| Written | Result |
+|---|---|
+| `x in uppercase`, `x in lowercase` | the case changed, for supported Latin and Cyrillic characters |
+| `x trimmed` | without spaces, tabs and line breaks at the ends |
+| `x with "a" replaced by "b"` | every occurrence replaced |
+| `the words of x` | a list of words (split at spaces, tabs and line breaks) |
+| `the lines of x` | a list of lines; a final line break does not give an empty line |
+| `the letters of x` | a list of letters |
+| `x split by ","` | a list of parts; empty parts are kept |
+| `list joined with ", "` | text made of the items; `joined together` without anything between them |
+| `the number of letters in x` | the length in letters (not bytes) |
+| `letter 2 of x`, `the last letter of x` | one letter |
+| `letters 2 to 4 of x` | part of the text; going past the ends is cut off |
+| `the position of "lo" in x` | where `"lo"` starts, counting letters from 1; 0 if it is not there |
+| `x padded to 10`, `x padded on the left to 10` | the text with spaces added on the right or left up to 10 letters |
+| `x repeated 3 times` | the text three times in a row |
+| `the code of "A"`, `the letter with code 1046` | the code of a letter (65) and the letter of a code (Ж) |
+
+Parts of text are glued with `and then` or `followed by` (section 5.1), also in the value of a name: `set greeting to "Hi" and then name and then "!"`. `add "!" to greeting` glues text onto a name without a space.
+
+### 3.6.1 Patterns
+
+A pattern (a regular expression) describes a shape of text:
+
+| Written | Result |
+|---|---|
+| `x matches the pattern "[0-9]+"` | yes if the **whole** text has the shape |
+| `x contains a match for the pattern "[0-9]+"` (also `has a match for`) | yes if some part of the text has it |
+| `every match of the pattern "[0-9]+" in x` (also `each match`) | a list of the matching parts, left to right |
+| `x with every match of the pattern "[0-9]+" replaced by "#"` | every matching part replaced by the text (taken as it is) |
+
+The patterns are the same everywhere (the interpreter, native programs, WebAssembly, Windows):
+
+- letters stand for themselves; `.` is any letter except a line break; `\n` and `\t` are a line break and a tab; `\` before a sign that is not a letter or digit makes it plain (`\.`, `\(`, `\\`);
+- `[abc]`, `[a-z]`, `[^0-9]` are one letter from a set (or not from it); `]` right after `[` or `[^` is itself; `\d` (digit), `\w` (Latin letter, digit or `_`) and `\s` (space, tab, line break) can be used inside, and `\D`, `\W`, `\S` (their opposites) outside;
+- `^` is the start of the text and `$` its end (not of each line);
+- `*` (0 or more), `+` (1 or more), `?` (0 or 1), `{3}`, `{2,}`, `{2,5}` repeat what is before them as many times as they can; with `?` after them (`*?`, `{2,5}?`) as few times as they can;
+- `( )` and `(?: )` group, `|` gives choices; the first choice that leads to a match is taken (`a|ab` finds `a` in `ab`).
+
+Letters are counted as letters (not bytes), so `.` is one `é`. Matches are found from left to right; a match of no letters is not counted in `every match of` and is not replaced. Inside quotes in a program `\` is written `\\` (section 1.2): `"\\d+"`.
+
+A pattern written in the program is checked when compiling: `x matches the pattern "(ab"` gives `The pattern "(ab" is not understood: a ( is not closed.` A pattern that is only known when running gives the same message as an error of kind `pattern`. Matching that takes more than 100 million steps in a native program stops with `The pattern "…" takes too long on this text.`
+
+### 3.7 `it`
+
+`it` means the last name that was set or changed above in the text. What `it` means is decided when compiling, from the order of the sentences.
+
+### 3.8 How "of" is read
+
+`of` takes only the nearest value, and endings (`rounded`, `in uppercase`, `joined with`, `as a number` and others) apply to the whole phrase before them:
+
+```text
+say the sum of scores rounded.                 → (the sum of scores) rounded
+say the words of poem joined with "-".         → (the words of poem) joined with "-"
+say the words of (poem in lowercase).          brackets, so that the ending applies to poem
+```
+
+The same rule holds for your own functions: the last value after `of` is the shortest one. `the factorial of n minus 1` means `(the factorial of n) minus 1`; to pass `n minus 1`, use brackets.
+
+## 4. Names
+
+### 4.1 Names
+
+A name is one word (`age`, `score`, `r3`) or a possessive pair (`the user's score`). A name comes into being where it is first set in the text. Every name starts as the "zero" of its type: `0`, `0.0`, empty text, `false`, an empty list, an empty table.
+
+Before it is first set, a single word spelled like a name is text: `say score.` before `set score to …` prints `score`.
+
+A name can have several words: `set unit price to 4.50 dollars.`, `add 1 to cup count.`, `say total price.` Such a name comes into being when it is first set and is recognised as a whole after that. Its first word can't be `item`, `items`, `first`, `last`, `file`, `new`, `every`, `each`, and it can't contain `of`, `in`, `with` or other words of the language.
+
+Command words, the ones that start a sentence (`say`, `show`, `output`, `double`, `halve`, `keep`, `add`, `increase`, `remove`, `sort`, `reverse`, `ask`, `read`, `fetch`, `send`, `wait`, `run`, `reply`, `answer`, `return`, `quit`, `use`, `something`, …), can be names: `set output to 5.` After that the word is read both as the name and as the command, and a sentence that fits both readings is an ambiguity error; `double double.` doubles the name `double`. Other words of the language (`is`, `of`, `to`, `and`, `then`, `joined`, `rounded`, …) can't be names: `"then" is a word the language already uses, so it can't be a name.`
+
+### 4.2 Setting
+
+```text
+set age to 18.
+let age be 18.
+age is 18.
+the guests are "Ana", "Bob" and "Dana".
+set item 2 of the guests to "Zed".
+the price of "coffee" is 900.
+set ready to age is 18.                  a name can hold yes or no
+```
+
+The form `X is …` sets only when the name starts the sentence. After `if`, `until` and `when`, `is` compares.
+
+### 4.3 Changing values
+
+```text
+add 5 to score.            subtract 2 from score.
+increase score by 5.       decrease score by 2.
+increase score.            decrease score.             by 1
+double score.              halve score.                halve divides whole numbers whole
+add "Eve" to the guests.   add to the end of a list
+add "!" to greeting.       glue text on
+add 1 to the count of "apples".
+```
+
+`add X to Y` chooses what to do from the type of `Y`: for a number it adds, for a list it appends, for text it glues. If `Y` does not exist yet, a counter starting at zero comes into being when `X` is a number, and a new list otherwise.
+
+A table entry that does not exist yet starts at the zero of its type with `add`, `increase`, `decrease`, `double` and `halve`: `add 1 to the count of word` counts words with no preparation.
+
+## 5. Commands
+
+### 5.1 Printing
+
+```text
+say "Hello".
+print the word 'Hello' 5 times.
+show "score is" and then score.
+say the guests.                          → Ana, Bob and Dana
+```
+
+Verbs: `print`, `show`, `say`, `display`, `output`, `write`, `tell`, `echo`, `announce` and their forms in `-s` and `-ing`.
+
+Parts are glued with `and then` or `followed by` and printed on one line, with one space between them, except in three cases: the part before ends with a space or a line break; the next part starts with a space or a line break; the next part starts with one of `. , ! ? ; : )`.
+
+`N times` at the end of a sentence repeats the printing N times. `times` between two values means multiplication.
+
+### 5.2 Groups
+
+A group is a number of sentences that belong to one command. These open a group:
+- `do the following N times`, `repeat N times`, `repeat the following N times`;
+- `do the following until <condition>`, `keep doing the following while <condition>`;
+- `as long as <condition>`, `while <condition>`;
+- `for every x in …`, `for every n from A to B`;
+- `if <condition>` and `otherwise, if <condition>` without a comma;
+- `otherwise` with nothing after it;
+- `to …` without a comma (your own command, section 6);
+- `when someone opens …`, `when someone sends …` without a comma (section 9).
+
+`that's all`, `that's it`, `done` or `end` close a group. Groups of your own commands and of rules also close when the next `to …` definition or rule starts, and at the end of the file.
+
+When a header is followed by a colon and text on the same line, the body is that one sentence.
+
+### 5.3 Repeating and loops
+
+```text
+say hi 3 times.
+repeat 3 times: say hi
+do the following 3 times. … that's all.
+
+for every guest in the guests, say "Welcome," and then the guest.
+for every n in scores where n is at least 50, say n.   only the items that are (as in 5.5)
+for every letter in "кот", say letter.
+for every drink in the price, say drink.          the keys of a table, in the order they were added
+for every n from 1 to 10, say n squared.
+for every n from 10 to 1, say n.                  counting down: both ends are written numbers
+for every n from count down to 1, say n.          counting down to an end that is worked out
+for every j from i plus 1 to n, say j.            when i is n, this runs no times
+
+as long as n is more than 1, halve n.
+do the following until n is 0. … that's all.
+keep doubling n until it is bigger than 100.      one simple action
+```
+
+- The number of repetitions and the ends of a count are worked out once, before the start.
+- A count goes down only when both ends are written numbers and the first is bigger (`from 10 to 1`), or when `down to` is written. Otherwise it goes up, and the loop is empty when the start is bigger than the end. The direction is known when compiling.
+- `for every … in` goes through a list as it is at each step: items added during the loop are gone through too. A table and a text are gone through as a copy made before the start.
+- `stop the loop` (also `stop repeating`, `leave the loop`) leaves the nearest loop.
+- `skip to the next one` (also `skip this one`, `go to the next one`) goes on to the next step.
+- Outside a loop these are compile errors.
+
+### 5.4 Conditions
+
+```text
+if score is more than 50, say "well done".
+if score is more than 50 then say "well done".
+otherwise say "try again".
+
+if score is more than 50
+  say "well done".
+otherwise, if score is more than 20
+  say "not bad".
+otherwise
+  say "try again".
+that's all.
+
+say "yay" twice, but only if the user is happy.
+```
+
+`otherwise` belongs to the nearest `if` above it without an `otherwise` in the same group, including the last link of an `otherwise, if` chain. A condition at the end of a sentence (`if`, `when`, `only if`, `but only if`, `provided that`) applies to the whole sentence.
+
+### 5.5 Lists
+
+```text
+the guests are "Ana", "Bob" and "Dana".        a list from the values listed ("Ana", "Bob", and "Dana" too)
+set scores to a list of 5.                      a list of one item
+set crossed to an empty list.
+add "Eve" to the guests.
+remove "Bob" from the guests.                   the first one that matches; nothing happens if there is none
+remove item 2 from the guests.
+sort the guests.                                smallest first; text by letter codes
+reverse the guests.
+say item 1 of the guests.                       items are counted from 1
+say the first item of the guests.
+say the last item of the guests.
+say items 2 to 3 of the guests.                 going past the ends is cut off
+say the number of items in the guests.         also: how many items are in the guests
+if the guests contain "Ana", say "here".
+say the sum of scores.                          also average, largest, smallest
+```
+
+- An item outside the list is a runtime error: `There is no item 5: the list has 3 items.`
+- Lists are passed by reference: put a list in another name and change it there, and the first one changes too.
+- `the average of` is always a decimal number. `largest`, `smallest` and `average` of an empty list are runtime errors; the `sum` of an empty list is 0.
+- Values listed with `and` inside a condition are read as the logical "and". A list in a condition or as a function's value goes in brackets: `the total of (1, 2 and 3)`.
+
+Sorting, choosing and changing:
+
+```text
+sort scores from highest to lowest.             also in descending order; from lowest to highest is the default
+sort the books by year.                         by a field
+sort the words by the length of each.           by a value; each is the item
+set recent to every book in the books where the year of book is more than 1960.
+set titles to the title of book for every book in the books.
+say n times 2 for every n in scores where n is more than 50.
+say the book in the books with the largest year.       also highest, biggest, most, smallest, lowest, least
+```
+
+- Sorting is stable: items with the same key keep their order.
+- `every X in L where …` gives a new list of the items that fit; `E for every X in L` gives a new list of the values of `E`. `where` can be added to the second form too.
+- `X in L with the largest K` gives the item itself, not the key. Of several best ones, the first is taken. An empty list is a runtime error.
+
+### 5.5.1 At the same time
+
+```text
+set pages to the page at link for every link in links, at the same time.
+set steps to the steps of s for every s in starts, at the same time.
+say every s in starts where the steps of s is more than 200, at the same time.
+```
+
+- `… for every x in L [where C], at the same time` (also `in parallel`, `all at once`, `simultaneously`) works like `… for every x in L`, but each item is worked out in its own thread. The results keep the order of the items.
+- Work done at the same time may only work out values. The compiler checks everything it calls: it may not print, reply, ask, write or delete files, run commands, or change shared names, or lists, tables and things that existed before it started. Names of its own inside functions can change, and it may read files and make HTTP requests. So the result is always the same as working item by item.
+- If several items fail, the program reports the error of the item with the smallest position. It can be caught with `try` like any other.
+- A group of commands (`for every … at the same time, say …`) can't be done at the same time: work out the values first, then print them.
+- `engc.py run` works the items one by one; the built program uses threads. They print the same.
+
+### 5.5.2 In the background
+
+```text
+set job to the steps of n for every n in numbers, in the background.
+say "the program goes on".
+say the result of job.
+wait for job.
+```
+
+- `X, in the background` (also `as background work`) starts working out `X` in its own thread and at once gives a value of the type "background work". The program goes on.
+- `the result of job` waits until the work is done and gives its value; asking again gives the same value. `wait for job` only waits.
+- Everything the work takes from outside (names, lists, tables, things, text) is copied when it starts. If the program changes them afterwards, the work does not see it.
+- Like work at the same time (5.5.1), background work may only work out values: it can't print, change shared names and so on. Also, the functions it calls may not read shared names, since the program may change them while the work runs. Pass what it needs into it.
+- An error in the work comes out where the program waits for the result, with the line where it happened, and can be caught with `try`. If the result is never needed, the error does nothing.
+- The interpreter `engc.py run` does the work at once; the built program does it in a thread. They print the same; only the moment the work reads files or the network can differ.
+- `the result of x` is read this way only when `result` is not a name, table or the start of a function of your own.
+
+### 5.6 Tables
+
+```text
+the price of "coffee" is 900.                   the table comes into being with its first entry
+set the price of "tea" to 600.
+say the price of "tea".
+if the price of "juice" is unknown, say "no juice".     also is known
+remove the price of "tea".
+for every drink in the price, say drink and then the price of drink.
+say the number of items in the price.
+the scores of "Ana" are 95, 88 and 92.          values can be lists
+add 1 to the count of "apples".                 a missing entry starts at zero
+```
+
+Reading a missing entry without `add` or `increase` is a runtime error: `There is no price of "milk".` Entries are kept in the order they were added.
+
+### 5.7 Input
+
+```text
+ask "What is your name?" and remember the answer as name.
+ask "How old are you?" and remember the answer as age.
+```
+
+The question is printed with a space at the end, and the answer is read to the end of the line. The type of the answer comes from how the name is used: if `age` is used in arithmetic it is a number, and for an answer that is not a number the program prints `Please type a whole number.` and asks again. Without such hints the answer is text. The end of the input is a runtime error. `ask` does not work in rules that answer messages or visitors.
+
+### 5.8 Files
+
+```text
+read the file "notes.txt" into notes.
+for every line in the lines of the file "notes.txt", say line.
+write "first line" to the file "out.txt".       replaces the file
+add "next line" to the file "out.txt".          adds to the end
+if the file "out.txt" exists, say "found".
+delete the file "out.txt".
+```
+
+- Paths are counted from the folder the program was started in.
+- `write` and `add … to the file` add a line break if the text does not end with one. Parts are glued as when printing.
+- A file that can't be read is a runtime error: `I can't read the file "x".` Deleting a file that does not exist does nothing.
+
+### 5.9 Arguments and stopping
+
+- `the arguments` is the list of texts given to the program: `plain run todo.eng add milk` or `./todo add milk`.
+- `stop the program` (also `quit`) ends the program.
+
+## 6. Your own commands and functions
+
+### 6.1 A command
+
+```text
+to greet someone, say "Hi" and then someone and then "!".
+greet "Ana".
+
+to visit a place
+  add 1 to visits.
+  say "Visiting" and then the place.
+that's all.
+visit "Lisbon".
+```
+
+A definition starts with `to`. The values a command takes (its parameters) are the words after `a`, `an` or `some`, and `someone`, `somebody`, `something`. The other words are the fixed part of the phrase. A call is the same phrase with values in place of the parameters.
+
+### 6.2 A function
+
+A definition `to find …` (also `to calculate`, `to compute`, `to get`, `to work out`) gives a function with a value. It is called like a noun, without the word `find`:
+
+```text
+to find the area of a width and a height, give back the width times the height.
+say the area of 3 and 4.
+
+to find the factorial of a number
+  if the number is at most 1, give back 1.
+  give back the number times the factorial of (the number minus 1).
+that's all.
+
+to find a number doubled, give back the number times 2.
+say 21 doubled.                                 a function that starts with a parameter is written after the value
+```
+
+- `give back X` (also `return X`) gives back the value at once.
+- `the result is X` sets the value given back at the end, if there was no `give back` before.
+- A function that gives back nothing is a compile error.
+
+### 6.3 Rules
+
+- Commands and functions can be called before their definition and from themselves (recursion).
+- Inside a definition its parameters are visible, its own names, and the shared names set above the definition. A new name inside a definition is its own.
+- The types of parameters come from the body and the calls. If the body does not need a certain type, the function is generic: `to find the first of some things, give back item 1 of the things.` works with a list of numbers and with a list of books. For each set of types the compiler makes its own copy of the function, like templates in C++.
+- A parameter named like a kind (`to describe a book`) has that kind.
+- The first word of a definition must be your own word, not a word of the language: `to show …` is not allowed, because `show` already prints. The one exception is a part of an app's screens (9.7.4): `to show a shard tile for a shard`.
+- If a call fits two phrases, it is an ambiguity error.
+
+### 6.3.1 Your own adjectives
+
+```text
+a number is even if it mod 2 is 0.
+a word is short if the number of letters in it is less than 4.
+an animal is old if the age of the animal is more than 10.
+
+if n is even, say "even".
+say every w in words where w is short.
+if rex is not old, say "young".
+```
+
+`a X is ADJ if <condition>` (also `when`) defines an adjective; the adjective is one word, and may have an article: `a text is an email if it matches the pattern "…"`, then `if x is an email`. In the condition the value is called by the word X or `it`. After that, `… is ADJ` and `… is not ADJ` work in any condition. An adjective for a kind works for its kinds too; versions for different kinds are chosen by the real kind, as with commands.
+
+### 6.4 Kinds (your own types)
+
+```text
+a book has a title, an author and a year.
+a weather has a temperature (decimal), a windspeed (decimal) and a code (number).
+a report has a current weather (a weather) and some notes (a list of texts).
+
+set dune to a new book with title "Dune", author "Frank Herbert" and year 1965.
+say the title of dune.                          also dune's title
+set the year of dune to 1966.
+add 1 to the year of dune.
+say dune.                                       → book (title: Dune, author: Frank Herbert, year: 1966)
+```
+
+- A kind is described with `a`, `an`, `every` or `each`, the kind's name and `has`. Fields are listed with commas and `and`; `some` before a field's name is dropped (`some notes` is the field `notes`).
+- The types of fields come from use, as for names. A type can be written in brackets after a field: `number`, `decimal`, `exact number`, `text`, `yes/no`, a kind's name, `a list of …`, `a table of …`. A field named like a kind (`a weather has … and a place`, when there is a kind `place`) has that kind. A written type is needed when a field is only read, for example from JSON.
+- `a new book` makes a thing whose fields are all the zero of their type. After `with` come the first values: `with title "Dune" and year 1965`.
+- `the title of dune` and `dune's title` are the same. If `X of Y` fits both a field and a table, it is an ambiguity error.
+- `is` for things compares whether they are the same thing. `nothing` is an empty reference: `if the next of node is nothing`. Reading a field of `nothing` is the runtime error `There is no node here: it is nothing.`
+- When printing, things inside things are shortened after three levels: `node (value: 1, next: node (...))`.
+
+### 6.4.1 Kinds of kinds
+
+```text
+an animal has a name and an age.
+a dog is a kind of animal that has a breed.
+a cat is a kind of animal.
+a cat has a mood.                               fields can be added in a sentence of their own
+
+to describe an animal, say the name of the animal and then "is an animal.".
+to describe a dog, say the name of the dog and then "is a" and then the breed of the dog.
+
+set pets to (a new dog with name "Rex" and breed "beagle") and (a new cat with name "Tom").
+for every pet in pets, describe pet.            → Rex is a beagle / Tom is an animal.
+if pet is a cat, say the mood of (pet as a cat).
+```
+
+- `a X is a kind of Y` declares the kind X, which has all the fields of Y and then its own: `… that has A and B` (also `with`, `and has`) or a sentence `a X has …`. The order of declarations does not matter. `a shape is a kind of thing` declares a kind with no parent and no fields.
+- A thing of kind X can go where a Y is expected: into a name, a list, a field, a command's value. If things of different kinds go into one place, its type is their nearest common kind (`dog` and `cat` → `animal`). If there is none, it is a compile error.
+- A kind's field can't be named like a field of its parent.
+- `X is a dog` / `X is not a dog` checks that a thing is a dog or a kind of dog. `nothing` is no kind.
+- `X as a dog` gives the same thing as a dog, to read its fields. If it is not a dog, the program stops with the error `"pet" is a cat, not a dog.` For text, `as a dog` still reads JSON.
+- Printing and JSON show the real kind of a thing: a dog in an animal name prints as `dog (…)`.
+
+**Versions for different kinds.** Definitions with the same words that differ only in the kind of the value (`to describe an animal`, `to describe a dog`) are versions of one command or function. A call runs the version for the nearest kind the thing really is. So a kind with no fields of its own works as an interface:
+
+```text
+a shape is a kind of thing.
+a circle is a kind of shape that has a radius (decimal).
+a square is a kind of shape that has a side (decimal).
+to find the area of a circle, give back pi times the radius of the circle squared.
+to find the area of a square, give back the side of the square squared.
+say the area of s for every s in shapes.
+```
+
+If there is no version for a kind, it is the runtime error `"find the area of a shape" has no version for the kind blob.` The versions of a function must give values of one type.
+
+### 6.4.2 Values that may be nothing
+
+A field can hold a value or nothing; its type is written with `or nothing`:
+
+```text
+a contact has a name, a phone (text or nothing) and an age (number or nothing).
+set bob to a new contact with name "Bob" and age 41.
+say the phone of bob.                                  → nothing
+if the phone of bob is nothing, say "no phone".
+say (the age of bob defaulting to 0) plus 1.           → 42
+set the phone of bob to "555-01".
+set the age of bob to nothing.
+```
+
+- Any type can be written so: `number`, `decimal`, `text`, `yes/no`, money, `a list of …`, `a table of …` (a thing of a kind can always be nothing). A field of such a type starts as `nothing`.
+- A value of the type, or `nothing`, can be stored in it. A name that gets such a value holds a value or nothing too (`set phone to the phone of bob`), and so can be given plain values later.
+- `X is nothing`, `X is something` (also `is not nothing`) check it.
+- It can't be used where a plain value is needed (arithmetic, comparing, sorting, text work): that is a compile error. `X defaulting to Y` gives the value, or `Y` when it is nothing; `Y` has the plain type.
+- It prints as the value or `nothing`; in JSON it is the value or `null`, and a missing or `null` key reads as `nothing`.
+- Natively a whole number, decimal, yes/no or money value that may be nothing is kept in a small box; text, lists, tables and things are kept as they are.
+
+### 6.4.3 One of several kinds
+
+```text
+a card has a number (text) and an amount (decimal).
+a cash has an amount (decimal).
+a transfer has an iban and an amount (decimal).
+a payment is either a card, a cash or a transfer.
+
+to describe a card, say "card ending" and then (letters 13 to 16 of the number of the card).
+to describe a cash, say "cash".
+to describe a transfer, say "transfer from" and then the iban of the transfer.
+```
+
+- `a payment is either a card, a cash or a transfer` (also `is one of`) makes `payment` a kind whose things are always one of the kinds named, each already described. Those kinds become kinds of `payment` (section 6.4.1), so a card, a cash or a transfer can stand where a payment is expected, and `if p is a card` and `p as a card` work.
+- It is closed: no other kind can be a kind of `payment`, a kind named in it can't be a kind of anything else, and `a new payment` is a compile error (make one of the choices).
+- A command or function with versions for the choices must have one for every choice, or one for `payment` itself: `There is no "describe a transfer", and a payment can be a transfer.` A program that compiles never meets a payment it can't handle.
+- A one-of kind has no fields of its own; what is common is reached through the versions.
+
+### 6.5 Functions as values
+
+A function can be made right in an expression, kept in a name, a list, a table or a field, passed to another function and given back from one.
+
+```text
+set doubler to a function that turns x into x times 2.
+set adder to a function that takes x and y and gives back x plus y.
+say doubler applied to 21.                       → 42
+say adder applied to 2 and 3.                    → 5
+
+to find the filter of some things by a test
+  give back every t in the things where the test applied to t.
+that's all.
+say the filter of scores by a function that turns s into s is at least 50.
+
+to find the multiplier by a factor, give back a function that turns x into x times the factor.
+set triple to the multiplier by 3.
+```
+
+- `a function that turns X into …` and `a function that takes X and Y and gives back …` make a function. The values it takes are single words separated by commas and `and`.
+- The body is everything to the end of the sentence, or to the closing bracket if the function is in brackets. So a function that is called at once or listed with other values goes in brackets: `(a function that turns x into x plus 1) applied to 3`.
+- `F applied to A`, `F applied to A and B` (also `called with`) calls a function. The last value is read short, as after `of`: `f applied to x plus 1` means `(f applied to x) plus 1`.
+- Names from outside that the body uses are copied when the function is made. If such a name is set again later, the function does not see it. Lists, tables and things are copied by reference, as everywhere.
+- The body is one value, without commands. A function value changes nothing; it only works out its result.
+- The types of the values and the result come from use. One function value works with one set of types; for different types make two functions, or a generic function with `to find …`.
+- `say f` prints `function`. `is` compares whether it is the same function. In JSON a function is written as `null`.
+- Calling a function that has not been given a value (for example an empty field of a thing) is the runtime error `"the check of e" holds no function yet.`
+
+## 7. Modules
+
+```text
+use "shapes.eng".
+```
+
+Brings in the definitions and sentences of another file. The path is counted from the folder of the current file. Each file is brought in once; loops of `use` are safe. Error messages name the file where the error is.
+
+### 7.1 Packages by address
+
+```text
+use "https://example.com/lib/geometry.eng".
+```
+
+- A file can be brought in by its address `https://…` (for trying things on your own computer also `http://127.0.0.1…` and `http://localhost…`). The address must lead to a `.eng` file, without `?`, `#`, `..` or empty parts of the path.
+- The compiler never goes to the network. `plain get program.eng` downloads every file the program brings in by address, and what those bring in (a relative `use` inside a downloaded file is counted from its address), into the folder `plain-packages/<host>/<path>` next to the program, and writes the SHA-256 of each file into `plain.lock`.
+- When building, each downloaded file is checked against `plain.lock`. If a file is missing: `The package "…" is not downloaded yet. Run: plain get program.eng`. If a file has changed: `The package "…" is not the one recorded in plain.lock.` So a program with its `plain.lock` builds the same on any computer.
+- Keep `plain.lock` with the program; `plain-packages/` can be kept or downloaded again.
+
+### 7.2 The registry: packages by name and version
+
+```text
+use the package "geometry" version "1.2".
+use the package "colours".
+```
+
+- A registry is a JSON index: `{"packages": {"geometry": {"description": "…", "versions": {"1.2.0": {"url": "https://…/geometry.eng", "sha256": "…"}}}}}`. The default index is `registry/index.json` on the release repository’s main branch. Set `PLAIN_REGISTRY` to use a different index or to configure a checkout without a release repository.
+- Versions are numbers with dots. `version "1.2"` takes the newest `1.2.x`, `version "1"` the newest `1.x`, and no version the newest of all. `plain get` chooses, checks that the file has the SHA-256 the registry lists, downloads it with what it uses (7.1), and records the choice under `names` in `plain.lock`. Compiling reads only `plain.lock`: `The package "geometry" version "1.2" is not in plain.lock yet. Run: plain get program.eng`. Two different versions of one package in one program are an error.
+- `plain search WORD` lists the packages whose name or description has the word, with their newest version.
+- The default registry is the folder `registry/` of the language's repository, with the starter packages `stats`, `geometry`, `validate`, `csv` and `calendar` (`registry/README.md`).
+- Publishing is a change to the index: put the file online (for example in a Git repository, at an address with the version in it) and run `plain publish geometry.eng --name geometry --version 1.2.0 --url https://…/geometry.eng`, which prints the entry with its SHA-256 to add to the index.
+
+## 8. Comparisons
+
+| Meaning | Forms |
+|---|---|
+| equal | `is`, `equals`, `is equal to`, `=` |
+| not equal | `is not`, `are not`, `isn't`, `does not equal`, `is different from`, `!=` |
+| more | `is more than`, `is greater than`, `is bigger than`, `is larger than`, `is higher than`, `is above`, `is over`, `exceeds`, `>` |
+| less | `is less than`, `is smaller than`, `is fewer than`, `is lower than`, `is below`, `is under`, `<` |
+| at least | `is at least`, `is not less than`, `>=` |
+| at most | `is at most`, `is not more than`, `<=` |
+| contains | `contains`, `contain`, `includes` (text, a list, a table by key) |
+| starts with | `starts with`, `begins with` |
+| password | `matches the password hash` (section 9.7.1) |
+| pattern | `matches the pattern`, `contains a match for the pattern` (section 3.6.1) |
+
+- Whole, decimal and exact numbers can be compared with each other, except decimal with exact. Texts are compared by letter codes.
+- `is` for text is exact and minds the case. `contains` and `starts with` for text don't mind the case.
+- Conditions are joined with `and`, `or`, `not`; `and` binds tighter than `or`. The parts are worked out left to right and only until the result is clear: in `if the price of x is known and the price of x is more than 5` the second part is not worked out when there is no entry.
+- A yes/no name is a condition by itself: `if ready, …`.
+
+## 9. Answering messages (Telegram)
+
+A program answers Telegram messages when it has at least one rule `when someone sends …`.
+
+### 9.1 Order of work
+
+1. Sentences outside rules run once at the start, from top to bottom.
+2. If there is `remember everything in "file.json"`, the memory is loaded from the file.
+3. Messages are received by long polling.
+4. For each text message the rules are checked from the top; the first one that fits runs.
+5. After each message the memory is saved to the file, if saving is on.
+
+Messages without text (photos, stickers, voice) are skipped.
+
+### 9.2 Rules
+
+| Written | Fits when the message… |
+|---|---|
+| `when someone sends "/start"` | is the text, not minding case or spaces at the ends |
+| `when someone sends "hi", "hello" or "hey"` | is any of them |
+| `when someone sends a number` | is a whole number |
+| `when someone sends a message that contains "price"` | contains the text, not minding case |
+| `when someone sends a message that starts with "/buy"` | starts with the text |
+| `when someone sends anything` | any message (also `anything else`, `something`, `a message`) |
+
+The start of a rule may also be `when somebody sends`, `when anyone sends`, `when someone writes`, `when someone types`, `when someone says`, `when someone presses`, `when user sends`, `when they send`.
+
+### 9.3 The message and the sender
+
+| Written | Type | Value |
+|---|---|---|
+| `the message`, `their message`, `what they sent` | text | the text of the message |
+| `their name`, `their first name` | text | the sender's name from their profile |
+| `the number they sent` | whole number | the message as a number, or 0 |
+
+### 9.4 Memory
+
+- Names with `their` (`their score`, `their tasks`) are kept for each chat separately. They exist from the start of the program and are the zero of their type for a new person.
+- Names without `their` are shared by everyone.
+- `remember everything in "bot-memory.json".` saves the shared names and all `their …` to a JSON file after each message and loads them at the start. Without it, memory lasts while the program runs. The file is the same for `engc.py run` and for a built program.
+
+### 9.5 Replying
+
+```text
+reply "Thanks!".
+reply "Hi" and then their name and then "!".
+reply "Pick one" with buttons "Yes", "No" and "Maybe".
+```
+
+Verbs: `reply`, `answer`, `respond`, `reply with`, `answer with`, `respond with`, `send back`. Buttons are shown as a keyboard under the input field, three in a row; pressing one comes as an ordinary message with the button's text.
+
+`reply`, `the message`, `their name`, `the number they sent` and `their …` names are allowed only inside rules and inside your own commands called from rules. The compiler checks this along every chain of calls.
+
+### 9.6 Environment variables
+
+| Variable | What for |
+|---|---|
+| `TELEGRAM_BOT_TOKEN` | the token from @BotFather; required |
+| `TELEGRAM_API_URL` | the Bot API address, by default `https://api.telegram.org` |
+| `PLAIN_BOT_EXIT_WHEN_IDLE` | stop when there are no new messages; for tests |
+
+## 9.7 Sites
+
+A program is a site when it has rules `when someone opens "/path"` (GET) or `when someone posts to "/path"` (POST). A whole example is `examples/web/notes.eng`.
+
+```text
+when someone opens "/"
+  reply the file "page.html" filled with values.
+that's all.
+
+when someone posts to "/add"
+  run the query "insert into notes (text) values (?)" on "notes.db" with the form field "text".
+  add 1 to their added.
+  go to "/".
+that's all.
+
+when someone opens "/notes/{id}"
+  reply "Note number" and then the form field "id".
+that's all.
+```
+
+- Rules are checked from the top; the first whose method and path fit runs. A part of the path in braces (`{id}`) fits any word and is a form field. If no rule fits, the answer is 404 `Not found`.
+- `reply …` adds text to the answer; several `reply` are joined with line breaks. The type of the answer comes from its first character: `<` is HTML, `{` or `[` is JSON, anything else plain text.
+- `go to "/path"` (also `redirect to`) answers with a 303 redirect.
+- `reply with status 202.` sets the response status independently of its body. Statuses are literal whole
+  numbers from 200 to 599. Use `go to` for 303. Responses with 204 or 304 carry an empty body.
+- `the form field "name"` is the value from the query string, the form that was sent or the path; empty text if there is none. `the request path` is the path of the request.
+- `the body of the request` reads the original body as text. Read its JSON with the JSON path operations
+  in section 11.2. `the header "X-Request-Id"` reads a request header without regard to the name's case.
+  It returns empty text for an absent or repeated header.
+- App forms and forms built with `a form sending to …` carry a token bound to the current visitor cookie.
+  A matching POST without the token receives HTTP 403. Custom HTTP clients can read `X-Plain-CSRF` from a
+  response and send it with a POST using the same cookies. In a hand-written HTML form, put
+  `the form token` in a hidden field named `_csrf`. This expression is available only inside a site or app
+  request. Signed POST rules check their signature in its place.
+- Sites cap request bodies at 16 MB, concurrent connections at 256, and requests from a client at 30 per
+  second with a burst of 120. A rate-limited request returns 429 and `Retry-After: 1`.
+- Responses disable MIME sniffing, framing and caching, set a referrer and permissions policy, and apply a
+  content security policy. Plain's inline app styles and scripts carry a nonce that changes with each response.
+- `their …` is memory of each visitor: on the first visit they get the cookie `plain_id`. `remember everything in "site.json"` saves the memory to disk, as above.
+- A runtime error in a rule does not stop the site: the visitor gets 500 `Something went wrong: …`, and the message with its line goes to stderr.
+- `x as html` (also `escaped for html`) replaces `& < > " '` with HTML entities. `text filled with values` puts the value of `name` from a table, already escaped for HTML, in place of `{{name}}`; unknown names stay as they are.
+- Many requests are received and answered at the same time, each in its own thread, so a slow or stalled visitor holds up no one (a visitor gets 15 seconds to send a request).
+- In a built program the rules run at the same time too, on as many threads as the computer has cores (2 to 64; the `PLAIN_WEB_THREADS` setting gives another number). Nothing is written for it: the compiler reads what each rule may change and the rule waits for what it needs. A rule that changes what visitors share (a name set outside the rules, a list or table it changes in place, a file) runs alone. A rule that only reads what they share, or changes only the visitor's own values (`their …`), runs beside the others. One visitor's requests are worked on one at a time. So a rule never sees another rule's half-done change, and what the site does is what it would do one rule after another. A name that each rule sets before it reads it is the request's own, so rules never share it. Queries to a database wait for each other's writes (up to 10 seconds). The reference interpreter (`engc.py run`) runs them one after another.
+- Slow work inside a rule can use `at the same time` (5.5.1) and `in the background` (5.5.2).
+- The port comes from the environment variable `PORT`, by default 8080. A program can't have both site rules and message rules.
+
+Write `the app uses HTTPS with the certificate "cert.pem" and the key "key.pem".` once, outside screens and
+rules. A plain site can use `the site uses HTTPS` with the same endings. The paths are relative to the
+working directory. The program loads the certificate chain and matching private key before accepting
+requests. Native programs need the OpenSSL shared library at runtime. A missing library or invalid
+certificate or key stops startup with an `https` error.
+
+The configured port speaks TLS 1.2 or later and redirects plain HTTP requests on that port with status 308.
+The redirect uses `https://localhost:PORT` by default. Set `PLAIN_PUBLIC_ORIGIN` to the public HTTPS origin
+such as `https://notes.example.com` or `https://notes.example.com:8443`. The origin contains only a hostname
+and optional port. HTTPS responses carry HSTS for one year and mark the visitor cookie `Secure`.
+
+#### Operating a site
+
+- Sites write a line on stdout for each answered request, with method, path, status, elapsed milliseconds
+  and source line of the matched rule. Line 0 identifies a runtime response. Paths omit the query string.
+  Body content and request headers are excluded. The `PLAIN_LOG_LEVEL` setting accepts `debug`, `info`,
+  `warn`, `error` and `off`, with `info` as the default. Responses in the 400s log at `warn`, responses in
+  the 500s at `error` and other responses at `info`. `PLAIN_LOG_FORMAT=json` selects JSON lines, with
+  readable single-line text as the default. A `say` inside an HTTP rule or scheduled job logs at `info`.
+- `GET /health` responds with 200 and `ok` while the site is ready. It probes the first 64 distinct SQLite
+  files opened by the program, in read-only mode. It responds with 503 and `Database unavailable.` when
+  a probe fails. Temporary databases and in-memory databases are excluded.
+- `GET /metrics` serves Prometheus counters for responses by rule line and status, a request duration
+  histogram, job runs and failures, and gauges for live connections and busy rule threads. By default only
+  loopback clients can read it. When `PLAIN_METRICS_TOKEN` is set, requests need an
+  `Authorization: Bearer <token>` header. Unauthenticated requests see 404. With a reverse proxy on the
+  same host, configure a token or keep `/metrics` outside its public routes.
+- SIGTERM and SIGINT stop admission, finish active requests and jobs, close live connections, save the
+  app's memory and exit successfully. `plain run` forwards those signals to the native site.
+
+A signed webhook declares how to check its request before running its rule.
+
+```text
+when someone posts to "/hooks/orders" verifying the signature in "X-Signature" with the setting "WEBHOOK_KEY"
+  set payload to the body of the request.
+  reply with status 202.
+  reply the text at the path "event" in payload.
+that's all.
+```
+
+The header is `sha256=` followed by 64 lowercase hexadecimal digits of the HMAC-SHA256 of the exact request
+bytes. The key is text or a setting. An empty text key, malformed, absent or repeated header, or mismatch returns HTTP 403
+`Invalid request signature.` without running the rule. The digest comparison takes constant time for
+well-formed signatures. Providers that sign a timestamp or another payload format need a separate integration.
+
+### 9.7.1 Accounts and passwords
+
+```text
+run the query "insert into people (name, hash) values (?, ?)" on db with name and password hashed as a password.
+if the form field "password" matches the password hash stored hash, set their user to name.
+```
+
+- `x hashed as a password` gives text like `pbkdf2-sha256$600000$<salt>$<key>`: PBKDF2-HMAC-SHA256 with 600,000 rounds and a random 16-byte salt from the system's secure source. Keep only this text, never the password.
+- `p matches the password hash h` (also `matches the hash`) is a yes/no condition. The comparison takes the same time whatever the difference is. Text that is not such a hash matches nothing. A hash made by a native program is checked by the interpreter and the other way round.
+- Visitor ids in the `plain_id` cookie come from the system's secure random source (62 bits), and the cookie is `HttpOnly` and `SameSite=Lax`. A signed-in visitor is simply `their user` (any name of your own) set after the password matched; `examples/web/accounts.eng` shows sign up, sign in and sign out.
+- `start a new visit.` in a rule moves the visitor's values (`their …`) to a new id and gives them the new cookie: do it after signing in or out, so a cookie someone saw or planted before is worth nothing. An app with accounts does it by itself.
+
+### 9.7.2 Pages built from sentences
+
+```text
+reply a page titled "To do" with a heading saying "To do"
+  and then a list showing texts
+  and then (a form sending to "/add" with a text field named "task" and then a button saying "Add")
+  and then a link saying "Clear the list" to "/clear".
+```
+
+| Sentence | HTML |
+|---|---|
+| `a page titled T with …` | a whole page: `<title>`, a style that reads well on phones and desktops (light and dark), the viewport for phones and a link to the app manifest |
+| `a heading saying T` | `<h1>T</h1>` |
+| `a paragraph saying T` | `<p>T</p>` |
+| `a list showing L` | `<ul>` with one `<li>` per item, printed as `say` prints it |
+| `a link saying T to U` | `<a href="U">T</a>` |
+| `a form sending to U with …` (also `posting to`) | `<form method="post" action="U">…</form>` |
+| `a text field named N`, `a password field named N` | a labelled input; its value arrives as `the form field "N"` |
+| `a button saying T` | a button that sends the form |
+
+- Every text and address put into these parts is escaped for HTML, so a visitor's text can't change the page. The parts are text and are glued with `and then`.
+- What comes after `with` runs to the end of the sentence or the closing bracket, like the body of a function value: put a form in brackets when something follows it.
+- A site serves `/manifest.webmanifest` and `/icon.svg` itself (unless a rule answers them), so on a phone "Add to Home Screen" opens it like an app, named after the program's file (an app's own name, 9.7.4). Native mobile apps are not made.
+- `examples/web/todo.eng` is a to-do app built this way.
+
+### 9.7.3 Files from a folder
+
+```text
+serve the files in the folder "public".
+```
+
+- A GET request that no rule answers is answered with the file at that path in the folder (`/css/look.css` is `public/css/look.css`), if there is one; a path that ends in `/` or names a folder gets its `index.html`. The folder is found from where the program runs.
+- The type of the answer comes from the extension: `html`, `css`, `js`, `json`, `txt`, `svg`, `png`, `jpg`, `gif`, `webp`, `avif`, `ico`, `woff`, `woff2`, `ttf`, `otf`, `pdf`, `mp3`, `mp4`, `webm`, `wasm`, `xml` and others are known; any other file is `application/octet-stream`. Files are sent byte for byte, so pictures and fonts arrive whole.
+- Never served: names that start with a dot (and anything inside such a folder), paths with `..`, `\` or an empty part, links that lead out of the folder, files over 64 MB, and requests other than GET. These get 404.
+- It works only in a site (a program with rules); anywhere else it is a compile error.
+
+### 9.7.4 Apps
+
+An app is described the way a product is: what it is called, how it looks, its screens, what is on them and what a tap does. A program with at least one screen is an app; `examples/apps/fitness.eng`, `examples/apps/tip.eng` and `examples/apps/stratus.eng` (a console for computers) are whole apps.
+
+```text
+the app is called "Fit".
+the app uses a dark theme with the accent color neon green.
+the navigation bar has "Dashboard" and "Add Workout".
+
+when someone opens the app
+  set their goal to 2000.
+that's all.
+
+on the "Dashboard" screen
+  show a heading "Welcome back".
+  show a progress ring of their burned out of their goal with the label "kcal burned today".
+that's all.
+
+on the "Add Workout" screen
+  show a number box "Calories Burned" as their burn.
+  show a button "Save Workout".
+that's all.
+
+when someone taps "Save Workout"
+  add their burn to their burned.
+  show a popup "Workout saved".
+  go to the "Dashboard" screen.
+that's all.
+```
+
+The app as a whole (at the top level, anywhere in the program):
+
+| Sentence | Meaning |
+|---|---|
+| `the app is called "Fit".` | the name in the title of every screen, in the manifest and on the icon of the home screen (else the file's name) |
+| `the app uses a dark theme.`, `… a light theme.` | the colors of the background, text and cards; light if not said |
+| `… with the accent color neon green.`, `the app uses the accent color violet.` | the color of buttons, rings, charts, the chosen screen and popups: `neon green`, `green`, `emerald`, `mint`, `lime`, `teal`, `cyan`, `sky`, `blue` (the default), `navy`, `indigo`, `violet`, `purple`, `fuchsia`, `pink`, `rose`, `coral`, `red`, `crimson`, `orange`, `amber`, `yellow`, `slate`, `gray`, `black`, `white`, or any color written like `"#22c55e"`; text on it is black or white, whichever reads better. A color it doesn't know gets the nearest (`electric violett`: "Did you mean violet?") |
+| `the app uses glass cards.` (`outlined`, `flat`) | how cards, stats, charts and tables look: glass is see-through and blurred over a glow of the accent color, outlined has only a line, flat only a fill; else raised, with a line and a light shadow |
+| `the app uses a compact layout.` (`spacious`) | less room between and inside the parts, for screens full of data (or more) |
+| `the app uses sharp corners.` | small corners instead of round ones |
+| `the app uses the font "Inter".`, `… a serif font.` (`monospace`, `rounded`) | the font of all text; a named font must be on the visitor's device or in your style (`@font-face` in a served CSS file), else the system font is used |
+| `the app uses the style "look.css".` | a stylesheet of your own, linked after the built-in style so it wins; a name without `/` or `http` is a file in the served folder (9.7.3) |
+| `the navigation bar has "Dashboard", "Add Workout" and "Analytics".` | the screens to go between: a bar at the bottom on a phone or tablet, a sidebar on the left (with the app's name) on a computer; the screen shown is marked. A screen may have an icon: `"Dashboard" with the icon "dashboard"` (over its name on a phone, before it on a computer) |
+| `a badge saying "Healthy" is green, "Rebalancing" is amber and "Degraded" is red.` | the color of a badge showing each of these words (any color an accent can be); other words get a gray one |
+| `the app uses the full width.` | on a computer the screens fill the width beside the sidebar, for wide tables and dashboards (else up to 1040 pixels) |
+
+Screens and taps:
+
+- `on the "Dashboard" screen … that's all.` is a screen. Its address is its name in lowercase with every run of other characters made `-`: `/dashboard`, `/add-workout`. Two screens can't have one name or one address. `/` goes to the first screen written.
+- Inside a screen, the sentences run from the top each time it is shown, so the screen always shows the values as they are now. Sentences that show nothing (`set`, `if`, `for every`, …) work as anywhere else.
+- `when someone opens the app … that's all.` runs once for each visitor, before their first screen: the place to give `their …` values to start with.
+- `when someone taps "Save Workout" … that's all.` runs when the button is pressed (also `presses`, `clicks`). First the boxes and choices of the screen the button is on are read into their names; then the sentences run; then the next screen is shown: the one named by `go to the "X" screen`, or else the same screen again.
+- `show a popup "…"` in a tap (or in `when someone opens the app`) shows the text on the next screen, once.
+- `ask "Delete every shard?" first.` as the first sentence of a tap asks the question before the tap is sent: a dialog with the question, Cancel and the button's words; only the second sends it. The question may be made of values (`ask "Delete " and then the number of items in their shards and then " shards?" first.`); it is worked out when the screen is shown.
+- `their …` is the memory of each visitor (9.7): their own workouts, their own goal. `remember everything in "app.json".` keeps it between runs.
+- `the app keeps shards.` (also `the app keeps shards and alerts.`) is a list the whole app shares: every visitor sees
+  the same shards and each other's changes, written `the shards` (`for every shard in the shards`, `add … to the
+  shards`, `on the "Shard" screen for a shard in the shards by its code`). It is empty at first; sentences outside the
+  screens and taps run once when the app starts, so they can fill it. The kind of its things comes from use, and
+  `remember everything in "app.json".` keeps it between runs too. Rules run one at a time, so two visitors' taps never
+  change it at once. `their shards` in an app that keeps shards is an error: a name is either each visitor's or the
+  app's.
+- `the app keeps shards in the database "ops.db".` (or `in a database`, which is `"app.db"`) keeps them in SQLite by
+  themselves, with no SQL to write: a table `shards` with a row for each shard and a column for each field of the kind
+  `shard` (the list's name without its `s`: `boxes` are `box`, `entries` `entry`; the kind must be described). When the
+  app starts, the sentences outside screens and taps run first; then, if the table has rows, they become the shards
+  (the first shards the program made are written only into a new table). When a screen or a tap ends, only what
+  changed is written, in one transaction: a shard added gets a new row, one taken out loses its row, a changed one is
+  updated in its own row (its `_id` stays). Migrations come by themselves: a field the kind gains becomes a new column
+  (the old rows read it as empty: `""`, `0`, nothing); a field the kind loses keeps its column and values. Texts and
+  numbers are kept as SQLite values; yes/no, lists and things inside things as JSON. Two columns are the table's own:
+  `_id` and `_order` (the shard's place in the list). Other programs can read the table with SQL; `remember everything`
+  leaves these lists to the database.
+- `the app has accounts.` (or `the app has accounts with the roles "admin" and "member".`, and `in the database
+  "app.db"` at the end to keep them there) gives the app accounts: people sign up with an email and a password and sign
+  in and out. It adds what `runtime/accounts.eng` says, which is Plain too: a kind `account` (an email, a password hash
+  and a role), the list `the accounts` the app keeps, the screens "Sign in" (also "Sign out" while signed in) and
+  "Sign up", and their taps. Put them in the navigation bar or link to them like any screen.
+  - `their email` is the signed-in visitor's email (`""` when no one is), and `their role` their role. Both are worked
+    out again at the start of every screen and tap, so a role changed on an admin's screen (`show a choice "Role" of
+    "admin" and "member" as the role of the account` on a screen for one account) counts at once, and a removed account
+    is signed out.
+  - The first account gets the first role named; every later one gets the last (without roles every account is a
+    "member"). Emails are kept trimmed and in lowercase; a password needs 8 to 200 letters and only its hash is kept
+    (PBKDF2-SHA256, 600 000 rounds, a random salt). A wrong email and a wrong password get the same message after the
+    same work. Signing in, up or out starts a new visit (`start a new visit.`: the visitor's values move to a new cookie),
+    so a cookie someone saw before is worth nothing.
+  - The built-in sign-in tap allows five attempts per normalized email in a five-minute window. A successful
+    sign-in clears the count. Further attempts see the same generic failure message until the window ends.
+    The site tracks at most 1,024 active windows and temporarily refuses new windows when those slots are full.
+    It writes one JSON line to stderr for each sign-in result, with UTC time, email, peer address and
+    `success`, `failure` or `locked`. Keep access to these logs restricted.
+  - `only someone signed in can open the "Notes" screen.` and `only someone whose role is "admin" can open the "Admin"
+    screen.` (also `whose role is "admin" or "owner"`) guard a screen: someone not signed in goes to the "Sign in"
+    screen and comes back to it after signing in; a role that may not gets a page that says so (status 403).
+    `only someone whose role is "admin" can tap "Clear".` guards a tap the same way, and its button is shown only to
+    those who may tap it. Every rule checks again in the program, whatever a browser sends.
+  - The compiler checks: who can open a screen said once, for a screen and a button that exist and roles the app has,
+    outside screens and taps, and only in an app with accounts.
+- Screens change without loading: a link to another screen or a tap asks the program for the next screen in the background, and only the screen changes, with a short fade (none when the visitor's system asks for less motion). A thin bar at the top shows while it takes longer than a moment, and the button can't be pressed twice. The address, Back and Forward work as with pages; on a new screen the focus goes to its heading (screen readers say it), after a tap to the same screen it stays where it was, and a box the program found wrong gets it. A file, an error or a lost connection is loaded the ordinary way, and without JavaScript every screen is an ordinary page.
+- Live screens: an open screen comes again by itself when what every visitor shares changes: another visitor's tap that changes it (`the app keeps …`, names outside the screens), or work on a schedule (9.7.5). Nothing is written for it. The page listens at `/events` (server-sent events; a word every 20 seconds keeps the connection open through proxies) and each page carries how many such changes it has seen, so a page that is already new is left alone, and the visitor who tapped gets the new screen once. Not while someone types in a box, has a box or choice focused, or has a dialog open: the screen comes when they are done, and what they typed is kept. Without JavaScript or `EventSource` the screen is new at the next tap or link. Changes to a visitor's own values (`their …`) come with their own taps.
+
+Parts of a screen (`show a …`); each text may be joined with `and then` from any values:
+
+| Part | Shown as |
+|---|---|
+| `show a heading T` | the big title of the screen |
+| `show a title T` | a small title over a group of parts |
+| `say T`, `show T` | a line of text |
+| `show a card with A, B and C` | a card: A large on the first line, the others under it (with three or more, the last on the right in the accent color) |
+| `show a table of their shards with the columns name, zone and iops as "IOPS"` | a table of a list of things: a column for each field named (with an ending if it has one: `iops with thousands separators`), titled with the field's name (`shardId` is "Shard id") or the words after `as`; numbers on the right. A click on a column's title sorts by it (a second click, the other way), and a table of more than 5 rows gets a search box. On a phone a wide table scrolls sideways. |
+| `show a progress ring of X out of Y with the label T` | a ring filled X / Y (empty below 0, full above Y), with X, "/ Y" and the label beside it |
+| `show T as a badge` | T in a small colored pill with a dot, colored as the app says (above); also a line of a card (`show a card with the name of s, the state of s as a badge`) and a column of a table (`state as a badge`) |
+| `show a stat T with V` | a name on the left and its value on the right |
+| `show a bar chart "IOPS by zone" of the iops of s by the zone of s for every s in their shards` | a chart (below); the title in quotes is optional |
+| `show a picture "logo.png" described as "The Shop logo"` | a picture; a name without `/` or `http` is a file in the served folder. The words after `described as` are what a screen reader says; a picture that only decorates is `show a picture "wave.png" as decoration` |
+| `show a link T to U` | a link |
+| `show a text box "Label" as their name` | a box to type in; what is in `their name` is shown in it, and a tap puts what was typed there |
+| `show a number box "Label" as their age`, `show a decimal box …` | the same for a whole number or a decimal (what is not a number becomes 0); phones show a keyboard of digits |
+| `show a password box "Password" as their password` | a box whose letters are hidden; what was typed is never shown again and is forgotten when the tap ends. With `from 8 to 200 letters` browsers offer a new password, without it the saved one |
+| `show a choice "Label" of "A", "B" and "C" as their pick` | a list to choose one from |
+| `show a button "Save"` | a button; one with the same words on several screens is one button |
+| `show a popup T` | see above; only in a tap |
+
+Parts of your own. A command that starts with `show` is a part of your own: the words after `show` (up to `for`, `of`,
+`with`, `about`, `from`, `in`, `on`, `to`, `by` or a value) are its name, and a screen shows it with the same phrase.
+Its sentences are those of a screen: any part (a box and a button too), groups, `say`, `when … are empty`, and other
+parts of your own. It can be shown on several screens; its boxes belong to each of them and its buttons are on each.
+
+```plain
+to show a shard tile for a shard
+  show a card with the name of the shard, the state of the shard as a badge and the iops of the shard.
+that's all.
+
+on the "Shards" screen
+  for every shard in their shards, show a shard tile for shard.
+that's all.
+```
+
+- Versions for different kinds work as for commands (`to show a pet tile for a dog`), and a part whose values have no
+  set type is generic.
+- Its name can't start with a part the language has (`to show a card for a shard`: "A card is a part the language
+  has."). It is shown on a screen or in another part of your own, never in a tap or a command; a popup and `go to`
+  are not in it.
+- Outside an app, `to show …` is still not allowed.
+
+Ready parts: the package `parts` (`use the package "parts".`) has `show a page top with "Shards" and "A note."`,
+`show a number summary of numbers` (count, total, average, lowest, highest; an empty state for none),
+`show a fact list of names and values`, `show a step list of steps`, `show a bullet list of entries`,
+`show a tally of values` (how many times each comes) and `show a share of 3 out of 8 titled "Healthy"`.
+
+Accessible by default. The compiler checks what a person who can't see well, can't see at all or doesn't use a
+mouse needs, and makes what it can:
+
+- Contrast: text in the accent color (links, the screen one is on in the navigation bar, the last line of a card, the
+  focus ring) and the button's own color under its words are moved toward black or white only as far as it takes to
+  read at 4.5 : 1 (WCAG AA) on the theme's background and cards, and each badge's words on its tint the same way. The
+  accent stays as written for rings, charts and lines. The themes' own grays and reds read at 4.5 : 1 too.
+- Words: a heading, title, button, link, stat, box, choice and popup need words ("A button needs words: ..."); a
+  picture needs `described as "…"` or `as decoration`; a link's words say where it goes, so `here`, `click here`,
+  `more`, `read more`, … are errors.
+- Screen readers: a screen without a heading gets one with the screen's name that only screen readers find; a popup
+  is said once through a live region; a wrong box says its message (`aria-describedby`, `aria-invalid`); the screen one
+  is on is `aria-current`; tabs, sections, dialogs and tables say what they are; icons and rings are not read twice.
+- Keyboard: every part is a real link, button or box, so Tab reaches it; tabs move with the arrow keys; a dialog keeps
+  the focus inside and Escape closes it; the focus is always shown; on a new screen it goes to the heading.
+
+Boxes that check themselves. After a box's name, a comma and the checks it makes (joined with `,` or `and`):
+
+| Check | Means | Message under the box |
+|---|---|---|
+| `required` | something must be typed | "Code is needed." |
+| `like "SHD-[0-9]{2}"` | what is typed matches the pattern as a whole (5.x patterns; a text box only) | "Code is not written the right way." |
+| `from 1 to 100` | a number box or decimal box: the number is in the range (a number box takes whole numbers) | "IOPS must be from 1 to 100." |
+| `from 3 to 40 letters` | a text box: so many letters (`characters` too) | "Name must have 3 to 40 letters." |
+| `or say "Like SHD-12."` | last: this one message for every check of the box | "Like SHD-12." |
+
+A number box or decimal box with a check also checks that a number was typed ("IOPS must be a number."). An empty box
+that is not `required` passes its other checks.
+
+```plain
+show a text box "Code" as their code, required, like "SHD-[A-Z]+-[0-9]{2}", or say "Like SHD-EU-07.".
+show a number box "IOPS" as their iops, from 100 to 100000.
+```
+
+A tap checks only the boxes its sentences use (the ones whose names it reads, also through your own commands), so a
+"Clear" button is never stopped by an empty box. The browser checks them when the button is pressed: the message shows
+under each wrong box, the first one gets the focus, and the tap is not sent; a message goes away as soon as the box is
+right. The program checks them again (also without JavaScript): when a box is wrong, the tap's sentences do not run, the
+same screen is shown with what was typed kept and the messages under the boxes (`aria-invalid` and `aria-describedby`,
+so screen readers say them).
+
+Screens for one thing. `on the "Shard" screen for a shard in their shards by its code` is a screen for one thing of
+a list, at an address of its own made from the field after `by its`: `/shard/SHD-EU-07` (the field's value made safe
+for an address, so `"s 2/x"` is `/shard/s%202%2Fx`). The field must be different for each thing: the first one with
+the value is shown. In the screen's sentences `the shard` is that thing:
+
+```plain
+a shard has a code, a name and a state.
+when someone opens the app, add a new shard with code "SHD-1", name "alpha" and state "Healthy" to their shards.
+
+on the "Shards" screen
+  show a heading "Shards".
+  show a table of their shards with the columns name and state as a badge, opening the "Shard" screen.
+  for every shard in their shards, show a card with the name of shard, opening the "Shard" screen for shard.
+that's all.
+
+on the "Shard" screen for a shard in their shards by its code
+  show a heading the name of the shard.
+  show a text box "Name" as the name of the shard, required.
+  show a choice "State" of "Healthy" and "Degraded" as the state of the shard.
+  show a button "Save".
+  show a button "Delete".
+  show a link "All shards" to the "Shards" screen.
+that's all.
+
+when someone taps "Save", show a popup "Saved".
+when someone taps "Delete"
+  ask "Delete this shard?" first.
+  remove the shard from their shards.
+that's all.
+```
+
+| Written | Means |
+|---|---|
+| `…, opening the "Shard" screen for shard` | at the end of a card: the whole card is a link to the screen for that thing |
+| `…, opening the "Shard" screen` | at the end of a table: each row opens the screen for its own thing (its first cell is the link; the whole row can be clicked) |
+| `show a link "Open" to the "Shard" screen for shard` | a link to it (also `to the "Shards" screen`, any screen) |
+| `go to the "Shard" screen for shard` | in a tap: that thing's screen is shown next |
+| `show a text box "Name" as the name of the shard` | a box (or a `choice`) that changes a field of the screen's thing; its checks work as on any box |
+
+Every tap on that screen first finds the thing by the screen's address, then keeps what was typed in its boxes and
+checks them; when they are right it changes the thing's fields and then runs its own sentences (the address follows a
+changed field). When a box is wrong nothing is changed and the same screen shows what was typed with the messages. A
+tap that removes the screen's thing (`remove the shard from their shards`) changes none of its fields, goes to the first
+screen of the app (unless it goes somewhere itself), and its button is drawn as one that removes something. An address
+with no such thing is a page that says so, with a link to the first screen, and the answer `404 Not Found`. A screen for
+one thing can't be in the navigation bar, and every link to it says which thing; the compiler checks both.
+
+Arranging parts. On a phone a screen is one column; on a computer (960 pixels and wider) it is wider and its boxes and
+buttons keep a size made for reading. A group arranges the parts written in it, and groups can be inside each other:
+
+| Group | Arranged as |
+|---|---|
+| `side by side … that's all.` | in a row, as many as fit (at least 150 pixels each), on the next line if they don't; stats become tiles with the value large under the name |
+| `in two columns … that's all.` (`three`, `four`) | in a grid: one column on a phone, two on a tablet, the number written on a computer |
+| `in the "List" tab … that's all.` | a tab: tabs written one after another are one row of tabs over a line, and only the chosen tab's parts are shown (the first at first). A click or the arrow keys pick another; the choice is kept while the visitor stays, also after a tap. Two or more, each name once |
+| `in a section "Advanced" that opens and closes … that's all.` | a card with the name, closed at first; a click opens it to show the parts (and closes it again) |
+| `in a dialog "New shard" … that's all.` (`with the icon "plus"`) | a button with the name that opens a dialog with the name and the parts: in the middle of a computer's screen, at the bottom of a phone's. Close, Escape or a click outside it closes it; a button in it works as on the screen |
+
+A group on one line takes a comma: `side by side, for every s in their shards, show a card with the name of s.`
+
+Empty states. `when their shards are empty, say "No shards yet".` (an `if` or `when` whose condition is `… is empty`
+or `the number of items in … is 0`) shows its parts in an empty state: centered in a dashed frame, the words muted.
+A title in it is larger, with its icon in a soft circle over it; a button in it is as wide as its words:
+
+```plain
+when their shards are empty
+  show a title "No shards yet" with the icon "database".
+  say "Shards you create show up here.".
+  show a button "New shard" with the icon "plus".
+that's all.
+```
+
+Icons. A heading, title, card, stat, link or button may end with `with the icon "shield"`: a small drawing from the
+built-in set, before its words (on a card, before the first line), in the accent color (on a button, in the color of
+its words). Screen readers skip it, so the words must say what it means. The icons are `activity`, `alert`, `bell`,
+`bolt`, `book`, `box`, `branch`, `calendar`, `camera`, `card`, `cart`, `chart`, `check`, `clock`, `close`, `cloud`,
+`code`, `coffee`, `cpu`, `dashboard`, `database`, `disk`, `done`, `download`, `dumbbell`, `file`, `flame`, `folder`,
+`gauge`, `globe`, `grid`, `heart`, `home`, `image`, `info`, `key`, `line-chart`, `link`, `list`, `lock`, `mail`,
+`message`, `moon`, `music`, `package`, `pencil`, `phone`, `pie-chart`, `pin`, `plus`, `refresh`, `rocket`, `search`,
+`server`, `settings`, `shield`, `shield-check`, `sign-in`, `sign-out`, `star`, `sun`, `tag`, `target`, `terminal`,
+`trash`, `trophy`, `truck`, `upload`, `user`, `users`, `wallet` and `wifi` (drawn after Lucide, ISC License). A name
+not in the set is an error that says the nearest one.
+
+Charts. `show a bar chart of V by L for every s in X` (also `where …` after the list) works out a point for each
+thing: its value V, a number, decimal or money, and its label L, any text or number. Points with the same label are
+added up, so `show a pie chart of 1 by the state of s for every s in their shards` counts the shards in each state.
+
+| Chart | Drawn as |
+|---|---|
+| `show a bar chart …` | a bar for each label, in the order they come, from 0 to the value (none below 0), the value on the right |
+| `show a line chart …` | a line through the points in their order, over lines at round values (not from 0: a line shows change); the first, middle and last label under it; pointing at a point shows its label and value |
+| `show a pie chart …` | a ring of the labels with values above 0, largest first, with the total in the middle and a legend with each value and its share; past 8, the smallest are added up as "Other" |
+
+A chart is drawn on the server, in a card, its marks in the accent color (a pie in a palette that people with color
+blindness can tell apart, a step brighter on a dark theme), its words in the colors of text. Values are written with
+thousands separators (money with its places and name), the lines of a line chart in short form from 10,000 (`20K`).
+A chart with no points says "Nothing to show yet.". A line chart also has a table of its points for screen readers.
+
+What the compiler checks: `their shards` in an app that keeps shards, and what the app keeps said twice or inside a screen, tap or command; a screen for one thing without `by its …` or with a field its kind doesn't have, in the navigation bar, or linked to without saying which thing (and a link that names a thing for a screen that is not for one); a box that changes a field anywhere but on the screen for its thing, and such boxes with no button; a chart of values that are not numbers; an icon not in the set; a lone tab or a tab named twice in one row; `ask … first` anywhere but at the start of a tap; a part of a screen or a group outside a screen (or in a command of your own); a popup or `go to the "X" screen` outside a tap; a button no tap rule answers and a tap rule for a button no screen shows; a screen named in the navigation bar or in `go to` that doesn't exist; a color or a part it doesn't know (the message lists those it knows). Every text shown is escaped for HTML.
+
+How it runs: an app is turned into the rules of a site (9.7) before it is checked, so it runs the same in the interpreter and as a native program and is served the same way (port, threads, the manifest that lets a phone add it to the home screen). A screen is a page made on the server, its parts are HTML from one built-in design system (a small script only sorts and searches tables; every screen works without it): tokens for colors, type, spacing, corners,
+shadows and motion, in `runtime/app.css`, which your own style can change, and a tap sends the screen's form to `/tap/…` and is answered with a redirect. `plain explain` shows the rules an app became.
+
+#### Files from an app visitor
+
+```text
+on the "Home" screen
+  show a file box "Photo" as their photo, at most 5 MB, of the kinds "png" and "jpg".
+  show a button "Save".
+  if their photo is something, show a picture the address of their photo described as "Uploaded photo".
+that's all.
+when someone taps "Save", show a popup "Saved.".
+```
+
+A file box keeps an uploaded file in the visitor's named value. An empty selection leaves the previous
+value in place. The value starts as nothing and has the fields `name` (the visitor's file name without
+directory parts), `size` (bytes), `kind` (`png` or `jpg`), and `address` (a private URL).
+
+Declare a limit of 1 to 5 MB, where one MB is one million bytes, and one or both of the supported kinds.
+The browser checks the extension and size. The server verifies the file signature and limit, and refuses
+invalid files with HTTP 400. Multipart forms allow 64 parts, up to 8 KiB of headers per part and 16 MB
+across the whole HTTP body. Duplicate field names in a multipart form are refused.
+
+Files are kept in `.plain-uploads` in the program's working directory, under generated IDs. A file's
+address works with the visitor cookie that uploaded it. A different cookie gets 404. Image replies have
+the detected MIME type, forbid MIME sniffing and are kept out of caches.
+
+#### An app's JSON API
+
+```text
+the app answers "/api/shards" with the shards as json.
+the app answers "/api/preferences" with their preferences as json.
+```
+
+- Declare an endpoint outside screens, taps and commands. Its address starts with `/api/`. Each path segment
+  contains letters, digits, dashes or underscores. An address can have one GET rule. `/api` and `/openapi.json`
+  are reserved for the generated documentation when the app declares an endpoint.
+- The answer is a named value. A shared value is visible to every caller. A value named with `their` comes from
+  the visitor's cookie, and the first such request runs `when someone opens the app` for that visitor.
+  Built-in account records cannot be used as the endpoint's value. Expose a list containing the public fields
+  if an API needs account information.
+- Values use the same JSON encoding as `as json` (section 11.2). A missing value returns HTTP 404 with
+  `{"error":"Not found"}`. JSON replies carry `Content-Type: application/json; charset=utf-8` and
+  `Cache-Control: no-store`.
+- `/api` lists the endpoints. `/openapi.json` provides an OpenAPI 3.1 document with schemas derived from the
+  program's types, including the fields of its kinds. `plain explain` lists each generated GET rule.
+
+An app's browser supplies its IANA time zone in the `plain_tz` cookie. In a request,
+`their time zone` is that zone as text, or `"UTC"` when the cookie is missing or its zone is unavailable.
+A screen that uses the value reloads once after the browser first supplies a different zone. With scripts or
+cookies disabled, the first rendering uses UTC. The value is for formatting and can be supplied by the visitor.
+`"2026-07-01T12:00:00Z" in their time zone` uses the date conversion in section 11.3. The long form
+`in the time zone (their time zone)` also works. The current moment and scheduled jobs still use UTC.
+
+### 9.7.5 Work on a schedule
+
+```text
+every 5 minutes, add 1 to checks.
+every day at 03:00
+  set the shards to every shard in the shards where the state of shard is not "Retired".
+that's all.
+at 9:30 every day, say "morning report" and then (the number of items in the shards).
+every monday at 09:00, set weekly count to 0.
+```
+
+- `every N seconds` (`minutes`, `hours`, `days`, `weeks`, or one of them without a number), `every day at T`, `at T every day`, `every monday at T` (any day of the week; without `at` it runs at 00:00). Times are UTC. A body after a comma, or a group closed by `that's all`.
+- `every N …` first runs N units after the site starts; with a time of day it runs at the next such time. A run that takes longer than the time between runs skips the runs it missed; runs never overlap.
+- It works in a site or an app (a program that keeps running); anywhere else it is a compile error. It is written on its own, outside rules, screens and commands.
+- Work on a schedule has no visitor and answers no one: `their …`, `reply`, the form, `go to` and commands that use them are compile errors in it. It can change what the app keeps for everyone (`the app keeps shards`), files and databases. It runs alone, like a rule that changes what visitors share (9.7), and what it changed is saved after it (`remember everything in`).
+- `say` writes to the program's output (a log). A run that fails is reported on the error output with its line, and the next run comes as usual.
+
+### 9.8 Databases
+
+```text
+run the query "create table if not exists notes (id integer primary key, text text)" on "notes.db".
+run the query "insert into notes (text) values (?)" on "notes.db" with the form field "text".
+run the query "select id, text from notes where id = ?" on "notes.db" with id and remember the rows as rows.
+set found to rows as a list of notes.
+```
+
+- This works with SQLite; the database file is made by the first query.
+- Values go only in place of `?`, with `with a, b and c`, never by gluing text, so SQL injection is not possible. Values can be numbers, text, yes/no and money (money is written as a decimal number).
+- The answer is JSON text: a list of rows, each row an object `{"column": value}`. It reads straight into your kinds: `rows as a list of notes`.
+- A database error is a runtime error of kind `database`: `The database said: no such table: x.`
+
+### 9.9 Functions from C and Python
+
+```text
+set cube root to the C function "cbrt" from "m" taking a decimal and giving back a decimal.
+say cube root applied to 27.0.
+set median to the Python function "statistics.median" taking a list of decimals and giving back a decimal.
+say median applied to (3.0, 1.0 and 7.0).
+```
+
+- `the C function "name" [from "library"] taking TYPES and giving back TYPE` gives a function value (6.5), called with `applied to`. The library is written without `lib` and the extension: `"m"` is linked as `-lm`; without `from` the function comes from the C standard library.
+- A C function takes and gives back only whole numbers (`long long`), decimals (`double`), text (`const char *`) and yes/no (`int`). Text it gives back is copied; `NULL` becomes empty text.
+- `the Python function "module.name" taking TYPES and giving back TYPE` calls a Python function in a process of its own (`python3`, or the program in `PLAIN_PYTHON`). Values go as JSON, so any type works: lists, tables, your kinds, money. The name is looked up from the longest module: `os.path.join`, `str.upper`, `len`.
+- A Python error is a runtime error of kind `python`: `The Python function "math.sqrt" failed: ValueError: math domain error`.
+- The answer is checked against the declared type: `The Python function "math.floor" gave back 2, which is not text.` is also of kind `python`. A thing may lack fields (they become zero), but a wrong type does not pass.
+- What the function prints with `print` goes to stderr and does not get in the way of the answer.
+- If the C function does not exist, the interpreter reports an error of kind `library` when calling it, and `build` does not build the program.
+- The interpreter calls C through `ctypes`; a built program calls it directly.
+
+## 10. Errors
+
+A program with a compile error does not run. A runtime error stops the program with exit code 1 unless it is caught. Messages are in English, with the file and the line, and are the same for `engc.py run`, for a program built by `engc.py build` and for one built by `plain`.
+
+### 10.1 Catching errors
+
+```text
+try the following.
+  read the file "settings.txt" into settings.
+if something goes wrong
+  say "Could not read settings:" and then the error.
+that's all.
+
+try to read the file "x.txt" into notes, and if that fails, set notes to "".
+fail with "Age must be positive".
+```
+
+- `try the following` opens a group. `if something goes wrong` (also `if anything goes wrong`, `if it fails`, `on error`) closes it; what to do on an error follows, and `that's all`.
+- `try to <action>` catches the error of one action; `, and if that fails, <action>` adds what to do in the same sentence. Without it the error is simply skipped.
+- `the error` (also `what went wrong`) is the text of the last caught error.
+- `fail with "…"` stops the program with your own error. Inside `try` it is caught like any other. `fail with "Card declined" as "payment"` gives it a kind.
+- `the error kind` (also `the kind of error`) is the kind of the last caught error: `math` (division by zero, roots, logarithms, exact numbers too large), `list`, `table`, `text`, `number` (text that is not a number), `file`, `network`, `json`, `input`, `nothing`, `kind` (`as a dog` did not fit), `function`, `pattern`, `date`, `money`, `python`, `database`, `library`, a kind given in `fail with … as …`, or `failure` for the rest.
+- Every runtime error is caught: an item outside a list, a missing file, division by zero, network and JSON errors, `fail with`.
+- `stop the loop` and `give back` inside `try` work as usual.
+
+### 10.1.1 Changes made as one
+
+```text
+to move some money from an account to a target
+  do the following as one change.
+    set the balance of the account to the balance of the account minus the money.
+    if the balance of the account is less than 0, fail with "Not enough money" as "money".
+    set the balance of the target to the balance of the target plus the money.
+  that's all.
+that's all.
+```
+
+- `do the following as one change` opens a group closed by `that's all`. If anything in it fails, every change it
+  made is undone and the error goes on (to the next `try`, or it stops the program): names get back their values,
+  and lists, tables and things get back what they held. They are put back in place, so every name that holds the
+  same list or thing sees it as it was.
+- What can be undone is worked out when compiling: the names the group mentions (its function's, the program's and
+  the visitor's), the program's and the visitor's names that the functions it calls mention, and everything reached
+  from them. The cost is a copy of what they hold when the group starts, so keep the group to the changes that must
+  not stop half-way.
+- `give back`, `stop the loop` and `skip to the next one` leave it as usual and keep its changes. It has no `if
+  something goes wrong`: put it inside `try the following` to do something when it fails.
+- In a site or an app no other rule sees a change half-made (section 9.7): rules that change what visitors share run
+  one at a time.
+
+### 10.2 Messages
+
+| Situation | Example message |
+|---|---|
+| an unknown word | `I don't know the word "prnit". Did you mean "print"?` |
+| a kind or field almost like one | `A shard has no "zon". Did you mean "zone"?` |
+| a color, screen or button almost like one | `There is no "Stat" screen. Did you mean "Stats"?` |
+| two readings | `This sentence can mean 2 different things: …` |
+| a type conflict | `"age" holds a whole number, so it can't become text.` |
+| outside a list | `There is no item 5: the list has 3 items.` |
+| no entry | `There is no price of "milk".` |
+| division by zero | `Division by zero.` |
+| not a number | `"abc" is not a whole number.` |
+| no file | `I can't read the file "notes.txt".` |
+
+The compiler never chooses one of several readings by itself.
+
+One check finds every sentence that can't be read (up to 20), not only the first: a sentence that fails is skipped, and if it would open a group (it starts with `if`, `while`, `for`, `repeat`, `try`, `when` or `until` and has no comma or colon outside quotes) the group is still counted as open, so its `that's all` does not give a second, false problem. They are printed one after another, each with its line. The types are checked only when every sentence could be read, and the first type problem is reported: later ones usually follow from it.
+
+## 11. The standard library
+
+### 11.1 The network
+
+```text
+fetch "https://api.example.com/items" into page.
+send order to "https://example.com/orders" and remember the reply as answer.
+send "plain text" to "https://example.com/notes".
+```
+
+- `fetch URL into name` makes a GET request and puts the body of the answer into text. An answer with status 400 or above is the runtime error `The request to URL failed with status 404.`; an address that can't be reached is `I couldn't reach URL.`
+- `send X to URL` makes a POST request. A thing, list or table is sent as JSON (`Content-Type: application/json`); text is sent as it is, and as JSON when it looks like JSON.
+- Network errors are caught with `try`.
+- Append `, waiting at most 5 seconds, trying 3 times` to either request, after any
+  `and remember the reply as …` clause. Use 1 to 60 whole seconds per attempt and 1 to 5 attempts, counting
+  the first request. Omitted values are 60 seconds and one attempt. Retries back off exponentially with
+  jitter after transient connection failures, HTTP 429 or HTTP 5xx. Use retries for POST only when the
+  receiving service can safely handle repeats.
+- An option such as `with the header "Authorization" set to the setting "API_KEY"` adds one header.
+  Its value is printable ASCII text or a setting. Plain reserves the Host, Content-Length, Transfer-Encoding,
+  Connection, Proxy-Authorization and Content-Type headers. A request with a custom header requires HTTPS
+  or HTTP at `localhost` or `127.0.0.1`. It returns a network error on a redirect so the header stays
+  with the original destination.
+
+#### Email
+
+```text
+send an email to recipient with the subject "Update" saying "It's ready".
+```
+
+The address, subject and body are text. The address contains one ASCII mailbox with a dot-atom local
+part and a domain made of letters, digits, dots and dashes. The subject has at most 180 UTF-8 bytes
+and no ASCII control characters. The body has at most one million UTF-8 bytes. Plain sends UTF-8
+plain text and encodes the subject and body for mail transport. Invalid input or failed delivery is
+an error of kind `email`.
+
+Set `SMTP_URL` to an `smtps://` URL or an `smtp://` URL that supports STARTTLS. The URL can contain
+credentials. TLS verification stays enabled. Cleartext SMTP is supported only without credentials
+on `localhost` or `127.0.0.1`. `SMTP_FROM` provides the sender address and defaults to `plain@localhost`.
+With no `SMTP_URL`, Plain writes each message to a new private `.eml` file under `.plain-outbox`
+and reports that action on stderr. There are no automatic email retries.
+
+### 11.2 JSON
+
+```text
+set data to dune as json.                       → {"title": "Dune", "year": 1965}
+set copy to data as a book.
+set books to page as a list of books.
+set counts to page as a table of numbers.
+```
+
+- `X as json` turns any value into JSON text. Fields of kinds are written with an underscore instead of a space: the field `first name` becomes the key `first_name`.
+- `text as <type>` reads JSON straight into a type: `a book`, `a list of books`, `a table of numbers`, `a number`, `a decimal`, `text`, `a list of texts`. When reading, a field's key fits with an underscore or with a space.
+- A missing key or a value of another type gives the zero of its type, not an error. Text that is not JSON is the runtime error `The text is not valid JSON.`
+
+#### 11.2.1 JSON of a shape nobody declared
+
+When the shape of the JSON is not known in advance, or only a few values are needed, they are read by a path, without a kind:
+
+| Written | Result |
+|---|---|
+| `the text at the path "user.name" in data` | text (a JSON string) |
+| `the number at the path "user.age" in data` | a whole number |
+| `the decimal at the path "user.score" in data` | a decimal (any JSON number) |
+| `the yes or no at the path "user.admin" in data` | yes/no |
+| `the json at the path "orders.2" in data` | the part of the JSON, exactly as it is written there |
+| `the items at the path "orders" in data` | a list of the items of a JSON list, each as JSON text (to read further) |
+| `the texts at the path …`, `the numbers at the path …`, `the decimals at the path …` | a list of texts, whole numbers or decimals |
+| `the keys at the path "user" in data` | the keys of a JSON object, in their order |
+| `the shape at the path "user.email" in data` | `"object"`, `"list"`, `"text"`, `"number"`, `"yes/no"`, `"nothing"` or `"missing"` |
+
+- A path is keys and item numbers joined with dots; items count from 1 (`"orders.2.total"`); `""` is the whole JSON. If an object has the same key twice, the first is found.
+- The whole text must be valid JSON (RFC 8259), nested at most 500 deep. Errors are of kind `json`: `There is nothing at "user.email" in this JSON.`, `At "user.age" there is text, not a whole number.`, `At "price" there is 4.5, which is not a whole number.`, `At item 2 of "tags" there is a number, not text.` `the shape at the path` never fails on a missing path, so it can be checked first.
+- A whole number must be written without a point or an exponent and fit in 64 bits. In a JSON string a lone half of a `\u` pair becomes `U+FFFD`.
+
+### 11.3 Time
+
+| Written | Result |
+|---|---|
+| `the current time` | a thing of kind `moment` with the fields `year`, `month`, `day`, `hour`, `minute`, `second` (whole numbers) and `weekday` (text, `Monday`) |
+| `the current timestamp` | a whole number, seconds since 1970 |
+| `the current time in milliseconds` | a whole number |
+| `wait 2 seconds`, `wait 300 milliseconds` | a pause; the number can be a decimal |
+| `the current moment` | text: the time now in UTC, `"2026-12-01T10:30:05Z"` |
+
+#### 11.3.1 Dates and times
+
+A date or a time is text in ISO 8601, so it prints, sorts, compares, goes into JSON and into a database as it is:
+
+| Text | Means |
+|---|---|
+| `"2026-12-01"` | a date |
+| `"2026-12-01T10:30:00"` (also with a space for `T`, or without `:00`) | a time, without a time zone |
+| `"2026-12-01T10:30:00Z"`, `"2026-12-01T10:30:00+05:00"` | a moment: a time in UTC, or with its offset from UTC |
+| `9:30`, `09:30:15` (written without quotes, or as `"09:30"`) | a time of day: the text `"09:30"`, `"09:30:15"`; hours go from 0 to 23 |
+
+| Written | Result |
+|---|---|
+| `3 days after d`, `2 weeks before d` | `second(s)`, `minute(s)`, `hour(s)`, `day(s)`, `week(s)`, `month(s)`, `year(s)`; the count is a whole number |
+| `the days between a and b` | a whole number (whole units, toward zero; negative if `b` is earlier), for any of the units above |
+| `d in the time zone "Europe/Lisbon"` | the same moment as it is shown in that zone: `"2026-12-01T10:30:00+00:00"` |
+| `d written in the format "DD.MM.YYYY"` | text; `YYYY`, `MM`, `DD`, `hh`, `mm`, `ss`, `Month` (`December`) and `Weekday` (`Tuesday`) are filled in, other letters stay |
+| `"5.12.2026" read in the format "DD.MM.YYYY"` | `"2026-12-05"`; with `hh` or `mm` in the format a time; `MM`, `DD`, `hh`, `mm`, `ss` take one or two digits, `Month` and `Weekday` any letter case |
+
+- Adding keeps the shape: a date stays a date (hours, minutes and seconds make it a time), a moment keeps its offset. Months and years keep the day if the month has it, otherwise the last day of the month: `1 month after "2026-01-31"` is `"2026-02-28"`.
+- `in the time zone` takes a name from the time zone database (`"Europe/Berlin"`, `"America/New_York"`), `"UTC"` or an offset (`"+05:30"`). A moment is moved to the zone; a date or a time without a zone is taken as a time in that zone (`"2026-10-25T00:00:00" in the time zone "Europe/Berlin"` is `"2026-10-25T00:00:00+02:00"`). A time that a clock change skips is moved forward by the change.
+- `between` with moments counts real time: from midnight to midnight in Berlin on the day the clocks go back is 25 hours. A date or a time without a zone can't be compared with a moment.
+- Years are 1 to 9999. A date written in the program is checked when compiling; a wrong one met when running is an error of kind `date`: `The date "2026-02-30" is not understood.`, `I don't know the time zone "Mars/Base".`, `"5/12" is not a date written as "DD.MM.YYYY".`, `The date is outside the years 1 to 9999.`
+- Time zones are read from the time zone database of the computer (`/usr/share/zoneinfo`) by Plain itself, the same way by the interpreter and by native programs. On a computer without it (Windows) only `"UTC"` and offsets work; WebAssembly sees it when the runtime gives it (`node tools/run-wasm.mjs` does).
+
+#### 11.3.2 Ids
+
+| Written | Result |
+|---|---|
+| `a new id` | text of 16 letters and digits, `"06F2Q8M1T0K7ZP3W"`, never the same twice |
+| `a new id like "SHD-"` | the same with the text before it: `"SHD-06F2Q8M1T0K7ZP3W"` |
+
+- An id is Crockford's base 32 (digits and capital letters without `I`, `L`, `O`, `U`): 10 letters for the
+  milliseconds since 1970, then 6 random ones (30 bits) from the system's secure source. Ids sort by when they were
+  made, so a list of them sorted is in the order they were made, and an id says nothing a visitor could guess the
+  next one from.
+- In one program each new id is greater than the one before, even within one millisecond and from work at the same
+  time. Two programs can't make the same id unless they make it in the same millisecond and draw the same 30 random
+  bits.
+- `a new id` is read as an id only when the program has no kind named `id`.
+
+### 11.4 The system
+
+| Written | Result |
+|---|---|
+| `the environment variable "HOME"` | text; empty if there is no such variable |
+| `run "ls -l"` | runs a shell command and waits for it to end |
+| `run "ls -l" and remember the output as listing` | the same, with the command's output in text |
+| `the exit code` | the exit code of the last command |
+
+#### 11.4.1 Required settings
+
+`the setting "API_KEY"` reads a secret from the process environment. The name uses letters, digits and
+underscores and starts with a letter or underscore. Before running any part of the program, Plain checks
+every named setting. It exits with all the missing or empty names on one line. `plain explain` lists the
+required names without reading their values.
+
+A setting is a separate type. It can be used directly with `is` or `is not` against another setting or text,
+in an outgoing request header, or as a webhook signing key. Assigning, formatting, writing or replying
+with a setting is a compile error. Supply values through the process environment.
+
+## 12. Tools
+
+| Command | What it does |
+|---|---|
+| `plain update` | installs the latest stable release when using a release installed by `install.sh` |
+| `plain check FILE` | checks the program without building anything |
+| `… check FILE --json` | the same as one JSON line: `{"ok": false, "file": "a.eng", "line": 3, "message": "…", "ambiguous": true}` or `{"ok": true, "file": "a.eng"}`; exit code 0 or 1. When there are several problems, the first is given as before and `"errors"` lists all of them, each with `file`, `line`, `message` and `ambiguous` |
+| `plain explain FILE` | each sentence as the compiler read it, with its line; brackets show what goes with what: `say (price times 3) and then ((price times 0.15) rounded).` |
+| `plain fmt FILE` | lays the program out the one standard way: two spaces for each level of the program's real structure, a long sentence's next lines one level deeper, comments with the sentence after them, no spaces at the ends of lines and no runs of empty lines. Words never change. If the Core IR would change, the file is left alone. `--check` only says whether `fmt` is needed (exit code 1) |
+| `plain get FILE` | downloads the packages the program uses and writes `plain.lock` (sections 7.1 and 7.2) |
+| `plain search WORD`, `plain publish FILE …` | the package registry (section 7.2) |
+| `plain build FILE --target wasm\|windows` | builds for another platform (section 12.1) |
+| `plain deploy FILE user@host` | builds, installs and checks a site on a systemd server (section 12.2) |
+| `plain test FILE`, `engc.py test FILE` | run an app's test scenarios and report each result (section 12.3) |
+| `plain debug FILE [ARGS...]`, `engc.py debug FILE [ARGS...]` | step through a program sentence by sentence (section 12.4) |
+| `plain mcp` | a Model Context Protocol server (stdio) for AI agents, with the tools `plain_check`, `plain_explain`, `plain_run` (with input, arguments and a time limit) and `plain_guide` |
+| `plain lsp` | a Language Server Protocol server for editors: problems as you type, completion, and hovering shows how a sentence was read |
+| `tools/playground.py` | the language's site with a playground: the server checks and compiles to WebAssembly, the program runs in the browser in a worker with no network and no files (`site/README.md`) |
+| `editors/vscode` | the VS Code extension: highlighting from a TextMate grammar made from `lexicon.json` by `tools/make_grammar.py` (a test checks it is up to date), and the language server for problems, hover and completion (the program's own names, commands, functions and kinds, then the language's phrases) |
+
+`check --json`, `explain`, `fmt`, `get`, the lock file and the answers of the two servers are the same for `plain` and the reference `engc.py`, whose `run` command uses its interpreter. The guide for AI agents is `AGENTS.md`. The tests check every example in it.
+
+On Linux and macOS, `plain update` fetches the latest stable GitHub release for an installation made with `install.sh` on the
+computer's platform. It verifies the SHA-256 and the version printed by the staged binary before replacing
+the installation directory. The existing launcher continues to point at that directory. Users who got
+Plain through a different installation method update through that method.
+
+For these release installations, `plain run` and `plain check` share a last-attempt timestamp under
+`$XDG_CACHE_HOME/plain` or `~/.cache/plain`. They check at most once every 24 hours, with a two-second
+network limit. A notice for a newer release goes to stderr, including for `check --json`. Failed
+lookups are silent. `PLAIN_NO_UPDATE_CHECK=1` skips these lookups.
+
+### 12.1 Other platforms
+
+`plain build program.eng --target wasm` makes `program.wasm`, a WebAssembly program for WASI. Run it with any WASI runtime (`wasmtime program.wasm`) or with Node.js 22: `node tools/run-wasm.mjs program.wasm`. It sees the current folder as its files. It needs `wasi-libc` (Debian/Ubuntu: `apt install wasi-libc`). The tests build examples this way with both compilers and check that they print exactly what the native programs print.
+
+- `try` works (setjmp/longjmp become WebAssembly exceptions). Work `at the same time` and `in the background` is done one item after another, which gives the same results; there is no garbage collector, so memory is given back when the program ends.
+- A program that fetches pages, serves a site, answers messages, uses a database, calls Python or C libraries, or runs other programs is refused with the reason.
+
+On Windows x64, install the native `plain.exe` with `install.ps1` in PowerShell or `install.sh` in Git Bash. The installation bundles Zig and Boehm GC. `plain run program.eng` runs the compiled program and `plain build program.eng` keeps `program.exe`. Rerun the installer to update.
+
+The current Windows runtime supports command-line programs. Sites, network access, databases, Python and C bindings, and launching other programs are outside its current support. Date conversions support UTC and numeric offsets on Windows.
+
+On Linux, `plain build program.eng --target windows` cross-compiles with MinGW-w64 (`apt install mingw-w64`). Set `PLAIN_WINDOWS_GC` to a folder with `include/gc.h` and `lib/libgc.a`. Build bdwgc with `./configure --host=x86_64-w64-mingw32 --enable-threads=posix --disable-shared --with-libatomic-ops=none`. The cross toolchain uses emulated thread-local storage. The native Windows release uses Zig and the Windows C runtime.
+
+### 12.2 Deploy a site
+
+`plain deploy app.eng user@host` builds the site for the local machine's platform, uploads it over SSH,
+and installs or updates the systemd service `plain-app` on the target. Run it from a Linux build machine
+with the target architecture. The target needs systemd, curl, flock, the libraries the app uses and a
+login that can run the installation as root with `sudo -n` or directly. SSH uses normal host-key checks.
+
+The executable goes under `/opt/plain-app`. The service runs as a dedicated systemd user with working
+directory `/var/lib/plain-app`, default port 8080, and optional settings in `/etc/plain/plain-app.env`.
+Place assets and HTTPS credentials required by the app where its service can read them. The health check
+uses the configured port and the loopback interface. For a site with built-in TLS, this local check
+accepts a certificate issued for its public hostname. If the service fails to start or pass its check,
+the installer restores the previous executable and unit when they exist.
+
+### 12.3 Tests in Plain
+
+Write a group `test "A visitor can save"` with action and expectation sentences, followed by
+`that's all.`. A test on one line starts with `test "Empty is refused":`.
+
+```text
+test "A visitor can save"
+  open the "Home" screen.
+  fill their name with "Ana".
+  tap "Save".
+  expect the popup "Saved.".
+  expect the screen to show "Ana".
+  expect their name to be "Ana".
+that's all.
+```
+
+`tap "Save" with their name "Ana"` combines a fill and a tap. Follow an action with
+`and expect the popup "Saved."` to put both on the same line. `expect the popup "…"` compares the entire
+message. `expect the screen to show "…"` looks for text in the screen's main content.
+`expect x to be y` compares the JSON values of two Plain expressions in visitor context. The compiler
+checks these expressions for the `test` command. Each case starts at the app's home address with a new
+visitor and an empty working directory. App setup runs again, including setup for relative database and
+memory paths. Test cases use loopback HTTP in both execution modes. Their forms go through the
+ordinary site routes. Use test settings when the app calls external services or uses absolute paths.
+
+The commands report every case in source order and identify a failed expectation by its source line,
+expected value and actual value. A failure makes the command exit 1. `run` and `build` leave out test actions.
+
+### 12.4 Debug a program
+
+`plain debug program.eng` builds a temporary native executable with a stop before each sentence.
+`engc.py debug program.eng` uses the same command prompt in the interpreter. Pass the program's
+arguments after the file name. The debugger writes to stderr, leaving the program's output on stdout.
+Both the prompt and the program's `ask` sentences read from stdin.
+
+| Debugger command | What it does |
+|---|---|
+| `step` (`s`) | Runs the current sentence and stops at the next one, including in a called command or function. |
+| `next` (`n`) | Steps over calls unless a breakpoint is reached. |
+| `continue` (`c`) | Runs until a breakpoint or the end. |
+| `break N` (`b N`), `delete N` (`d N`) | Adds or removes a breakpoint at line N of the main file. |
+| `show NAME` (also `print`, `p`), `names` | Prints one visible name or every visible name. |
+| `where` (also `bt`) | Shows the source line and the active calls. |
+| `explain` | Shows the compiler's reading of the current line. |
+| `help` (`h`), `quit` (`q`) | Lists commands or stops the program. |
+
+The debugger stops for an uncaught runtime error and allows inspecting globals. It executes parallel
+expressions and background work in interpreter order while debugging so calls can be followed in order.
+Site rule bodies run one at a time in a debug build. Regular builds leave out the debugger hooks.
+
+## 13. The vocabulary
+
+Every synonym is listed in `lexicon.json`; the edition is in its field `edition` (now 2026).
+
+The rules of an edition:
+- within an edition no phrase changes its meaning or disappears; articles, polite words, label words, number words, contractions, symbols and currencies don't change at all;
+- new phrases can be added within an edition only if no program that compiled before is read differently (the examples and tests guard this);
+- anything else is a new edition with its own snapshot.
+
+The snapshot of the edition is `editions/2026.json`; the `Editions` test checks the vocabulary against it.
+
+## 14. What is not there yet
+
+- sites, the network, databases and Python in WebAssembly and Windows programs (12.1);
+- native mobile apps: a site or an app can be installed on a phone's home screen (9.7.2, 9.7.4), but there is no build for the app stores;
+- inline buttons under a message and sending a message to everyone.

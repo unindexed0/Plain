@@ -1,0 +1,59 @@
+Note: Fit, a fitness tracker. This page is the whole app: run it with "plain run fitness.eng" and open
+Note: http://localhost:8080 on a computer or a phone.
+
+the app is called "Fit".
+the app uses a dark theme with the accent color neon green.
+the navigation bar has "Dashboard", "Add Workout" and "Analytics".
+
+a workout has a name, a category, a duration (number), calories (number) and a time.
+
+when someone opens the app
+  set their nickname to "Alex".
+  set their goal to 2000.
+  add a new workout with name "Morning Run", category "Cardio", duration 30,
+    calories 300 and time "08:00" to their workouts.
+  add a new workout with name "Powerlifting", category "Strength", duration 45,
+    calories 200 and time "12:30" to their workouts.
+that's all.
+
+on the "Dashboard" screen
+  show a heading "Welcome back," and then their nickname.
+  set burned to the sum of (the calories of w for every w in their workouts).
+  show a progress ring of burned out of their goal with the label "kcal burned today".
+  show a title "Recent Workouts".
+  for every workout in their workouts
+    show a card with the name of workout, the time of workout and the calories of workout and then "kcal".
+  that's all.
+that's all.
+
+on the "Add Workout" screen
+  show a heading "Add a workout".
+  show a text box "Workout Name" as their entry.
+  show a choice "Category" of "Cardio", "Strength" and "Flexibility" as their category.
+  show a number box "Duration (min)" as their minutes.
+  show a number box "Calories Burned" as their burn.
+  show a button "Save Workout".
+that's all.
+
+when someone taps "Save Workout"
+  if their entry is "", show a popup "Please name the workout.".
+  otherwise
+    add a new workout with name their entry, category their category, duration their minutes,
+      calories their burn and time (the current moment written in the format "hh:mm") to their workouts.
+    set their entry to "".
+    show a popup "Workout saved successfully".
+    go to the "Dashboard" screen.
+  that's all.
+that's all.
+
+on the "Analytics" screen
+  show a heading "Analytics".
+  show a stat "Total time" with the sum of (the duration of w for every w in their workouts) and then "min".
+  show a stat "Personal record" with the calories of (the w in their workouts with the largest calories)
+    and then "kcal".
+  show a title "By category".
+  for every category in ("Cardio", "Strength" and "Flexibility")
+    set found to every w in their workouts where the category of w is category.
+    show a stat category with the sum of (the calories of w for every w in found) and then "kcal".
+  that's all.
+that's all.

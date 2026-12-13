@@ -1,0 +1,54 @@
+Note: A studio schedule with class details and bookings for each visitor.
+
+the app is called "Studio".
+the app uses a light theme with the accent color violet.
+the navigation bar has "Classes" with the icon "calendar" and "My bookings" with the icon "star".
+a badge saying "Open" is green, "Few spots" is amber and "Full" is red.
+
+a session has a title, a slot, a coach and spots (number).
+the app keeps sessions in the database "studio.db".
+remember everything in "studio.json".
+
+add a new session with title "Morning flow", slot "Mon 08:00", coach "Morgan" and spots 8 to the sessions.
+add a new session with title "Power yoga", slot "Mon 19:00", coach "Taylor" and spots 2 to the sessions.
+add a new session with title "Stretch and breathe", slot "Tue 18:30", coach "Morgan" and spots 0 to the sessions.
+add a new session with title "Yin evening", slot "Wed 20:00", coach "Casey" and spots 6 to the sessions.
+
+on the "Classes" screen
+  show a heading "This week" with the icon "calendar".
+  in two columns
+    for every session in the sessions
+      if the spots of session is 0, set state to "Full".
+      otherwise, if the spots of session is at most 2, set state to "Few spots".
+      otherwise set state to "Open".
+      show a card with the title of session, ((the slot of session) and then "·" and then (the coach of session)),
+        state as a badge, opening the "Class" screen for session.
+    that's all.
+  that's all.
+that's all.
+
+on the "Class" screen for a session in the sessions by its title
+  show a heading the title of session.
+  show a stat "When" with the slot of session with the icon "clock".
+  show a stat "With" with the coach of session with the icon "user".
+  show a stat "Spots left" with the spots of session.
+  show a button "Book this class" with the icon "check".
+that's all.
+
+on the "My bookings" screen
+  show a heading "My bookings" with the icon "star".
+  for every title in their bookings, show a card with title.
+  when their bookings are empty, show a title "No bookings yet".
+that's all.
+
+when someone taps "Book this class"
+  if (every title in their bookings where title is the title of session) is not empty
+    show a popup "You already booked this class.".
+  otherwise, if the spots of session is 0
+    show a popup "This class is full.".
+  otherwise
+    set the spots of session to (the spots of session) minus 1.
+    add the title of session to their bookings.
+    go to the "My bookings" screen.
+  that's all.
+that's all.
