@@ -4,7 +4,7 @@
       "description": "weekdays, weekends, the start and end of a month, ages and the days of a month.",
       "versions": {
         "1.0.0": {
-          "url": "https://raw.githubusercontent.com/unindexed0/plain/main/registry/packages/calendar/1.0.0/calendar.eng",
+          "url": "https://raw.githubusercontent.com/unindexed0/Plain/main/registry/packages/calendar/1.0.0/calendar.eng",
           "sha256": "06913554e5ae4155c1d29195cc7617da99230284e87e76fde217002fe80532f7"
         }
       }
@@ -13,7 +13,7 @@
       "description": "read and write lines of comma-separated values, with fields in quotes (\"a, b\") and quotes in them (\"\").",
       "versions": {
         "1.0.0": {
-          "url": "https://raw.githubusercontent.com/unindexed0/plain/main/registry/packages/csv/1.0.0/csv.eng",
+          "url": "https://raw.githubusercontent.com/unindexed0/Plain/main/registry/packages/csv/1.0.0/csv.eng",
           "sha256": "651ac9adb430cd8a436b21601bc8dadaf0bd366e91e28a6c402c9e433219ed9b"
         }
       }
@@ -22,7 +22,7 @@
       "description": "points, distances, and the area and perimeter of circles, rectangles and triangles.",
       "versions": {
         "1.0.0": {
-          "url": "https://raw.githubusercontent.com/unindexed0/plain/main/registry/packages/geometry/1.0.0/geometry.eng",
+          "url": "https://raw.githubusercontent.com/unindexed0/Plain/main/registry/packages/geometry/1.0.0/geometry.eng",
           "sha256": "4b841e750a2fb847886f41c2d8ca365ec40dc7a7fdd08d6e852319524b23b137"
         }
       }
@@ -31,7 +31,7 @@
       "description": "ready parts for the screens of an app: a page top, a summary of numbers, facts, steps, a list, a tally and a share.",
       "versions": {
         "1.0.0": {
-          "url": "https://raw.githubusercontent.com/unindexed0/plain/main/registry/packages/parts/1.0.0/parts.eng",
+          "url": "https://raw.githubusercontent.com/unindexed0/Plain/main/registry/packages/parts/1.0.0/parts.eng",
           "sha256": "7cd9f907dc9bb514f2bfe76777f8552f816ef7eba5a4e43df27b4f842796a61f"
         }
       }
@@ -40,7 +40,7 @@
       "description": "the median, the mode, the range, the variance and the standard deviation of a list of numbers.",
       "versions": {
         "1.0.0": {
-          "url": "https://raw.githubusercontent.com/unindexed0/plain/main/registry/packages/stats/1.0.0/stats.eng",
+          "url": "https://raw.githubusercontent.com/unindexed0/Plain/main/registry/packages/stats/1.0.0/stats.eng",
           "sha256": "cc2cf43c4938ed5ea19dfd1bbf2dd7819741d5345bf19e4b5717effcccf0818e"
         }
       }
@@ -49,7 +49,7 @@
       "description": "is a text an email address, a phone number, a date, a whole number, a number, a link or a postcode?",
       "versions": {
         "1.0.0": {
-          "url": "https://raw.githubusercontent.com/unindexed0/plain/main/registry/packages/validate/1.0.0/validate.eng",
+          "url": "https://raw.githubusercontent.com/unindexed0/Plain/main/registry/packages/validate/1.0.0/validate.eng",
           "sha256": "5824f8e4e38f1f7995af779fa13e458bfe316eec9ddb48d907a8825d1013a0d8"
         }
       }
