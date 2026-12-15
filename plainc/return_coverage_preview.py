@@ -1,11 +1,13 @@
-"""Schema 2 preview: only explicitly authored returns in local screenless tests."""
+"""Schema 2 preview: only explicitly authored statements in local screenless tests."""
 import json
 import sys
 
 from .app_tests import run_tests
 
 
-def run_preview(source, path, compile_source):
+def run_preview(source, path, compile_source, *, statements=False):
+    label = "Statement" if statements else "Return"
+    kind = "statements" if statements else "returns"
     rows = {}
     complete = True
 
@@ -17,16 +19,16 @@ def run_preview(source, path, compile_source):
         for point, hit in points.items():
             rows[point] = rows.get(point, False) or hit
 
-    status = run_tests(source, path, compile_source, unit_return_trace=record)
+    status = run_tests(source, path, compile_source, unit_return_trace=record, unit_statements=statements)
     if complete:
-        print(f"Return coverage preview: {sum(rows.values())}/{len(rows)} authored returns.")
-        for (file, span, _arm), hit in sorted(rows.items()):
+        print(f"{label} coverage preview: {sum(rows.values())}/{len(rows)} authored {kind}.")
+        for (file, span, arm), hit in sorted(rows.items()):
             if not hit:
-                print(f"  not covered: {file}:{span[0]}:{span[1]} (return)")
+                print(f"  not covered: {file}:{span[0]}:{span[1]} ({arm})")
     else:
-        print("Return coverage preview incomplete: a test worker did not finish.")
+        print(f"{label} coverage preview incomplete: a test worker did not finish.")
     points = [dict(file=file, span=list(span), kind="statement", statement=arm, hit=hit)
               for (file, span, arm), hit in sorted(rows.items())] if complete else []
-    print(json.dumps(dict(version=2, format="plain-return-coverage-preview",
+    print(json.dumps(dict(version=2, format=f"plain-{label.lower()}-coverage-preview",
                           complete=complete, points=points)), file=sys.stderr)
     return status or int(not complete)

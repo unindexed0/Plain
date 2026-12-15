@@ -81,16 +81,16 @@ def compile_probe(source, case, path, compile_source, *, authored_ifs=False, tes
     return executable, name, program
 
 
-def _return_child(file, last_line, destination):
+def _return_child(file, last_line, destination, mode):
     import engc
     from .app_coverage_trace import AppTrace
 
     program = engc.compile_source(sys.stdin.read(), file, authored_through=int(last_line))
     with open(destination, "x", encoding="utf-8") as trace:
-        AppTrace(program, Path(file).resolve().parent, trace, returns=True).run()
+        AppTrace(program, Path(file).resolve().parent, trace, returns=True, statements=mode == "statement").run()
 
 
-def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None, mocks=None, return_trace=None):
+def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None, mocks=None, return_trace=None, statements=False):
     root = str(Path(__file__).resolve().parents[1])
     # The child changes cwd; make the path absolute without folding symlink/..
     # components, which would change the directory used for local imports.
@@ -106,7 +106,7 @@ def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None
 
         child[3] = ("import sys; sys.path.insert(0, sys.argv[2]); "
                     "from plainc.unit_tests import _return_child; "
-                    "_return_child(sys.argv[1], sys.argv[3], sys.argv[4])")
+                    "_return_child(sys.argv[1], sys.argv[3], sys.argv[4], sys.argv[5])")
     tracing = coverage or return_trace is not None
     if coverage:
         from threading import Event, Lock
@@ -138,6 +138,8 @@ def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None
                     if tracing:
                         trace = Path(trace_dir) / "trace.json"
                         command = [*child, str(len(source.splitlines())), str(trace)]
+                    if return_trace is not None:
+                        command = [*command, "statement" if statements else "return"]
                     proc = subprocess.run(command, cwd=working, input=executable, text=True, encoding="utf-8",
                                       stdout=output, stderr=subprocess.DEVNULL, timeout=15,
                                       env=dict(os.environ, PYTHONIOENCODING="utf-8"))

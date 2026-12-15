@@ -127,6 +127,7 @@ struct Gen<'a> {
     timers: IndexMap<String, i64>,
     coverage: Option<(String, Vec<TracePoint>)>,
     return_coverage: bool,
+    print_coverage: bool,
 }
 
 impl<'a> Gen<'a> {
@@ -179,6 +180,7 @@ impl<'a> Gen<'a> {
             timers: IndexMap::new(),
             coverage: None,
             return_coverage: false,
+            print_coverage: false,
         };
         g.main_locals = g.private_globals();
         g
@@ -1769,6 +1771,11 @@ impl<'a> Gen<'a> {
                 self.write_target(target, r, &t)?;
             }
             St::Print(parts) => {
+                if self.print_coverage {
+                    if let Some(span) = crate::core::return_sites::lookup(s) {
+                        self.cover_point(s, &span, TraceArm::Print);
+                    }
+                }
                 let mut vals = Vec::new();
                 for p in parts {
                     let pt = self.ty(p);
@@ -3064,6 +3071,7 @@ pub(crate) enum TraceArm {
     Else,
     Then,
     Return,
+    Print,
 }
 
 impl TraceArm {
@@ -3072,6 +3080,7 @@ impl TraceArm {
             Self::Else => "else",
             Self::Then => "then",
             Self::Return => "return",
+            Self::Print => "print",
         }
     }
 }
@@ -3088,10 +3097,11 @@ pub(crate) fn build_coverage(prog: &[S], types: &Types, file: &str, output: &Pat
     Ok(gen.coverage.take().unwrap().1)
 }
 
-pub(crate) fn build_return_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
-                             marker: &str) -> Res<Vec<TracePoint>> {
+pub(crate) fn build_statement_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
+                             marker: &str, prints: bool) -> Res<Vec<TracePoint>> {
     let mut gen = Gen::new(prog, types, file);
     gen.return_coverage = true;
+    gen.print_coverage = prints;
     gen.coverage = Some((marker.to_string(), Vec::new()));
     gen.cdecls.insert("dprintf".into(), "declare i32 @dprintf(i32, ptr, ...)".into());
     let ir = gen.module()?;

@@ -1658,7 +1658,7 @@ pub fn rule_kinds(prog: &[S], temps: &[String]) -> Vec<i32> {
     out
 }
 
-/// Scoped to the return preview. Weak handles reserve addresses without retaining discarded ASTs.
+/// Scoped to statement coverage previews. Weak handles reserve addresses without retaining discarded ASTs.
 pub(crate) mod return_sites {
     use super::*;
     use std::{collections::HashMap, rc::Weak};

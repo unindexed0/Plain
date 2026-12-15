@@ -2009,7 +2009,12 @@ class Parser:
                 if span is not None:
                     node.authored_return = span
             return node
-        return self.simple(toks)
+        node = self.simple(toks)
+        if origins is not None and k == "PRINT" and isinstance(node, Print):
+            span = self.authored_span(toks, origins)
+            if span is not None:
+                node.authored_print = span
+        return node
 
     def repeat(self, toks):
         if len(toks) == 4 and is_word(toks[1], "as") and toks[2].kind == "NUM" and toks[2].value == 1 and \

@@ -96,8 +96,13 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
     run_inner(source, file, cases, files, outcomes, mocks, None)
 }
 
-pub(super) fn run_inner(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files, mut outcomes: Option<&mut Vec<Result<(), String>>>, mocks: Option<&super::mocks::Mocks>,
+pub(super) fn run_inner(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files, outcomes: Option<&mut Vec<Result<(), String>>>, mocks: Option<&super::mocks::Mocks>,
              returns: Option<&mut Option<BTreeMap<llvm::TracePoint, bool>>>) -> Result<bool, EngError> {
+    run_statement_preview(source, file, cases, files, outcomes, mocks, returns, false)
+}
+
+pub(super) fn run_statement_preview(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files, mut outcomes: Option<&mut Vec<Result<(), String>>>, mocks: Option<&super::mocks::Mocks>,
+             returns: Option<&mut Option<BTreeMap<llvm::TracePoint, bool>>>, prints: bool) -> Result<bool, EngError> {
     // Property sampling captures outcomes and is not a normal screenless unit run.
     let coverage = outcomes.is_none().then(|| std::env::var_os("PLAIN_UNIT_COVERAGE"))
         .flatten().filter(|p| !p.is_empty());
@@ -123,9 +128,11 @@ pub(super) fn run_inner(source: &str, file: &str, cases: &[Case], files: &super:
             super::fixtures::seed(&working, files, case.line, file)?;
             let trace = dir.join(format!("coverage-{i}"));
             let points = if tracing {
-                let build = if returns.is_some() { llvm::build_return_coverage } else { llvm::build_coverage };
-                build(&program.prog, &program.types, &program.file, &binary,
-                      &name)?
+                if returns.is_some() {
+                    llvm::build_statement_coverage(&program.prog, &program.types, &program.file, &binary, &name, prints)?
+                } else {
+                    llvm::build_coverage(&program.prog, &program.types, &program.file, &binary, &name)?
+                }
             } else {
                 llvm::build(&program.prog, &program.types, &program.file, &binary)?;
                 Vec::new()
@@ -413,4 +420,53 @@ fn private_unit_return_cross_backend() {
         captured.push(serde_json::json!([case.name, passed, rows]));
     }
     println!("UNIT_RETURN_PARITY:{}", serde_json::to_string(&captured).unwrap());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_statement_preview_keeps_prints_separate_from_returns() {
+    use crate::syntax::split_sentences;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("print-unit");
+    let source = r#"to find score of a number
+  say "α". say "β" if the number is 2. say "γ".
+  give back the number.
+that's all.
+test "One": expect score of 1 to be 1.
+"#;
+    let main = dir.join("direct.eng");
+    std::fs::write(&main, source).unwrap();
+    let file = main.to_str().unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    crate::core::return_sites::scoped(|| {
+        use crate::core::{clone_body, return_sites, walk, St};
+        let (program, _) = compile_probe(source, &cases[0], file, true, None).unwrap();
+        let prints = walk(&program.prog).into_iter().filter(|s| matches!(s.k, St::Print(_))).collect::<Vec<_>>();
+        let clones = clone_body(&prints, "old", "new");
+        for nodes in [&prints, &clones] {
+            let columns = nodes.iter()
+                .filter_map(|s| return_sites::lookup(s).map(|span| (span.start, span.end)))
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(columns, [((2, 3), (2, 10)), ((2, 12), (2, 19)), ((2, 40), (2, 47))]
+                .into_iter().collect::<std::collections::BTreeSet<_>>());
+        }
+    });
+    let point = |l, start, end, arm| ("direct.eng".into(), (l, start), (l, end), arm);
+    for prints in [false, true] {
+        let mut rows = None;
+        let passed = crate::core::return_sites::scoped(|| {
+            run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut rows), prints)
+        }).unwrap();
+        assert!(passed);
+        let mut expected = BTreeMap::from([(point(3, 3, 23, llvm::TraceArm::Return), true)]);
+        if prints {
+            expected.extend([
+                (point(2, 3, 10, llvm::TraceArm::Print), true),
+                (point(2, 12, 19, llvm::TraceArm::Print), false),
+                (point(2, 40, 47, llvm::TraceArm::Print), true),
+            ]);
+        }
+        assert_eq!(rows, Some(expected));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

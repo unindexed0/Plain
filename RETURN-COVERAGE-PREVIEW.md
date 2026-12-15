@@ -22,3 +22,10 @@ incomplete, discards partial points and causes a nonzero exit.
 
 This preview covers explicitly written returns in the entry file and its
 local modules, not generated statements, app tests, or other statements.
+
+To also report explicitly authored `say`/print statements, use
+`--statement-coverage-preview` instead. It follows the same single-file
+and incomplete-run rules, with the independent format
+`plain-statement-coverage-preview` and `statement` values `print` and
+`return`. The return-only flag keeps its previous output. This does not
+cover assignments, loops, or all other statement types.

@@ -325,7 +325,7 @@ def literal_pair(source, cases, fixtures, update):
                for line in source.split("\n"))
 
 
-def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *, mocks=None, app_trace=None, return_trace=None, unit_return_trace=None):
+def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *, mocks=None, app_trace=None, return_trace=None, unit_return_trace=None, unit_statements=False):
     from .app import is_screen_header
 
     mode = "branch"
@@ -349,7 +349,7 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
     if app_trace is not None and (not cases or not any(is_screen_header(s.text) for s in code)):
         raise EngError("App coverage requires screens and tests.", 0, path)
     if unit_return_trace is not None and (not cases or any(is_screen_header(s.text) for s in code)):
-        raise EngError("Return coverage requires screenless tests.", 0, path)
+        raise EngError(("Statement" if unit_statements else "Return") + " coverage requires screenless tests.", 0, path)
     if not cases:
         print("No tests found.")
         return 0
@@ -357,7 +357,7 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
         if names:
             raise EngError("Screen snapshots require an app with screens.", 0, path)
         from .unit_tests import run_units
-        return run_units(source, path, cases, compile_source, fixtures, mocks=mocks, return_trace=unit_return_trace)
+        return run_units(source, path, cases, compile_source, fixtures, mocks=mocks, return_trace=unit_return_trace, statements=unit_statements)
     for case in cases:
         for step in case.steps:
             if step.kind == "raise":

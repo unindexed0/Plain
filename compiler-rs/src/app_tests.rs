@@ -458,28 +458,34 @@ fn controlled_app_stop(status: &std::io::Result<std::process::ExitStatus>) -> bo
 }
 
 pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngError> {
-    if args == ["--return-coverage-preview"] {
+    let statements = args == ["--statement-coverage-preview"];
+    if statements || args == ["--return-coverage-preview"] {
+        let (title, label, format) = if statements {
+            ("Statement", "statements", "plain-statement-coverage-preview")
+        } else {
+            ("Return", "returns", "plain-return-coverage-preview")
+        };
         let (code, cases) = split_tests(split_sentences(source, file)?)?;
         if cases.is_empty() || code.iter().any(|s| is_screen_header(&s.text)) {
-            return Err(EngError::new("Return coverage requires screenless tests.", 0, file));
+            return Err(EngError::new(format!("{title} coverage requires screenless tests."), 0, file));
         }
         let mut capture = None;
         let passed = crate::core::return_sites::scoped(|| {
-            unit::run_inner(source, file, &cases, &vec![], None, None, Some(&mut capture))
+            unit::run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut capture), statements)
         })?;
         let complete = capture.is_some();
         let mut points = Vec::new();
         if let Some(rows) = capture {
-            println!("Return coverage preview: {}/{} authored returns.", rows.values().filter(|&&hit| hit).count(), rows.len());
+            println!("{title} coverage preview: {}/{} authored {label}.", rows.values().filter(|&&hit| hit).count(), rows.len());
             for ((file, (l1,c1), (l2,c2), arm), hit) in rows {
-                if !hit { println!("  not covered: {file}:{l1}:{c1} (return)"); }
+                if !hit { println!("  not covered: {file}:{l1}:{c1} ({})", arm.label()); }
                 points.push(serde_json::json!({"file": file, "span": [l1,c1,l2,c2],
                     "kind": "statement", "statement": arm.label(), "hit": hit}));
             }
         } else {
-            println!("Return coverage preview incomplete: a test worker did not finish.");
+            println!("{title} coverage preview incomplete: a test worker did not finish.");
         }
-        eprintln!("{}", serde_json::json!({"version":2,"format":"plain-return-coverage-preview","complete":complete,"points":points}));
+        eprintln!("{}", serde_json::json!({"version":2,"format":format,"complete":complete,"points":points}));
         return Ok(passed && complete);
     }
     if args == ["--app-coverage"] {

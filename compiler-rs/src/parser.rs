@@ -3357,7 +3357,13 @@ impl<'a> Parser<'a> {
             }
             return Ok(Node::Stmt(statement));
         }
-        Ok(Node::Stmt(self.simple(toks)?))
+        let statement = self.simple(toks)?;
+        if k == "PRINT" && matches!(statement.k, St::Print(_)) {
+            if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
+                crate::core::return_sites::record(&statement, span);
+            }
+        }
+        Ok(Node::Stmt(statement))
     }
 
     fn repeat(&mut self, toks: &[Tok]) -> Res<S> {

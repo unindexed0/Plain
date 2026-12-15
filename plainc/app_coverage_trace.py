@@ -4,26 +4,32 @@ from pathlib import Path
 from threading import Lock
 
 from .branch_coverage import Tracer
-from .core import Return, walk_stmts
+from .core import Print, Return, walk_stmts
 
 
 class AppTrace(Tracer):
-    def __init__(self, program, root, trace, *, returns=False):
+    def __init__(self, program, root, trace, *, returns=False, statements=False):
         super().__init__(program, root)
         self.by_statement = {s: p for s, p in self.by_statement.items() if not Path(p[0]).is_absolute()}
         self.points = {k: v for k, v in self.points.items() if not Path(k[0]).is_absolute()}
         self.return_sites = {}
-        if returns:
+        if returns or statements:
             # Separate inventory: never mix statement hits into v1 branch points.
             self.points.clear()
             self.by_statement.clear()
             for statement in walk_stmts(program.prog):
-                span = getattr(statement, "authored_return", None)
-                if not isinstance(statement, Return) or span is None:
+                if isinstance(statement, Return):
+                    arm = "return"
+                elif statements and isinstance(statement, Print):
+                    arm = "print"
+                else:
+                    continue
+                span = getattr(statement, f"authored_{arm}", None)
+                if span is None:
                     continue
                 source = Path(statement.file).resolve()
                 if source.is_relative_to(root):
-                    key = (str(source.relative_to(root)), (*span[0], *span[1]), "return")
+                    key = (str(source.relative_to(root)), (*span[0], *span[1]), arm)
                     self.return_sites[statement] = key
                     self.points[key] = False
         self.trace = trace
@@ -33,7 +39,7 @@ class AppTrace(Tracer):
 
     def stmt(self, statement):
         if statement in self.return_sites:
-            # Record entry before evaluating the return expression.
+            # Record entry before evaluating statement operands.
             self.record(self.return_sites[statement])
             return super().stmt(statement)
         point = self.by_statement.get(statement)
