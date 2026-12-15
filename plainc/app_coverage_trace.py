@@ -52,6 +52,9 @@ class AppTrace(Tracer):
                 elif (statements and isinstance(statement, Eval) and isinstance(statement.expr, Builtin)
                       and statement.expr.name == "wait"):
                     arm = "wait"
+                elif (statements and isinstance(statement, Eval) and isinstance(statement.expr, Builtin)
+                      and statement.expr.name == "cancel_pending"):
+                    arm = "cancel_pending"
                 elif statements and isinstance(statement, CallStmt):
                     arm = "call"
                 elif statements and isinstance(statement, Try):

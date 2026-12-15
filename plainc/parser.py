@@ -2097,6 +2097,10 @@ class Parser:
             elif (k == "WAIT" and isinstance(node, Eval) and isinstance(node.expr, Builtin)
                   and node.expr.name == "wait"):
                 kind = "wait"
+            elif (len(toks) >= 3 and is_word(toks[0], "cancel") and is_word(toks[1], "pending")
+                  and isinstance(node, Eval) and isinstance(node.expr, Builtin)
+                  and node.expr.name == "cancel_pending"):
+                kind = "cancel_pending"
             elif isinstance(node, CallStmt):
                 # Command matching selected a whole statement, not a value call.
                 kind = "call"

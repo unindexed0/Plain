@@ -2018,8 +2018,12 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::Eval(e) => {
-                if matches!(&e.k, Ex::Builtin(name, _) if name == "wait") {
-                    self.cover_full_statement(s, TraceArm::Wait);
+                if let Ex::Builtin(name, _) = &e.k {
+                    match name.as_str() {
+                        "wait" => self.cover_full_statement(s, TraceArm::Wait),
+                        "cancel_pending" => self.cover_full_statement(s, TraceArm::CancelPending),
+                        _ => {}
+                    }
                 }
                 self.expr(e)?;
             }
@@ -3186,6 +3190,7 @@ pub(crate) enum TraceArm {
     Call,
     Wait,
     Halve,
+    CancelPending,
 }
 
 #[derive(Clone, Copy)]
@@ -3231,6 +3236,7 @@ impl TraceArm {
             Self::Call => "call",
             Self::Wait => "wait",
             Self::Halve => "halve",
+            Self::CancelPending => "cancel_pending",
         }
     }
 }

@@ -2069,3 +2069,55 @@ that's all.
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_cancel_pending_requires_selected_builtin_and_physical_origin() {
+    use crate::core::{clone_body, return_sites, walk, Ex, St};
+    use std::collections::BTreeSet;
+    let authored = r#"to find score of a number
+  set job to (the number plus 40), in the background.
+  wait for job.
+  say "α". cancel pending job. cancel pending job if the number is 2.
+  give back the result of job.
+that's all.
+say score of 1.
+"#;
+    let source = format!("{}set generated to 1, in the background.\ncancel pending generated.\n", authored);
+    let file = "cancel-pending.eng";
+    let is_cancel = |s: &crate::core::S| matches!(&s.k, St::Eval(expr)
+        if matches!(&expr.k, Ex::Builtin(name, _) if name == "cancel_pending"));
+    return_sites::scoped(|| {
+        let ordinary = crate::compile_source(&source, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(&source, file, crate::syntax::LEXICON_JSON, false, Some(authored.lines().count() as u32)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        assert!(walk(&ordinary.prog).iter().filter(|s| is_cancel(s)).all(|s| return_sites::lookup(s).is_none()));
+        let cancel = walk(&traced.prog).into_iter().filter(is_cancel).collect::<Vec<_>>();
+        assert_eq!(cancel.len(), 3);
+        assert!(cancel.iter().any(|s| s.line == authored.lines().count() as u32 + 2 && return_sites::lookup(s).is_none()));
+        for nodes in [&cancel, &clone_body(&cancel, "old", "new")] {
+            let spans = nodes.iter().filter_map(|s| {
+                let span = return_sites::lookup(s)?;
+                assert_eq!(s.file, file);
+                Some((span.start, span.end))
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((4, 12), (4, 30)), ((4, 32), (4, 50))]));
+        }
+
+        let shadowed = r#"to cancel pending a value.
+  say value.
+that's all.
+to find score of a number
+  cancel pending the number.
+  give back the number.
+that's all.
+say score of 1.
+"#;
+        let shadow = crate::compile_with_authored_ifs(shadowed, "shadow.eng", crate::syntax::LEXICON_JSON, false,
+            Some(shadowed.lines().count() as u32)).unwrap();
+        let nodes = walk(&shadow.prog);
+        assert!(nodes.iter().all(|s| !is_cancel(s)));
+        assert!(nodes.iter().any(|s| matches!(s.k, St::CallStmt(_)) && return_sites::lookup(s).is_some()));
+    });
+}
