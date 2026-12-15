@@ -1728,9 +1728,11 @@ impl<'a> Gen<'a> {
         match &s.k {
             St::Assign { target, expr } => {
                 if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source)) {
-                    use crate::core::return_sites::{is_double, is_read_file};
+                    use crate::core::return_sites::{is_double, is_field_set, is_read_file};
                     let arm = if is_read_file(s) { TraceArm::ReadFile }
-                        else if is_double(s) { TraceArm::Double } else { TraceArm::Assign };
+                        else if is_double(s) { TraceArm::Double }
+                        else if matches!(&target.k, Ex::Field { .. }) && is_field_set(s) { TraceArm::FieldSet }
+                        else { TraceArm::Assign };
                     self.cover_full_statement(s, arm);
                 }
                 let v = self.expr(expr)?;
@@ -3159,6 +3161,7 @@ pub(crate) enum TraceArm {
     Sort,
     Reverse,
     Try,
+    FieldSet,
 }
 
 #[derive(Clone, Copy)]
@@ -3196,6 +3199,7 @@ impl TraceArm {
             Self::Sort => "sort",
             Self::Reverse => "reverse",
             Self::Try => "try",
+            Self::FieldSet => "set_field",
         }
     }
 }

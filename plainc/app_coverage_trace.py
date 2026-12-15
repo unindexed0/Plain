@@ -26,7 +26,7 @@ class AppTrace(Tracer):
                 elif statements and isinstance(statement, WriteFile) and not statement.append:
                     arm = "write_file"
                 elif statements and isinstance(statement, Assign):
-                    arm = next((tag for tag in ("read_file", "double")
+                    arm = next((tag for tag in ("read_file", "double", "set_field")
                                 if hasattr(statement, f"authored_{tag}")), "assign")
                 elif statements and isinstance(statement, AddTo) and statement.kind == "list":
                     arm = "add"

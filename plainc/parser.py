@@ -2060,6 +2060,10 @@ class Parser:
                   and isinstance(node, Assign) and isinstance(node.expr, Builtin)
                   and node.expr.name == "file_text"):
                 kind = "read_file"
+            # Only an explicit SET whose chosen target is a record field.
+            # Implicit IS, arithmetic updates, indices and table keys are distinct.
+            elif k == "SET" and isinstance(node, Assign) and isinstance(node.target, Field):
+                kind = "set_field"
             # Numeric updates and special SET forms may also produce Assign.
             elif (k == "SET" and len(toks) >= 4 and toks[1].kind == "WORD"
                   and toks[2].kind == "TO" and isinstance(node, Assign)):

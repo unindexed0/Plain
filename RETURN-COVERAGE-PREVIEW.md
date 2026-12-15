@@ -24,7 +24,8 @@ This preview covers explicitly written returns in the entry file and its
 local modules, not generated statements, app tests, or other statements.
 
 Use `--statement-coverage-preview` to also report authored `say`/print,
-simple single-target `set NAME to VALUE`, direct `add ... to ...` on a list,
+simple `set NAME to VALUE`, explicit field writes such as
+`set the FIELD of NAME to VALUE`, direct `add ... to ...` on a list,
 single-variable `double NAME`, explicit list or table removal, direct list
 `sort` (with or without a key), direct list `reverse`, and explicit
 loop commands such as `stop the loop` and `skip this one`, direct
@@ -41,7 +42,7 @@ This option uses the same single-file and incomplete-run rules. Its format
 is `plain-statement-coverage-preview`. The `statement` values are `print`,
 `assign`, `remove`, `fail`, `repeat`, `for_each`, `for_range`, `until`, `while`,
 `write_file`, `read_file`, `add`, `double`, `break`, `continue`, `sort`,
-`reverse`, `try`, and `return`. Numeric or text additions, other numeric
+`reverse`, `try`, `set_field`, and `return`. Numeric or text additions, other numeric
 updates (such as `halve`),
 special assignment forms, implicit file reads, file append or removal, program
 exit, and other loop headers and statement types are not covered. The

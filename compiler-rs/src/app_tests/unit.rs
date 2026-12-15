@@ -1666,3 +1666,49 @@ that's all.
         }
     });
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_explicit_field_set_preserves_origin_without_tagging_lowered_writes() {
+    use crate::core::{clone_body, return_sites, walk, Ex, St};
+    use std::collections::BTreeSet;
+    let authored = r#"a counter has a tally (number).
+to find score of a number
+  set box to a new counter with tally 1.
+  the tally of box is 2.
+  double the tally of box.
+  say "α". set the tally of box to 7. set the tally of box to 8 if the number is 1.
+  try the following
+    if the number is 2, set the tally of box to 8 divided by (the number minus 2).
+  if something goes wrong
+    give back the tally of box plus 10.
+  that's all.
+  give back the tally of box.
+that's all.
+set xs to 1 and 2.
+set item 1 of xs to 3.
+set map to an empty table.
+set map of "key" to 4.
+say score of 0.
+"#;
+    let source = format!("{}set tail to a new counter with tally 3.\nset the tally of tail to 9.\n", authored);
+    let file = "field-set.eng";
+    return_sites::scoped(|| {
+        let ordinary = crate::compile_source(&source, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(&source, file, crate::syntax::LEXICON_JSON, false, Some(authored.lines().count() as u32)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        assert!(walk(&ordinary.prog).iter().all(|s| !return_sites::is_field_set(s)));
+        let nodes = walk(&traced.prog);
+        for nodes in [&nodes, &clone_body(&nodes, "old", "new")] {
+            let spans = nodes.iter().filter(|s| return_sites::is_field_set(s)).map(|s| {
+                assert!(matches!(&s.k, St::Assign { target, .. } if matches!(&target.k, Ex::Field { .. })));
+                assert_eq!(s.file, file);
+                let span = return_sites::lookup(s).unwrap();
+                (span.start, span.end)
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((6, 12), (6, 37)), ((6, 39), (6, 64)), ((8, 25), (8, 82))]));
+        }
+        assert_eq!(nodes.iter().filter(|s| matches!(&s.k, St::Assign { target, .. } if matches!(&target.k, Ex::Field { .. }))).count(), 6);
+    });
+}

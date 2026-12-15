@@ -1673,6 +1673,7 @@ pub(crate) mod return_sites {
         AddCandidate,
         Loop(LoopRole),
         ReadFile,
+        FieldSet,
     }
 
     #[derive(Clone, Copy)]
@@ -1728,6 +1729,14 @@ pub(crate) mod return_sites {
 
     pub fn record_read_file(s: &S, span: AuthoredSpan) {
         bind(s, Site { span, role: SiteRole::ReadFile });
+    }
+
+    pub fn record_field_set(s: &S, span: AuthoredSpan) {
+        bind(s, Site { span, role: SiteRole::FieldSet });
+    }
+
+    pub fn is_field_set(s: &S) -> bool {
+        matches!(site(s).map(|site| site.role), Some(SiteRole::FieldSet))
     }
 
     fn site(s: &S) -> Option<Site> {

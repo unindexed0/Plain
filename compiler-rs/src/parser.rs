@@ -3419,6 +3419,10 @@ impl<'a> Parser<'a> {
         let authored_write = k == "PRINT" && matches!(statement.k, St::WriteFile { append: false, .. });
         let authored_set = k == "SET" && n >= 4 && toks[1].kind == "WORD" && toks[2].kind == "TO"
             && matches!(statement.k, St::Assign { .. });
+        // The explicit SET ... TO grammar has already chosen the typed lvalue shape.
+        // An implicit IS or arithmetic update can also assign a field, but is not SET.
+        let authored_field_set = k == "SET" && matches!(&statement.k,
+            St::Assign { target, .. } if matches!(&target.k, Ex::Field { .. }));
         let authored_remove = k == "REMOVE" && matches!(
             statement.k, St::RemoveValue { .. } | St::RemoveAt { .. } | St::RemoveKey { .. }
         );
@@ -3437,12 +3441,13 @@ impl<'a> Parser<'a> {
                 && matches!(&expr.k, Ex::Bin(op, _, amount) if op == "*" && matches!(&amount.k, Ex::Num(2))));
         let authored_sort = k == "SORT" && matches!(statement.k, St::Sort { .. });
         let authored_reverse = k == "REVERSE" && matches!(statement.k, St::Reverse(_));
-        if authored_print || authored_write || authored_set || authored_remove || authored_read || authored_add || authored_double || authored_sort || authored_reverse {
+        if authored_print || authored_write || authored_set || authored_remove || authored_read || authored_add || authored_double || authored_sort || authored_reverse || authored_field_set {
             if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
-                use crate::core::return_sites::{record, record_add_candidate, record_double, record_read_file};
+                use crate::core::return_sites::{record, record_add_candidate, record_double, record_field_set, record_read_file};
                 if authored_read { record_read_file(&statement, span); }
                 else if authored_add { record_add_candidate(&statement, span); }
                 else if authored_double { record_double(&statement, span); }
+                else if authored_field_set { record_field_set(&statement, span); }
                 else { record(&statement, span); }
             }
         }
