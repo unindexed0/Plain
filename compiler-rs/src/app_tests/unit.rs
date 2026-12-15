@@ -1304,3 +1304,86 @@ double generated.
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_preview_reports_explicit_break_and_continue_not_loop_edges() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use crate::syntax::split_sentences;
+    use std::collections::BTreeSet;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("loop-control-preview");
+    let local = dir.join("local.eng");
+    let main = dir.join("main.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&local, r#"to find score of a number
+  set total to 0.
+  for every n from 1 to 4
+    if n is 2 and the number is 1, skip this one. if n is 4 and the number is 1, stop the loop.
+    add n to total.
+  that's all.
+  give back total.
+that's all.
+"#).unwrap();
+    let source = r#"use "local.eng".
+test "All": expect score of 0 to be 10.
+test "Skip and stop": expect score of 1 to be 4.
+"#;
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    return_sites::scoped(|| {
+        let probe = r#"use "local.eng".
+say score of 1.
+if 1 is 2, stop the program.
+repeat 1 times
+  skip this one.
+  stop the loop.
+that's all.
+"#;
+        let ordinary = crate::compile_source(probe, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(probe, file, crate::syntax::LEXICON_JSON, false, Some(3)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let all = walk(&traced.prog);
+        assert!(all.iter().any(|s| matches!(s.k, St::Exit) && return_sites::lookup(s).is_none()));
+        let controls = all.into_iter().filter(|s| matches!(s.k, St::Break | St::Continue)).collect::<Vec<_>>();
+        assert_eq!(controls.len(), 4);
+        assert_eq!(controls.iter().filter(|s| s.file == file && return_sites::lookup(s).is_none()).count(), 2);
+        for nodes in [&controls, &clone_body(&controls, "old", "new")] {
+            let spans = nodes.iter().filter_map(|s| {
+                let span = return_sites::lookup(s)?;
+                assert_eq!(s.file, local.to_str().unwrap());
+                let kind = if matches!(s.k, St::Break) { "break" } else { "continue" };
+                Some((span.start, span.end, kind))
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((4, 36), (4, 49), "continue"), ((4, 82), (4, 95), "break")]));
+        }
+        let point = |line, start, end, arm| ("local.eng".into(), (line, start), (line, end), arm);
+        use llvm::TraceArm::*;
+        for (cases, mode, visits) in [
+            (&cases[..1], llvm::CoveragePreview::Source, false),
+            (&cases[..], llvm::CoveragePreview::Source, true),
+            (&cases[..], llvm::CoveragePreview::Statement, true),
+            (&cases[..], llvm::CoveragePreview::Return, true),
+        ] {
+            let mut capture = None;
+            assert!(run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), mode).unwrap());
+            let mut expected = BTreeMap::from([(point(7, 3, 18, Return), true)]);
+            if !matches!(mode, llvm::CoveragePreview::Return) {
+                expected.extend([
+                    (point(2, 3, 17, Assign), true),
+                    (point(4, 36, 49, Continue), visits),
+                    (point(4, 82, 95, Break), visits),
+                ]);
+            }
+            if matches!(mode, llvm::CoveragePreview::Source) {
+                expected.extend([
+                    (point(4, 5, 34, Else), true), (point(4, 5, 34, Then), visits),
+                    (point(4, 51, 80, Else), true), (point(4, 51, 80, Then), visits),
+                ]);
+            }
+            assert_eq!(capture, Some(expected));
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

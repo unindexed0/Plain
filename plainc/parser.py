@@ -2028,7 +2028,12 @@ class Parser:
                 cond = Logic("not", [cond])
             return self.at(While(cond, [body]))
         if k in ("BREAK", "CONTINUE", "EXIT") and len(toks) == 1:
-            return self.at({"BREAK": Break, "CONTINUE": Continue, "EXIT": Exit}[k]())
+            node = self.at({"BREAK": Break, "CONTINUE": Continue, "EXIT": Exit}[k]())
+            if origins is not None and isinstance(node, (Break, Continue)):
+                span = self.authored_span(toks, origins)
+                if span is not None:
+                    setattr(node, "authored_break" if isinstance(node, Break) else "authored_continue", span)
+            return node
         if k == "RETURN":
             node = self.at(Return(self.value(toks[1:]) if len(toks) > 1 else None))
             if origins is not None:

@@ -26,6 +26,7 @@ local modules, not generated statements, app tests, or other statements.
 Use `--statement-coverage-preview` to also report authored `say`/print,
 simple single-target `set NAME to VALUE`, direct `add ... to ...` on a list,
 single-variable `double NAME`, explicit list or table removal, direct
+loop commands such as `stop the loop` and `skip this one`, direct
 `fail with`, and headers of counted `repeat`, collection `for every`,
 explicit `repeat until`, direct `while` (including `as long as`), direct
 file overwrite (`say ... to file ...`), and direct text-file reads
@@ -37,10 +38,11 @@ incomplete.
 This option uses the same single-file and incomplete-run rules. Its format
 is `plain-statement-coverage-preview`. The `statement` values are `print`,
 `assign`, `remove`, `fail`, `repeat`, `for_each`, `until`, `while`,
-`write_file`, `read_file`, `add`, `double`, and `return`. Numeric or text
-additions, other numeric updates (such as `halve`), special assignment forms,
-implicit file reads, file append or removal, other loop headers and other
-statement types are not covered. The return-only flag keeps its previous output.
+`write_file`, `read_file`, `add`, `double`, `break`, `continue`, and
+`return`. Numeric or text additions, other numeric updates (such as `halve`),
+special assignment forms, implicit file reads, file append or removal, program
+exit, and other loop headers and statement types are not covered. The
+return-only flag keeps its previous output.
 
 To see both explicitly authored `if` arms and the same selected statements
 in one screenless report, use `--source-coverage-preview`. Its version-2

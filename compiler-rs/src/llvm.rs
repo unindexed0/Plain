@@ -1937,9 +1937,11 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::Break | St::Continue => {
+                let is_break = matches!(s.k, St::Break);
+                self.cover_full_statement(s, if is_break { TraceArm::Break } else { TraceArm::Continue });
                 let (cont, brk, depth) = self.f.loops.last().cloned().unwrap();
                 self.leave_tries(depth);
-                let target = if matches!(s.k, St::Break) { brk } else { cont };
+                let target = if is_break { brk } else { cont };
                 self.term(format!("br label %{}", target));
             }
             St::Try { body, .. } if is_as_one(s) => {
@@ -3147,6 +3149,8 @@ pub(crate) enum TraceArm {
     ReadFile,
     Add,
     Double,
+    Break,
+    Continue,
 }
 
 #[derive(Clone, Copy)]
@@ -3178,6 +3182,8 @@ impl TraceArm {
             Self::ReadFile => "read_file",
             Self::Add => "add",
             Self::Double => "double",
+            Self::Break => "break",
+            Self::Continue => "continue",
         }
     }
 }

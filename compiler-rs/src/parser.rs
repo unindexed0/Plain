@@ -3389,7 +3389,13 @@ impl<'a> Parser<'a> {
                 "CONTINUE" => St::Continue,
                 _ => St::Exit,
             };
-            return Ok(Node::Stmt(self.at(s)));
+            let statement = self.at(s);
+            if matches!(statement.k, St::Break | St::Continue) {
+                if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
+                    crate::core::return_sites::record(&statement, span);
+                }
+            }
+            return Ok(Node::Stmt(statement));
         }
         if k == "RETURN" {
             let v = if n > 1 { Some(self.value(&toks[1..])?) } else { None };
