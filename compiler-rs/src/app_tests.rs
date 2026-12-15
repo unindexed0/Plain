@@ -489,7 +489,9 @@ fn literal_source(source: &str) -> bool {
             && value.bytes().all(|b| b.is_ascii_alphanumeric() || b" _-".contains(&b))
             && matches!((prefix, suffix),
                 ("on the ", " screen") | ("show a heading ", ".") | ("test ", "")
-                | ("open the ", " screen.") | ("expect the screen to show ", "."))
+                | ("open the ", " screen.") | ("expect the screen to show ", ".")
+                | ("show a button ", ".") | ("when someone taps ", "")
+                | ("go to the ", " screen.") | ("tap ", "."))
     })
 }
 
@@ -548,7 +550,7 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
     }
     let paired = trace.is_none() && std::env::var("PLAIN_LITERAL_SCREEN_WORKERS").as_deref() == Ok("2")
             && cases.len() >= 2 && files.is_empty() && update.is_none()
-            && cases.iter().flat_map(|c| &c.steps).all(|s| matches!(s.action, Action::Open(_) | Action::Screen(_)))
+            && cases.iter().flat_map(|c| &c.steps).all(|s| matches!(s.action, Action::Open(_) | Action::Screen(_) | Action::Tap(_, None)))
             && literal_source(source);
     let authored_through = trace.as_ref().map(|_| source.lines().count() as u32);
     let (source, locations) = executable_source(source, &cases);

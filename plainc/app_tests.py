@@ -311,12 +311,14 @@ def literal_pair(source, cases, fixtures, update):
     if (os.getenv("PLAIN_LITERAL_SCREEN_WORKERS") != "2" or len(cases) < 2
             or fixtures or update is not None):
         return False
-    if any(step.kind not in ("open", "screen") for case in cases for step in case.steps):
+    if any(step.kind not in ("open", "screen", "tap") or (step.kind == "tap" and step.fields)
+           for case in cases for step in case.steps):
         return False
     literal = r'"[A-Za-z0-9 _-]+"'
     allowed = re.compile(
         rf'on the {literal} screen|show a heading {literal}\.|test {literal}|'
         rf'open the {literal} screen\.|expect the screen to show {literal}\.|'
+        rf'show a button {literal}\.|when someone taps {literal}|go to the {literal} screen\.|tap {literal}\.|'
         r"that's all\."
     )
     return all(not line.strip(" \t") or allowed.fullmatch(line.strip(" \t"))

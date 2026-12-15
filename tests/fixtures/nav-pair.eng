@@ -1,0 +1,18 @@
+on the "Home" screen
+  show a heading "Fresh".
+  show a button "Next".
+that's all.
+on the "Other" screen
+  show a heading "Destination".
+that's all.
+when someone taps "Next"
+  go to the "Other" screen.
+that's all.
+test "First"
+  tap "Next".
+  expect the screen to show "Destination".
+that's all.
+test "Second"
+  tap "Next".
+  expect the screen to show "Missing".
+that's all.

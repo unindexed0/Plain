@@ -1799,7 +1799,7 @@ The default and invalid values use one worker. Results remain in source order.
 This setting never parallelizes app tests. Cases that deliberately share external resources should use one worker.
 
 Set `PLAIN_LITERAL_SCREEN_WORKERS=2` to opt into paired app tests
-for static heading screens. Use one statement per line, as in:
+for static heading screens and simple button navigation. Use one statement per line, as in:
 
 ```plain
 on the "Home" screen
@@ -1814,11 +1814,13 @@ test "Navigation"
 that's all.
 ```
 
-Only these line forms with nonempty ASCII letters, digits, spaces, underscores
-or hyphens in quotes qualify. Any other syntax (including comments), fixtures,
-snapshots, or `--app-coverage` keep the whole file serial. Imports, handlers, setup hooks,
-expressions, and authored file, database, API, and session operations are
-not eligible. Each case still launches its own app on an ephemeral loopback
+In addition to the example's line forms, a literal `show a button "Next".`,
+a literal tap handler whose body uses only `go to the "Other" screen.`,
+and a field-free `tap "Next".` test step qualify. Quoted names must contain
+only nonempty ASCII letters, digits, spaces, underscores or hyphens.
+Other syntax (including comments), fixtures, snapshots, or `--app-coverage`
+keep the whole file serial. Imports, other handlers, setup hooks, expressions,
+and authored file, database, API, and session operations are not eligible. Each case still launches its own app on an ephemeral loopback
 port in a fresh working directory. Results stay in source order. Unset the
 flag to restore the serial default. This is not a sandbox for untrusted code.
 

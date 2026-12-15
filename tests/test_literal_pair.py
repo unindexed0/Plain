@@ -133,12 +133,39 @@ class LiteralPair(unittest.TestCase):
         _, cases = runner.split_tests(runner.split_sentences(SOURCE, "demo.eng"))
         for extra in ('use "lib.eng".', 'the app keeps rows in the database "/tmp/shared.db".',
                       'show a heading "{secret}".', 'expect the screen to match snapshot "a".',
-                      'tap "Save".', 'show a heading "X". say "x".'):
+                      'tap "Save" with "field" as "value".', 'show a heading "X". say "x".'):
             self.assertFalse(runner.literal_pair(extra + "\n" + SOURCE, cases, (), None))
         self.assertFalse(runner.literal_pair(SOURCE, cases, ("fixture",), None))
         self.assertFalse(runner.literal_pair(SOURCE, cases, (), "home"))
         os.environ["PLAIN_LITERAL_SCREEN_WORKERS"] = "3"
         self.assertFalse(runner.literal_pair(SOURCE, cases, (), None))
+
+
+@patch.dict(os.environ, PLAIN_LITERAL_SCREEN_WORKERS="2")
+class NavigationPair(unittest.TestCase):
+    def test_literal_loopback_navigation_overlaps(self):
+        source = (Path(__file__).parent / "fixtures/nav-pair.eng").read_text()
+        rendezvous = threading.Barrier(2, timeout=8)
+        perform = runner.perform
+
+        def overlap(visitor, *args):
+            rendezvous.wait()
+            return perform(visitor, *args)
+
+        with patch.object(runner, "perform", overlap), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(runner.run_tests(source, "nav.eng", engc.compile_source), 1)
+        self.assertLess(output.getvalue().index("PASS First"), output.getvalue().index("FAIL Second"))
+
+    def test_external_effect_or_input_falls_back(self):
+        source = (Path(__file__).parent / "fixtures/nav-pair.eng").read_text()
+        _, cases = runner.split_tests(runner.split_sentences(source, "nav.eng"))
+        self.assertTrue(runner.literal_pair(source, cases, (), None))
+        for extra in ('write "content" to "/tmp/shared.txt".',
+                      'go to the "https://example.com" screen.',
+                      'show a file box "Upload".',
+                      'tap "Next" with "input" as "secret".'):
+            altered = source.replace('  go to the "Other" screen.', '  ' + extra + '\n  go to the "Other" screen.')
+            self.assertFalse(runner.literal_pair(altered, cases, (), None))
 
 
 if __name__ == "__main__":
