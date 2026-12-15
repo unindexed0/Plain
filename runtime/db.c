@@ -140,8 +140,6 @@ typedef struct {
     char *file, *table;
     Row *rows;
     int n, cap;
-    char **cols;
-    int ncols, colcap;
 } Kept;
 
 static Kept *kept;
@@ -165,20 +163,6 @@ static void kept_row(Kept *k, int64_t id, double order, char *json) {
         k->rows = realloc(k->rows, (size_t)k->cap * sizeof *k->rows);
     }
     k->rows[k->n++] = (Row){id, order, json};
-}
-
-static int kept_has_col(Kept *k, const char *name) {
-    for (int i = 0; i < k->ncols; i++)
-        if (!strcmp(k->cols[i], name)) return 1;
-    return 0;
-}
-
-static void kept_col(Kept *k, const char *name) {
-    if (k->ncols == k->colcap) {
-        k->colcap = k->colcap ? k->colcap * 2 : 8;
-        k->cols = realloc(k->cols, (size_t)k->colcap * sizeof *k->cols);
-    }
-    k->cols[k->ncols++] = strdup(name);
 }
 
 static void quoted(Buf *b, const char *name) {
@@ -261,8 +245,8 @@ typedef struct {
     sqlite3_stmt *st;
     Buf *sql;
     int count, slot;
-    /* Candidate metadata stays private until SQLite commits the update.
-     * Existing column names and unchanged row JSON are borrowed. */
+    /* Candidate column names and rows stay private until SQLite commits.
+     * Unchanged row JSON is borrowed. */
     char **items, **cols;
     Row *rows;
     int nitems, ncols, colcap;
@@ -273,7 +257,7 @@ static void writing_discard(Writing *w) {
     free(w->items);
     free(w->rows);
     if (w->cols) {
-        for (int i = w->k->ncols; i < w->ncols; i++) free(w->cols[i]);
+        for (int i = 0; i < w->ncols; i++) free(w->cols[i]);
         free(w->cols);
     }
 }
@@ -310,19 +294,27 @@ static void writing_run(Writing *w, const char *sql) {
     w->st = NULL;
 }
 
+/* SQLite folds ASCII letters (not Unicode) in identifier comparisons. */
+static int same_column(const char *a, const char *b) {
+    while (*a && *b) {
+        unsigned char x = *a++, y = *b++;
+        if (x >= 'A' && x <= 'Z') x += 'a' - 'A';
+        if (y >= 'A' && y <= 'Z') y += 'a' - 'A';
+        if (x != y) return 0;
+    }
+    return *a == *b;
+}
+
 static void plan_column(void *ctx, const char *key, J *v, const char *raw, size_t n) {
     (void)v, (void)raw, (void)n;
     Writing *w = ctx;
-    if (!strcmp(key, "_id") || !strcmp(key, "_order") || kept_has_col(w->k, key)) return;
-    for (int i = w->k->ncols; i < w->ncols; i++)
-        if (!strcmp(w->cols[i], key)) return;
-    if (!w->cols) {
-        w->ncols = w->k->ncols;
-        w->colcap = w->ncols < 8 ? 8 : (w->ncols + 1) * 2;
-        w->cols = malloc((size_t)w->colcap * sizeof *w->cols);
-        if (w->ncols) memcpy(w->cols, w->k->cols, (size_t)w->ncols * sizeof *w->cols);
-    } else if (w->ncols == w->colcap) {
-        w->colcap *= 2;
+    if (same_column(key, "_id") || same_column(key, "_order")) return;
+    for (int i = 0; i < sqlite3_column_count(w->st); i++)
+        if (same_column(sqlite3_column_name(w->st, i), key)) return;
+    for (int i = 0; i < w->ncols; i++)
+        if (same_column(w->cols[i], key)) return;
+    if (w->ncols == w->colcap) {
+        w->colcap = w->colcap ? w->colcap * 2 : 8;
         w->cols = realloc(w->cols, (size_t)w->colcap * sizeof *w->cols);
     }
     w->cols[w->ncols++] = strdup(key);
@@ -330,7 +322,7 @@ static void plan_column(void *ctx, const char *key, J *v, const char *raw, size_
 
 /* Run fallible SQLite operations after releasing JSON iterator temporaries. */
 static void add_columns(Writing *w) {
-    for (int i = w->k->ncols; i < w->ncols; i++) {
+    for (int i = 0; i < w->ncols; i++) {
         Buf b = {0};
         buf_puts(&b, "ALTER TABLE ");
         quoted(&b, w->k->table);
@@ -343,7 +335,7 @@ static void add_columns(Writing *w) {
 static void name_column(void *ctx, const char *key, J *v, const char *raw, size_t n) {
     (void)v, (void)raw, (void)n;
     Writing *w = ctx;
-    if (!strcmp(key, "_id") || !strcmp(key, "_order")) return;
+    if (same_column(key, "_id") || same_column(key, "_order")) return;
     if (w->count++) buf_puts(w->sql, ", ");
     quoted(w->sql, key);
     if (w->slot) buf_puts(w->sql, " = ?"); /* an update: "name" = ? */
@@ -351,7 +343,7 @@ static void name_column(void *ctx, const char *key, J *v, const char *raw, size_
 
 static void bind_value(void *ctx, const char *key, J *v, const char *raw, size_t n) {
     Writing *w = ctx;
-    if (!strcmp(key, "_id") || !strcmp(key, "_order")) return;
+    if (same_column(key, "_id") || same_column(key, "_order")) return;
     int at = ++w->slot;
     if (v->type == J_STR) sqlite3_bind_text(w->st, at, v->s, -1, SQLITE_TRANSIENT);
     else if (v->type == J_NUM && v->is_float) sqlite3_bind_double(w->st, at, v->d);
@@ -445,7 +437,6 @@ char *pl_db_rows(const char *file, const char *table) {
         const char *name = sqlite3_column_name(st, c);
         if (!strcmp(name, "_id")) idc = c;
         else if (!strcmp(name, "_order")) orderc = c;
-        else if (!kept_has_col(k, name)) kept_col(k, name);
     }
     Buf b = {0};
     buf_putc(&b, '[');
@@ -533,7 +524,18 @@ int64_t pl_db_keep(const char *file, const char *table, const char *json) {
     Writing w = {.k = k, .items = items, .nitems = m};
     writing_open(&w);
     writing_run(&w, "BEGIN IMMEDIATE");
-    for (int i = pre; i < pre + news; i++) members(items[i], plan_column, &w);
+    /* Another connection may have changed the table since we read its rows.
+     * Plan from SQLite's schema under this transaction's write reservation. */
+    if (news) {
+        Buf schema = {0};
+        buf_puts(&schema, "SELECT * FROM ");
+        quoted(&schema, table);
+        buf_puts(&schema, " LIMIT 0");
+        if (sqlite3_prepare_v2(w.h, buf_take(&schema), -1, &w.st, NULL) != SQLITE_OK) writing_fail(&w);
+        for (int i = pre; i < pre + news; i++) members(items[i], plan_column, &w);
+        sqlite3_finalize(w.st);
+        w.st = NULL;
+    }
     add_columns(&w);
     Row *rows = w.rows = malloc((size_t)(m ? m : 1) * sizeof *rows);
     for (int i = 0; i < pre; i++) rows[i] = k->rows[i];
@@ -563,11 +565,6 @@ int64_t pl_db_keep(const char *file, const char *table, const char *json) {
     free(k->rows);
     k->rows = rows, k->n = m, k->cap = m ? m : 1;
     w.rows = NULL;
-    if (w.cols) {
-        free(k->cols);
-        k->cols = w.cols, k->ncols = w.ncols, k->colcap = w.colcap;
-        w.cols = NULL;
-    }
     writing_discard(&w);
     pthread_mutex_unlock(&kept_lock);
     return 0;
