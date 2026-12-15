@@ -1969,12 +1969,18 @@ class Parser:
             if len(toks) >= 4 and toks[1].kind == "STR" and is_word(toks[2], "carrying"):
                 value = self.one_expr(toks[3:], "the error payload")
                 return self.at(Eval(Builtin("raise_record", [Text(toks[1].value), value])))
+            authored_toks = toks
             kind = ""
             if len(toks) > 3 and is_word(toks[-2], "as") and toks[-1].kind == "STR":    # fail with "..." as "payment"
                 kind, toks = toks[-1].value, toks[:-2]
             parts = self.choose([ps for ps, j in self.print_args(toks, 1) if j == len(toks)], "the error message",
                                 toks[1:], key=lambda ps: ", ".join(map(str, ps)))
-            return self.at(Fail(parts, kind))
+            node = self.at(Fail(parts, kind))
+            if origins is not None:
+                span = self.authored_span(authored_toks, origins)
+                if span is not None:
+                    node.authored_fail = span
+            return node
         if k in ("IF", "WHILE"):
             cut = next(iter(top_positions(toks, ("COMMA", "THEN"))), None)
             node = If if k == "IF" else While

@@ -648,3 +648,74 @@ test "High": expect score of 7 to be 7.
     ])));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_fail_hits_when_caught_but_uncaught_report_stays_incomplete() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use crate::syntax::split_sentences;
+    use std::collections::BTreeSet;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("fail-preview");
+    let source = r#"to find score of a number
+  try the following.
+    if the number is 7, fail with "α" as "caught". if the number is 8, fail with "β".
+  if something goes wrong
+    give back 4.
+  that's all.
+  give back 0.
+that's all.
+test "Caught": expect score of 7 to be 4.
+"#;
+    let main = dir.join("caught.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    return_sites::scoped(|| {
+        let (program, _) = compile_probe(source, &cases[0], file, true, None).unwrap();
+        let fails = walk(&program.prog).into_iter().filter(|s| {
+            matches!(s.k, St::Fail(..)) && return_sites::lookup(s).is_some()
+        }).collect::<Vec<_>>();
+        assert_eq!(fails.len(), 2);
+        for nodes in [&fails, &clone_body(&fails, "old", "new")] {
+            let spans = nodes.iter().map(|s| {
+                assert_eq!(s.file, file);
+                let span = return_sites::lookup(s).unwrap();
+                (span.start, span.end)
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((3, 25), (3, 50)), ((3, 72), (3, 85))]));
+        }
+
+        let mut capture = None;
+        assert!(run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut capture),
+            llvm::CoveragePreview::Statement).unwrap());
+        let hits = capture.unwrap().into_iter().filter_map(|((path, start, end, arm), hit)| {
+            (arm == llvm::TraceArm::Fail).then(|| {
+                assert_eq!(path, "caught.eng");
+                ((start, end), hit)
+            })
+        }).collect::<BTreeMap<_, _>>();
+        assert_eq!(hits, BTreeMap::from([(((3, 25), (3, 50)), true), (((3, 72), (3, 85)), false)]));
+
+        let fail = "fail with \"uncaught\".\n";
+        let uncaught = format!("{fail}test \"Worker won’t finish\": expect 1 to be 1.\n");
+        std::fs::write(&main, &uncaught).unwrap();
+        let (_, cases) = super::split_tests(split_sentences(&uncaught, file).unwrap()).unwrap();
+        let mut capture = None;
+        assert!(!run_statement_preview(&uncaught, file, &cases, &vec![], None, None, Some(&mut capture),
+            llvm::CoveragePreview::Statement).unwrap());
+        assert!(capture.is_none());
+
+        // The uncaught worker really emitted its entry marker. The report above
+        // withholds *all* partial points because the worker exited unsuccessfully.
+        let program = crate::compile_with_authored_ifs(fail, file, crate::syntax::LEXICON_JSON, false, Some(1)).unwrap();
+        let binary = dir.join("uncaught");
+        let points = llvm::build_statement_coverage(&program.prog, &program.types, file, &binary,
+            "failprobe", llvm::CoveragePreview::Statement).unwrap();
+        assert_eq!(points, [(file.to_owned(), (1, 1), (1, 21), llvm::TraceArm::Fail)]);
+        let output = Command::new(binary).output().unwrap();
+        assert!(!output.status.success());
+        assert_eq!(String::from_utf8(output.stderr).unwrap().lines().next(), Some("failprobecoverage0"));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

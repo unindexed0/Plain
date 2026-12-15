@@ -3284,6 +3284,7 @@ impl<'a> Parser<'a> {
                 let expr = builtin("raise_record", vec![text(&toks[1].value), value]);
                 return Ok(Node::Stmt(self.at(St::Eval(expr))));
             }
+            let authored = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?));
             let mut kind = String::new();
             let mut toks = toks;
             if toks.len() > 3 && toks[toks.len() - 2].is_word(&["as"]) && toks[toks.len() - 1].kind == "STR" {
@@ -3294,7 +3295,11 @@ impl<'a> Parser<'a> {
             let n = toks.len();
             let c: Vec<Vec<E>> = self.print_args(toks, 1)?.into_iter().filter(|(_, j)| *j == n).map(|(p, _)| p).collect();
             let parts = self.choose(c, "the error message", &toks[1..], |ps| join_str(ps), |ps| join_str(ps))?;
-            return Ok(Node::Stmt(self.at(St::Fail(parts, kind))));
+            let statement = self.at(St::Fail(parts, kind));
+            if let Some(span) = authored {
+                crate::core::return_sites::record(&statement, span);
+            }
+            return Ok(Node::Stmt(statement));
         }
         if k == "IF" || k == "WHILE" {
             let cut = top_positions(toks, &["COMMA", "THEN"]).first().copied();

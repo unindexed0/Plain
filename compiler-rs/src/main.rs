@@ -45,7 +45,7 @@ Usage:
     plain test  FILE --app-coverage         preview local app branch coverage (Linux)
     plain test  FILE --return-coverage-preview  report authored screenless returns (Linux)
     plain test  FILE --source-coverage-preview  preview authored IF arms and selected statements (Linux)
-    plain test  FILE --statement-coverage-preview  report authored screenless RETURN, PRINT, SET, and collection REMOVE (Linux)
+    plain test  FILE --statement-coverage-preview  report authored screenless RETURN, PRINT, SET, collection REMOVE, and FAIL (Linux)
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
     plain check FILE [--strict] [--json]       only check the program, build nothing
     plain ir    FILE                print the LLVM IR

@@ -35,13 +35,14 @@ class StatementPreview(unittest.TestCase):
                       point([3, 31, 3, 38], "print", True)]
             returns = [point([4, 3, 4, 19], "return", True),
                        point([4, 53, 4, 68], "return", False)]
+            missed_fail = dict(point([3, 24, 3, 67], "fail", False), file="main.eng")
             result = run(FIRST, flag)
             self.assertEqual(json.loads(result.stderr),
-                dict(version=2, format="plain-statement-coverage-preview", complete=True, points=prints + returns))
-            self.assertIn("3/5 authored statements.", result.stdout)
+                dict(version=2, format="plain-statement-coverage-preview", complete=True, points=prints + returns + [missed_fail]))
+            self.assertIn("3/6 authored statements.", result.stdout)
             self.assertIn("not covered: local.eng:3:12 (print)", result.stdout)
             self.assertEqual(json.loads(run(FIRST + SECOND, flag).stderr)["points"],
-                             prints + returns[:1] + [dict(returns[1], hit=True)])
+                             prints + returns[:1] + [dict(returns[1], hit=True), missed_fail])
             self.assertEqual(json.loads(run(FIRST, "--return-coverage-preview").stderr)["points"], returns)
             early = FIRST.replace('test "High"', 'fail with (score of 7).\ntest "High"')
             self.assertEqual(json.loads(run(early, flag, code=1).stderr),

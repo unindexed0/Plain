@@ -1979,6 +1979,7 @@ impl<'a> Gen<'a> {
                 self.expr(e)?;
             }
             St::Fail(parts, kind) => {
+                self.cover_full_statement(s, TraceArm::Fail);
                 let g = self.glued(parts)?;
                 if kind.is_empty() {
                     self.call("void", "pl_raise", &format!("ptr {}", g));
@@ -3114,6 +3115,7 @@ pub(crate) enum TraceArm {
     Print,
     Assign,
     Remove,
+    Fail,
 }
 
 #[derive(Clone, Copy)]
@@ -3136,6 +3138,7 @@ impl TraceArm {
             Self::Print => "print",
             Self::Assign => "assign",
             Self::Remove => "remove",
+            Self::Fail => "fail",
         }
     }
 }

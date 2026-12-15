@@ -23,13 +23,16 @@ incomplete, discards partial points and causes a nonzero exit.
 This preview covers explicitly written returns in the entry file and its
 local modules, not generated statements, app tests, or other statements.
 
-To also report authored `say`/print statements and simple single-target
-`set NAME to VALUE` assignments, and explicit list or table removals, use `--statement-coverage-preview` instead.
-It follows the same single-file and incomplete-run rules, with the independent
-format `plain-statement-coverage-preview` and `statement` values `print`,
-`assign`, `remove` and `return`. The return-only flag keeps its previous output.
-This does not cover numeric updates (such as `double`), special assignment
-forms, file removal, loops or other statement types.
+To also report authored `say`/print statements, simple single-target
+`set NAME to VALUE` assignments, explicit list or table removals, and direct
+`fail with` statements, use `--statement-coverage-preview` instead.
+It follows the same single-file and incomplete-run rules. Its format is
+`plain-statement-coverage-preview`, and its `statement` values are `print`,
+`assign`, `remove`, `fail`, and `return`. A caught, direct failure may count as
+a hit; an uncaught failure that stops a worker still makes the report
+incomplete. The return-only flag keeps its previous output. This does not
+cover numeric updates (such as `double`), special assignment forms, file
+removal, loops or other statement types.
 
 To see both explicitly authored `if` arms and the same selected statements
 in one screenless report, use `--source-coverage-preview`. Its version-2
