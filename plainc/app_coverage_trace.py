@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import Lock
 
 from .branch_coverage import Tracer
-from .core import Print, Return, walk_stmts
+from .core import Assign, Print, Return, walk_stmts
 
 
 class AppTrace(Tracer):
@@ -22,6 +22,8 @@ class AppTrace(Tracer):
                     arm = "return"
                 elif statements and isinstance(statement, Print):
                     arm = "print"
+                elif statements and isinstance(statement, Assign):
+                    arm = "assign"
                 else:
                     continue
                 span = getattr(statement, f"authored_{arm}", None)

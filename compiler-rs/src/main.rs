@@ -43,7 +43,7 @@ Usage:
     plain test  FILE --update-snapshot NAME  refresh one named screen snapshot
     plain test  FILE --app-coverage         preview local app branch coverage (Linux)
     plain test  FILE --return-coverage-preview  report authored screenless returns (Linux)
-    plain test  FILE --statement-coverage-preview  report authored screenless returns and prints (Linux)
+    plain test  FILE --statement-coverage-preview  report authored screenless returns, prints, and explicit SET assignments (Linux)
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
     plain check FILE [--strict] [--json]       only check the program, build nothing
     plain ir    FILE                print the LLVM IR

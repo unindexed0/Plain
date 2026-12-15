@@ -102,7 +102,7 @@ pub(super) fn run_inner(source: &str, file: &str, cases: &[Case], files: &super:
 }
 
 pub(super) fn run_statement_preview(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files, mut outcomes: Option<&mut Vec<Result<(), String>>>, mocks: Option<&super::mocks::Mocks>,
-             returns: Option<&mut Option<BTreeMap<llvm::TracePoint, bool>>>, prints: bool) -> Result<bool, EngError> {
+             returns: Option<&mut Option<BTreeMap<llvm::TracePoint, bool>>>, statements: bool) -> Result<bool, EngError> {
     // Property sampling captures outcomes and is not a normal screenless unit run.
     let coverage = outcomes.is_none().then(|| std::env::var_os("PLAIN_UNIT_COVERAGE"))
         .flatten().filter(|p| !p.is_empty());
@@ -129,7 +129,7 @@ pub(super) fn run_statement_preview(source: &str, file: &str, cases: &[Case], fi
             let trace = dir.join(format!("coverage-{i}"));
             let points = if tracing {
                 if returns.is_some() {
-                    llvm::build_statement_coverage(&program.prog, &program.types, &program.file, &binary, &name, prints)?
+                    llvm::build_statement_coverage(&program.prog, &program.types, &program.file, &binary, &name, statements)?
                 } else {
                     llvm::build_coverage(&program.prog, &program.types, &program.file, &binary, &name)?
                 }
@@ -467,6 +467,96 @@ test "One": expect score of 1 to be 1.
             ]);
         }
         assert_eq!(rows, Some(expected));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn explicit_set_spans_survive_same_line_nesting_and_clones() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use std::collections::BTreeSet;
+    let source = r#"set heading to "α". set count to 1.
+to find score of a number
+  set result to 2. set result to 3 if the number is 4.
+  double result.
+  give back result.
+that's all.
+set tail to 9.
+say score of count.
+"#;
+    let file = "set-preview.eng";
+    let expected = BTreeSet::from([
+        ((1, 1), (1, 19)), ((1, 21), (1, 35)),
+        ((3, 3), (3, 18)), ((3, 20), (3, 35)),
+    ]);
+    let spans = |nodes: &[crate::core::S]| {
+        nodes.iter().filter(|s| matches!(s.k, St::Assign { .. })).filter_map(|s| {
+            let span = return_sites::lookup(s)?;
+            assert_eq!(s.file, file);
+            Some((span.start, span.end))
+        }).collect::<BTreeSet<_>>()
+    };
+    let cloned = return_sites::scoped(|| {
+        let plain = crate::compile_source(source, file).unwrap();
+        assert!(spans(&walk(&plain.prog)).is_empty());
+        let traced = crate::compile_with_authored_ifs(source, file, crate::syntax::LEXICON_JSON, false, Some(6)).unwrap();
+        assert_eq!(llvm::emit(&plain.prog, &plain.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let assignments = walk(&traced.prog).into_iter()
+            .filter(|s| matches!(s.k, St::Assign { .. })).collect::<Vec<_>>();
+        assert_eq!(assignments.iter().filter(|s| return_sites::lookup(s).is_some()).count(), 4);
+        assert!(assignments.iter().any(|s| s.line == 4 && return_sites::lookup(s).is_none()));
+        assert!(assignments.iter().any(|s| s.line == 7 && return_sites::lookup(s).is_none()));
+        assert_eq!(spans(&assignments), expected);
+        let cloned = clone_body(&assignments, "old", "new");
+        assert!(assignments.iter().zip(&cloned).all(|(a, b)| !std::rc::Rc::ptr_eq(a, b)));
+        assert_eq!(spans(&cloned), expected);
+        cloned
+    });
+    assert!(spans(&cloned).is_empty());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_statement_preview_records_assignment_entry_without_lowered_updates() {
+    use crate::syntax::split_sentences;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("set-unit");
+    let source = r#"set heading to "α". set count to 1.
+to find score of a number
+  set result to 2. set result to 3 if the number is 4.
+  double result.
+  give back result.
+that's all.
+test "One": expect score of count to be 4.
+test "Four": expect score of 4 to be 6.
+"#;
+    let main = dir.join("set-preview.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    let point = |line, start, end, arm| ("set-preview.eng".into(), (line, start), (line, end), arm);
+    for (cases, extended, guarded) in [
+        (&cases[..1], false, false),
+        (&cases[..1], true, false),
+        (&cases[..], true, true),
+    ] {
+        let mut capture = None;
+        assert!(crate::core::return_sites::scoped(|| {
+            run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), extended)
+        }).unwrap());
+        let mut expected = BTreeMap::from([(point(5, 3, 19, llvm::TraceArm::Return), true)]);
+        if extended {
+            let assign = llvm::TraceArm::Assign;
+            expected.extend([
+                (point(1, 1, 19, assign), true),
+                (point(1, 21, 35, assign), true),
+                (point(3, 3, 18, assign), true),
+                (point(3, 20, 35, assign), guarded),
+            ]);
+        }
+        assert_eq!(capture, Some(expected));
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

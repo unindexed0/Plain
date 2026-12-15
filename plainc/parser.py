@@ -2010,10 +2010,18 @@ class Parser:
                     node.authored_return = span
             return node
         node = self.simple(toks)
-        if origins is not None and k == "PRINT" and isinstance(node, Print):
-            span = self.authored_span(toks, origins)
-            if span is not None:
-                node.authored_print = span
+        if origins is not None:
+            kind = None
+            if k == "PRINT" and isinstance(node, Print):
+                kind = "print"
+            # Numeric updates and special SET forms may also produce Assign.
+            elif (k == "SET" and len(toks) >= 4 and toks[1].kind == "WORD"
+                  and toks[2].kind == "TO" and isinstance(node, Assign)):
+                kind = "assign"
+            if kind is not None:
+                span = self.authored_span(toks, origins)
+                if span is not None:
+                    setattr(node, f"authored_{kind}", span)
         return node
 
     def repeat(self, toks):

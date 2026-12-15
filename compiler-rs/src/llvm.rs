@@ -127,7 +127,7 @@ struct Gen<'a> {
     timers: IndexMap<String, i64>,
     coverage: Option<(String, Vec<TracePoint>)>,
     return_coverage: bool,
-    print_coverage: bool,
+    statement_coverage_preview: bool,
 }
 
 impl<'a> Gen<'a> {
@@ -180,7 +180,7 @@ impl<'a> Gen<'a> {
             timers: IndexMap::new(),
             coverage: None,
             return_coverage: false,
-            print_coverage: false,
+            statement_coverage_preview: false,
         };
         g.main_locals = g.private_globals();
         g
@@ -1718,6 +1718,11 @@ impl<'a> Gen<'a> {
     fn stmt(&mut self, s: &S) -> Res<()> {
         match &s.k {
             St::Assign { target, expr } => {
+                if self.statement_coverage_preview {
+                    if let Some(span) = crate::core::return_sites::lookup(s) {
+                        self.cover_point(s, &span, TraceArm::Assign);
+                    }
+                }
                 let v = self.expr(expr)?;
                 let et = self.ty(expr);
                 self.write_target(target, v, &et)?;
@@ -1771,7 +1776,7 @@ impl<'a> Gen<'a> {
                 self.write_target(target, r, &t)?;
             }
             St::Print(parts) => {
-                if self.print_coverage {
+                if self.statement_coverage_preview {
                     if let Some(span) = crate::core::return_sites::lookup(s) {
                         self.cover_point(s, &span, TraceArm::Print);
                     }
@@ -3072,6 +3077,7 @@ pub(crate) enum TraceArm {
     Then,
     Return,
     Print,
+    Assign,
 }
 
 impl TraceArm {
@@ -3081,6 +3087,7 @@ impl TraceArm {
             Self::Then => "then",
             Self::Return => "return",
             Self::Print => "print",
+            Self::Assign => "assign",
         }
     }
 }
@@ -3098,10 +3105,10 @@ pub(crate) fn build_coverage(prog: &[S], types: &Types, file: &str, output: &Pat
 }
 
 pub(crate) fn build_statement_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
-                             marker: &str, prints: bool) -> Res<Vec<TracePoint>> {
+                             marker: &str, statements: bool) -> Res<Vec<TracePoint>> {
     let mut gen = Gen::new(prog, types, file);
     gen.return_coverage = true;
-    gen.print_coverage = prints;
+    gen.statement_coverage_preview = statements;
     gen.coverage = Some((marker.to_string(), Vec::new()));
     gen.cdecls.insert("dprintf".into(), "declare i32 @dprintf(i32, ptr, ...)".into());
     let ir = gen.module()?;
