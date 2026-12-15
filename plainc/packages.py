@@ -48,7 +48,9 @@ def sha256(data):
 def read_lock(root, part="packages"):
     try:
         with open(os.path.join(root, LOCK), encoding="utf-8") as f:
-            return json.load(f).get(part, {})
+            document = json.load(f)
+            table = document.get(part) if isinstance(document, dict) else None
+            return table if isinstance(table, dict) else {}
     except (OSError, ValueError):
         return {}
 
