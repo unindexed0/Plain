@@ -53,7 +53,7 @@ char *pl_db_query(const char *db, const char *sql, List *values, const char *des
     if (!have_sqlite) pl_fail_kind("database", PL_NO_SQLITE);
     sqlite3 *h;
     sqlite3_stmt *st = NULL;
-    char err[1024];
+    char err[1024] = {0};
     if (sqlite3_open(nz(db), &h) != SQLITE_OK) {
         snprintf(err, sizeof err, "%s", sqlite3_errmsg(h));
         sqlite3_close(h);
@@ -62,17 +62,26 @@ char *pl_db_query(const char *db, const char *sql, List *values, const char *des
     track_database(nz(db));
     sqlite3_busy_timeout(h, 10000); /* rules run at the same time: wait for another's write, up to 10 seconds */
     if (sqlite3_prepare_v2(h, nz(sql), -1, &st, NULL) != SQLITE_OK) goto failed;
+    int64_t supplied = pl_list_len(values);
+    int expected = st ? sqlite3_bind_parameter_count(st) : 0;
+    if (supplied != expected) {
+        snprintf(err, sizeof err, "Incorrect number of bindings supplied. The current statement uses %d, and there are %lld supplied",
+                 expected, (long long)supplied);
+        goto failed;
+    }
     const char *d = descs;
-    for (int64_t i = 0; i < pl_list_len(values); i++) {
+    for (int64_t i = 0; i < supplied; i++) {
         int64_t v = values->items[i];
         int k = (int)i + 1;
-        if (*d == 's') sqlite3_bind_text(st, k, nz((const char *)(intptr_t)v), -1, SQLITE_TRANSIENT);
+        int bind_rc;
+        if (*d == 's') bind_rc = sqlite3_bind_text(st, k, nz((const char *)(intptr_t)v), -1, SQLITE_TRANSIENT);
         else if (*d == 'f') {
             double x;
             memcpy(&x, &v, sizeof x);
-            sqlite3_bind_double(st, k, x);
-        } else if (*d == 'C') sqlite3_bind_double(st, k, (double)v / pl_money_scale(d));
-        else sqlite3_bind_int64(st, k, *d == 'b' ? (v != 0) : v);
+            bind_rc = sqlite3_bind_double(st, k, x);
+        } else if (*d == 'C') bind_rc = sqlite3_bind_double(st, k, (double)v / pl_money_scale(d));
+        else bind_rc = sqlite3_bind_int64(st, k, *d == 'b' ? (v != 0) : v);
+        if (bind_rc != SQLITE_OK) goto failed;
         d = pl_skip_desc(d);
         if (*d == ',') d++;
     }
@@ -106,7 +115,7 @@ char *pl_db_query(const char *db, const char *sql, List *values, const char *des
     sqlite3_close(h);
     return buf_take(&b);
 failed:
-    snprintf(err, sizeof err, "%s", sqlite3_errmsg(h));
+    if (!err[0]) snprintf(err, sizeof err, "%s", sqlite3_errmsg(h));
     sqlite3_finalize(st);
     sqlite3_close(h);
     pl_fail_kind("database", "The database said: %s.", err);

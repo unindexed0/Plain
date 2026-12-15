@@ -1,5 +1,6 @@
 """A failed kept-table write does not poison the next write in the same process."""
 from contextlib import closing
+import os
 from pathlib import Path
 import selectors
 import sqlite3
@@ -53,6 +54,15 @@ int main(int argc, char **argv) {
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux native build tools")
 class KeptSQLiteRetry(unittest.TestCase):
+    def test_query_rejects_wrong_binding_count_and_failed_binds_before_stepping(self):
+        fixture = Path(__file__).with_name("sqlite_query_bindings.c")
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "bindings"
+            subprocess.run([os.environ.get("CC", "clang"), "-std=gnu11", "-O2", "-ffunction-sections", "-fdata-sections",
+                            "-I", ROOT / "runtime", "-Wl,--gc-sections", fixture, "-pthread", "-ldl",
+                            "-o", executable], check=True, timeout=10)
+            subprocess.run([executable], check=True, timeout=5)
+
     def test_failed_column_addition_can_be_retried_without_restarting(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
