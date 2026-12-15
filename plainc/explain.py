@@ -71,6 +71,8 @@ def describe(s):
     if isinstance(s, Sort):
         by = f" by {english(s.key)} for every {english(s.var)}" if s.key is not None else ""
         return f"sort {english(s.items)}{by}{' from largest to smallest' if s.descending else ''}.", []
+    if isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name == "cancel_pending":
+        return f"cancel pending {english(s.expr.args[0])}.", []
     if isinstance(s, Eval) and isinstance(s.expr, Await):
         return f"wait for {english(s.expr.job)}.", []
     if isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name == "raise_record":

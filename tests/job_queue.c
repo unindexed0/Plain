@@ -52,6 +52,15 @@ static void reject(int *id) {
     assert(!caught.payload && caught.line == 21);
 }
 
+static void expect_cancelled(void *job) {
+    if (setjmp(*(jmp_buf *)pl_try_push()) == 0) {
+        pl_job_wait(job, "removed");
+        abort();
+    }
+    assert(!strcmp(pl_error_kind(), "cancelled"));
+    assert(!strcmp(pl_error_text(), "The background work was cancelled."));
+}
+
 int main(int argc, char **argv) {
     pl_init(argc, argv);
     int ids[] = {0, 1, 2, 3, 4};
@@ -59,9 +68,21 @@ int main(int argc, char **argv) {
     void *first = pl_job_start(controlled, &ids[1]);
     advance(0, 1);
     check_metrics(0, 0);
+    pl_job_cancel(first, "running");
+    void *removed = pl_job_start(controlled, &ids[4]);
+    pl_job_cancel(removed, "removed");
+    pl_job_cancel(removed, "removed");
+    check_metrics(0, 0);
+    expect_cancelled(removed);
+    expect_cancelled(removed);
     void *second = pl_job_start(controlled, &ids[2]);
     if (argc > 1) {
+        void *middle = pl_job_start(controlled, &ids[4]);
         void *third = pl_job_start(controlled, &ids[3]);
+        void *tail = pl_job_start(controlled, &ids[4]);
+        check_metrics(4, 0);
+        pl_job_cancel(middle, "middle");
+        pl_job_cancel(tail, "tail");
         check_metrics(2, 0);
         advance(3, 3);
         assert(pl_job_wait(third, "third") == 30);
@@ -81,6 +102,8 @@ int main(int argc, char **argv) {
         assert(pl_job_wait(third, "third") == 30);
         check_metrics(0, 2);
     }
+    assert(pl_job_wait(first, "first") == 10);
+    pl_job_cancel(first, "finished");
     assert(pl_job_wait(first, "first") == 10);
     assert(pl_job_wait(second, "second") == 20);
     assert(pl_job_wait(second, "second") == 20);

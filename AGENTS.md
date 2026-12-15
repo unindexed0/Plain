@@ -381,6 +381,10 @@ say the result of job.
 outside is copied when it starts, so the example says `6`. Like work at the same time, it may only
 work out values, and functions it calls may not read shared names: pass in what it needs.
 
+Use `cancel pending job.` only for work that might still be queued. Catch `cancelled` at the wait,
+not the cancellation. Running or finished work keeps its result, including errors. Repeating the
+request is safe. The eager interpreter has no queue. Keep cancellation outside rollback blocks.
+
 ## Files, JSON, the network
 
 ```plain

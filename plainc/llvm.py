@@ -923,6 +923,9 @@ class Gen:
             if n == "post_header":
                 opts += f", ptr {vs[4]}, ptr {vs[5]}"
             return self.call("ptr", "pl_" + n, f"ptr {body}, ptr {vs[1]}, i32 {2 if at.name == 'Text' else 1}{opts}")
+        if n == "cancel_pending":
+            self.call("void", "pl_job_cancel", f"ptr {a}, ptr {self.string(english(e.args[0]))}")
+            return "0"
         if n == "wait":
             amount = self.conv(a, at, FLOAT)
             ms = f.t()

@@ -38,10 +38,25 @@ on error
   say the error kind.
   say the error.
 that's all.
+cancel pending running.
+cancel pending pending.
+cancel pending pending.
+try the following.
+  wait for pending.
+on error
+  say the error kind.
+that's all.
+try the following.
+  say the result of pending.
+on error
+  say the error kind.
+that's all.
+set replacement to 20, in the background.
 say gate applied to 3.
 say the result of running.
-say the result of pending.
-say the result of pending.
+cancel pending running.
+say the result of running.
+say the result of replacement.
 set later to 40, in the background.
 say the result of later.
 """
@@ -84,7 +99,7 @@ long long queuegate(long long action) {
                     subprocess.run(["clang", "-O2", *llvm.LTO, "-Wno-override-module", ir, helper,
                                     *llvm.runtime_objects(False), "-lgc", "-lm", "-o", exe], check=True)
                     result = subprocess.run([exe], env=env, check=True, capture_output=True, text=True, timeout=10)
-                    self.assertEqual(result.stdout, "2\noverload\nThe background queue is full.\n3\n1\n20\n20\n40\n")
+                    self.assertEqual(result.stdout, "2\noverload\nThe background queue is full.\ncancelled\ncancelled\n3\n1\n1\n20\n40\n")
                     self.assertEqual(result.stderr, "")
 
     def test_eager_interpreter_metrics(self):

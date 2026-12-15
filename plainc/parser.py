@@ -2238,6 +2238,9 @@ class Parser:
                                      self.line, self.file)
         if calls:
             return self.at(self.choose(calls, "this command", toks, render=english_stmt, key=stmt_key))
+        if n >= 3 and is_word(toks[0], "cancel") and is_word(toks[1], "pending"):
+            job = self.one_expr(toks[2:], "the background work to cancel")
+            return self.at(Eval(Builtin("cancel_pending", [job])))
         if k == "WORD" and self.funcs.commands(toks[0]):
             forms = "; ".join(f'"{sig.display}"' for sig in self.funcs.commands(toks[0]))
             self.err(f'This doesn\'t match the command {forms}. Words in a command\'s first line are typed '

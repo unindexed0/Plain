@@ -2260,6 +2260,11 @@ impl Checker {
                 self.eq(&ts[1], &int(), m("The width or number of decimals must be a whole number."))?;
                 Ok(text_t())
             }
+            "cancel_pending" => {
+                let value = self.new();
+                self.eq(&a0, &job_t(value), m("Only background work can be cancelled."))?;
+                Ok(int())
+            }
             "wait" => {
                 self.numeric(a0, m("How long to wait must be a number."))?;
                 Ok(int())
@@ -2599,6 +2604,9 @@ impl Checker {
             }
             St::Try { body, handler } => {
                 let b = body.borrow().clone();
+                if is_as_one(s) && cancels_work(&b, &mut HashSet::new()) {
+                    return self.fail("Cancellation cannot be undone in one change.");
+                }
                 self.block(&b)?;
                 let h = handler.borrow().clone().unwrap_or_default();
                 self.block(&h)?;
@@ -3040,6 +3048,7 @@ fn check_parallel(c: &Checker, prog: &[S]) -> Res<()> {
             walk_expr(e, &mut all);
             for x in &all {
                 match &x.k {
+                    Ex::Builtin(n, _) if n == "cancel_pending" => return "cancel background work".into(),
                     Ex::Builtin(n, _) if n == "run" || n == "run_output" => return "run a command".into(),
                     Ex::Call { func, .. } => {
                         let sig = func.borrow().clone();
@@ -3551,4 +3560,37 @@ pub fn date_unit(n: &str) -> Option<usize> {
         }
     }
     None
+}
+
+/// Queue removal cannot be undone, even if hidden inside a named call.
+fn cancels_work(body: &[S], seen: &mut HashSet<String>) -> bool {
+    let mut nested = Vec::new();
+    walk_stmts(body, true, &mut nested);
+    for stmt in nested {
+        let mut expressions = Vec::new();
+        for top in stmt_exprs(&stmt) {
+            walk_expr(&top, &mut expressions);
+        }
+        for x in expressions {
+            match &x.k {
+                Ex::Builtin(n, _) if n == "cancel_pending" => return true,
+                Ex::Call { func, .. } => {
+                    let sig = func.borrow().clone();
+                    if !seen.insert(sig.name.clone()) {
+                        continue;
+                    }
+                    if cancels_work(&sig.body.borrow(), seen) {
+                        return true;
+                    }
+                    if let Some((_, versions, _)) = &sig.dispatch {
+                        if versions.iter().any(|(v, _)| cancels_work(&v.body.borrow(), seen)) {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }

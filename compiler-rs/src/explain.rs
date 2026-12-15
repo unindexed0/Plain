@@ -89,6 +89,9 @@ fn describe(s: &Stmt) -> (String, Subs) {
         },
         St::Eval(e) => {
             if let Ex::Builtin(n, args) = &e.k {
+                if n == "cancel_pending" {
+                    return (format!("cancel pending {}.", en(&args[0])), vec![]);
+                }
                 if n == "raise_record" {
                     return (format!("fail with {} carrying {}.", en(&args[0]), en(&args[1])), vec![]);
                 }

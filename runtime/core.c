@@ -918,7 +918,8 @@ typedef int64_t (*JobFn)(void *env);
 typedef struct BgJob {
     JobFn fn;
     void *env;
-    struct BgJob *next;
+    struct BgJob *next, *prev;
+    int queued, cancelled;
     int done, failed;
     int64_t value;
     char *err;
@@ -992,6 +993,30 @@ static void *job_worker(void *arg) {
     return NULL;
 }
 
+/* Only under pool_mu: dequeue and cancellation compete for the same transition. */
+static void pool_unlink(BgJob *j) {
+    if (j->prev) j->prev->next = j->next;
+    else pool_head = j->next;
+    if (j->next) j->next->prev = j->prev;
+    else pool_tail = j->prev;
+    j->next = j->prev = NULL;
+    j->queued = 0;
+    queue_waiting--;
+}
+
+void pl_job_cancel(void *job, const char *what) {
+    BgJob *j = job;
+    if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
+    pthread_mutex_lock(&pool_mu);
+    if (j->queued) {
+        pool_unlink(j);
+        j->env = NULL;
+        j->cancelled = j->done = 1;
+        pthread_cond_broadcast(&pool_done);
+    }
+    pthread_mutex_unlock(&pool_mu);
+}
+
 static void *pool_worker(void *unused) {
     (void)unused;
     for (;;) {
@@ -1002,10 +1027,7 @@ static void *pool_worker(void *unused) {
             return NULL;
         }
         BgJob *j = pool_head;
-        pool_head = j->next;
-        queue_waiting--;
-        if (!pool_head) pool_tail = NULL;
-        j->next = NULL;
+        pool_unlink(j);
         pthread_mutex_unlock(&pool_mu);
 
         /* Fresh error slots, trap chain and formatting state for every job. */
@@ -1068,6 +1090,8 @@ void *pl_job_start(JobFn fn, void *env) {
                 pl_fail_kind("overload", "The background queue is full.");
             }
             queue_waiting++;
+            j->queued = 1;
+            j->prev = pool_tail;
             if (pool_tail) pool_tail->next = j;
             else pool_head = j;
             pool_tail = j;
@@ -1094,6 +1118,7 @@ int64_t pl_job_wait(void *job, const char *what) {
     pthread_mutex_lock(&pool_mu);
     while (!j->done) pthread_cond_wait(&pool_done, &pool_mu);
     pthread_mutex_unlock(&pool_mu);
+    if (j->cancelled) pl_fail_kind("cancelled", "The background work was cancelled.");
     if (j->failed) {
         pl_line = j->err_line;
         pl_file = j->err_file;

@@ -1242,6 +1242,9 @@ class Checker:
                 self.numeric(a0, num_msg, exact=True)
             self.eq(ts[1], INT, "The width or number of decimals must be a whole number.")
             return TEXT
+        if n == "cancel_pending":
+            self.eq(a0, JobT(self.new()), "Only background work can be cancelled.")
+            return INT
         if n == "wait":
             self.numeric(a0, "How long to wait must be a number.")
             return INT
@@ -1432,6 +1435,9 @@ class Checker:
             self.each_item(s.var, s.items)
             self.sortable(self.expr(s.key))
         elif isinstance(s, Try):
+            from .core import is_as_one
+            if is_as_one(s) and cancels_work(s.body, set()):
+                self.fail("Cancellation cannot be undone in one change.")
             self.block(s.body)
             self.block(s.handler or [])
         elif isinstance(s, Eval):
@@ -1656,6 +1662,22 @@ def root_var(x):
             return None
 
 
+def cancels_work(body, seen):
+    """Follow named calls too: undoing data cannot put a job back in the queue."""
+    for stmt in walk_stmts(body):
+        for top in stmt_exprs(stmt):
+            for x in walk_expr(top):
+                if isinstance(x, Builtin) and x.name == "cancel_pending":
+                    return True
+                if isinstance(x, Call) and x.func.name not in seen:
+                    seen.add(x.func.name)
+                    if cancels_work(x.func.body, seen):
+                        return True
+                    if x.func.dispatch and any(cancels_work(v.body, seen) for v, _ in x.func.dispatch[1]):
+                        return True
+    return False
+
+
 def check_parallel(checker, prog):
     """Work done at the same time may only work out values: nothing it does may be seen outside of it.
     So it may not print, ask, write files or run commands, and it may not change names, lists, tables or
@@ -1666,6 +1688,8 @@ def check_parallel(checker, prog):
 
     def in_expr(e):
         for x in walk_expr(e):
+            if isinstance(x, Builtin) and x.name == "cancel_pending":
+                return "cancel background work"
             if isinstance(x, Builtin) and x.name in ("run", "run_output"):
                 return "run a command"
             if isinstance(x, Call):

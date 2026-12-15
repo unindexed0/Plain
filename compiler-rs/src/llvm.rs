@@ -1408,6 +1408,11 @@ impl<'a> Gen<'a> {
                 }
                 self.call("ptr", &format!("pl_{}", n), &format!("ptr {}, ptr {}, i32 {}{}", body, vs[1], if atn == "Text" { 2 } else { 1 }, opts))
             }
+            "cancel_pending" => {
+                let what = self.string(&en(&args[0]));
+                self.call("void", "pl_job_cancel", &format!("ptr {}, ptr {}", a, what));
+                "0".into()
+            }
             "wait" => {
                 let amount = self.conv(a, at.as_ref().unwrap(), &fl);
                 let ms = self.t();

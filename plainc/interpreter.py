@@ -908,6 +908,11 @@ class Interpreter:
             return 0
         if n in ("fetch", "post", "fetch_with", "post_with", "fetch_header", "post_header"):
             return self.http(e, args)
+        if n == "cancel_pending":
+            # Eager jobs have already finished. Don't observe a saved failure here.
+            if a is None:
+                self.fail_as("function", f'"{english(e.args[0])}" holds no background work yet.')
+            return 0
         if n == "wait":
             time.sleep(max(a * args[1] / 1000, 0))
             return 0

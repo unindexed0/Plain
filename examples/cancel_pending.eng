@@ -1,0 +1,9 @@
+set job to 42, in the background.
+cancel pending job.
+cancel pending job.
+try the following.
+  wait for job.
+on error
+  if the error kind is not "cancelled", fail with "Unexpected error".
+that's all.
+say "finished or cancelled".

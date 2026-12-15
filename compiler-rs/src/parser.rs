@@ -3716,6 +3716,10 @@ impl<'a> Parser<'a> {
         if !calls.is_empty() {
             return self.choose(calls, "this command", toks, english_stmt, stmt_key);
         }
+        if n >= 3 && toks[0].is_word(&["cancel"]) && toks[1].is_word(&["pending"]) {
+            let job = self.one_expr(&toks[2..], "the background work to cancel")?;
+            return Ok(self.at(St::Eval(builtin("cancel_pending", vec![job]))));
+        }
         if k == "WORD" && !self.funcs.commands(&toks[0]).is_empty() {
             let forms = self.funcs.commands(&toks[0]).iter().map(|s| format!("\"{}\"", s.display)).collect::<Vec<_>>().join("; ");
             return self.err(format!(
