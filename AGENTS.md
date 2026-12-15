@@ -16,6 +16,10 @@ sentence. So a program that compiles means exactly one thing, and you can check 
 
 For a local library of prefix functions, use `use export score.` and `use private bonus.` in the defining file. Select the public function with `use "math.eng" only score as points.` and call `points of 41`. Give each function a unique first word. See `examples/module_exports`. Keep ordinary `use` for legacy files and packages.
 
+For `plain check FILE --strict`, guard optional references before reading through
+them: `if the courier of sale is something, say the name of the courier of sale.`
+Check again after a write through an alias. Ordinary checking keeps legacy behavior.
+
 ## How to work
 
 1. Write the program.

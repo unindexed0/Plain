@@ -48,7 +48,11 @@ class Program:
 
 def compile_source(src, file="", lx=None, *, strict=False):
     prog, funcs = parse_program(src, file, lx, strict=strict)
-    return Program(prog, funcs, check(prog, funcs), file)
+    types = check(prog, funcs)
+    if strict:
+        from plainc.presence import check_presence
+        check_presence(prog)
+    return Program(prog, funcs, types, file)
 
 
 def compile_file(path, lx=None, *, strict=False):

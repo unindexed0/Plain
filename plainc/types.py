@@ -324,6 +324,7 @@ class Constraint:
 class Checker:
     def __init__(self, funcs, generic=(), lazy=False):
         self.funcs = funcs
+        self.requirements = {} if lazy else funcs.constraints
         self.tvars = []
         self.vars = {}            # (scope, func, name) -> type
         self.kinds = getattr(funcs, "kinds", None)
@@ -954,12 +955,37 @@ class Checker:
         self.when_known(c, decide)
         return r
 
+    def require_operation(self, sig, arg, constraint):
+        root, verb, items = constraint
+
+        def check(final):
+            t = prune(arg)
+            if items and isinstance(t, Con) and t.name == "List":
+                t = prune(t.args[0])
+            elif items and isinstance(t, Con):
+                self.fail(f'Call to "{sig.display}" requires a list whose items support "{verb}" on "{root}".')
+            if isinstance(t, TVar):
+                if not final:
+                    return False
+                self.fail(f'Call to "{sig.display}" needs a known type supporting "{verb}" on "{root}".')
+            if not is_kind(t) or not sub_name(t.name[5:], root):
+                self.fail(f'Call to "{sig.display}": {words(t)} does not support "{verb}" on "{root}".')
+            return True
+
+        if not check(False):
+            self.defer(check)
+
     def call(self, e):
         sig = e.func
+        # Queue the call-site check before instantiation adds constraints from the body.
+        arg = None
+        if sig.name in self.requirements:
+            arg = self.expr(e.args[0])
+            self.require_operation(sig, arg, self.requirements[sig.name])
         if sig.name in self.generic:
             sig = e.func = self.active.get(sig.name) or self.instantiate(sig)
         for a, p in zip(e.args, self.params[sig.name]):
-            self.flow(self.expr(a), p, lambda s, d: f'"{sig.display}" got {words(s)} for a value that is '
+            self.flow(arg if arg is not None else self.expr(a), p, lambda s, d: f'"{sig.display}" got {words(s)} for a value that is '
                                                     f'{words(d)} elsewhere.')
         self.calls.append((self.func.name if self.func else None, sig, "job" if self.in_job else self.in_handler,
                            self.line, self.file))

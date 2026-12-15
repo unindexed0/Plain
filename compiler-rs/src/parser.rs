@@ -909,6 +909,7 @@ type SigIndex = HashMap<(&'static str, String, Option<String>), Vec<Sig>>;
 pub struct Funcs {
     modules: Modules,
     pub constants: RefCell<IndexMap<String, S>>,
+    pub constraints: HashMap<String, (String, String, bool)>, // function -> (contract kind, operation, list items)
     pub contracts: HashMap<String, (String, String)>, // implementation -> (declaration, result type)
     index: RefCell<Option<(usize, Rc<SigIndex>)>>, // callable functions by where they are and their first word
     pub sigs: Vec<Sig>,
@@ -1073,6 +1074,41 @@ fn check_contracts(sentences: Vec<Sentence>, funcs: &mut Funcs, kinds: &Kinds) -
             if !versions.iter().any(|name| kinds.is_sub(k, name)) {
                 return Err(fail(format!("Contract \"{}\" needs a version for \"{k}\".", s.text)));
             }
+        }
+    }
+    check_constraints(body, funcs, &seen)
+}
+
+// Bind to a single untyped parameter, not to a similarly named overload.
+fn check_constraints(sentences: Vec<Sentence>, funcs: &mut Funcs, contracts: &HashSet<(String, String, bool)>) -> Res<Vec<Sentence>> {
+    let mut body = Vec::new();
+    for s in sentences {
+        let lower = s.text.to_lowercase();
+        let parts: Vec<_> = lower.split_whitespace().collect();
+        if parts.first() != Some(&"constraint") || parts.get(2) != Some(&"requires") {
+            body.push(s);
+            continue;
+        }
+        let fail = |message: String| EngError::new(message, s.line, &s.file);
+        let items = parts.len() == 9 && parts[6..8] == ["items", "of"];
+        if s.header_colon || (parts.len() != 7 && !items) || parts[5] != "for" {
+            return Err(fail("Write: constraint combined requires shape area for items of figures.".into()));
+        }
+        let (name, root, verb, param) = (parts[1], parts[3], parts[4], parts[parts.len()-1]);
+        // The contract registry stores true for commands, false for functions.
+        if !contracts.contains(&(root.to_owned(), verb.to_owned(), false)) {
+            return Err(fail(format!("There is no function contract for \"{verb}\" on \"{root}\".")));
+        }
+        let found: Vec<_> = funcs.sigs.iter().filter(|sig| {
+            sig.returns && sig.params == [param] && sig.param_kinds.is_empty()
+                && matches!(sig.pattern.first(), Some(Pat::Lit { kind, value }) if kind == "WORD" && value == name)
+        }).collect();
+        if found.len() != 1 {
+            return Err(fail(format!("Expected one function \"{name}\" with an untyped parameter \"{param}\".")));
+        }
+        let key = found[0].name.clone();
+        if funcs.constraints.insert(key, (root.into(), verb.into(), items)).is_some() {
+            return Err(fail(format!("Duplicate constraint for \"{name}\".")));
         }
     }
     Ok(body)

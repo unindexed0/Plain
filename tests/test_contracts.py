@@ -18,6 +18,25 @@ to find the area of a rectangle, give back the width of the rectangle times the 
 """
 
 
+SUM_AREAS = """a shape is a kind of thing.
+a square is a kind of shape that has a side (number).
+a circle is a kind of shape that has a radius (number).
+contract shape requires area returning decimal.
+to find the area of a square, give back the side of the square times the side of the square.
+to find the area of a circle, give back 3.14 times the radius of the circle times the radius of the circle.
+constraint combined requires shape area for items of figures.
+to find the combined of some figures:
+  set acc to 0.0.
+  for every figure in figures, add the area of figure to acc.
+  give back acc.
+that's all.
+set squares to (a new square with side 3) and (a new square with side 4).
+set circles to (a new circle with radius 2) and (a new circle with radius 1).
+say the combined of squares.
+say the combined of circles.
+"""
+
+
 class Contracts(unittest.TestCase):
     def cli(self, text, command="check", status=0):
         tools = [[sys.executable, "-B", str(ROOT / "engc.py")]]
@@ -62,3 +81,27 @@ class Contracts(unittest.TestCase):
     def test_legacy_open_family(self):
         program = SHAPES.replace("contract shape requires area returning number.\n", "")
         self.cli(program + 'a triangle is a kind of shape.\n')
+
+    def test_generic_area_list(self):
+        self.assertEqual(self.cli(SUM_AREAS, "run"), "25.0\n15.7\n")
+        self.cli(SUM_AREAS, "ir")
+
+    def test_generic_call_error(self):
+        program = SUM_AREAS + 'set labels to "small" and "large".\nsay the combined of labels.\n'
+        error = self.cli(program, status=1)
+        self.assertIn(f'line {len(program.splitlines())}:', error)
+        self.assertIn('Call to "find the combined of some figures": text does not support "area" on "shape".', error)
+        self.assertIn("requires a list", self.cli(SUM_AREAS + 'say the combined of 5.\n', status=1))
+
+    def test_constraint_reference(self):
+        error = self.cli(SUM_AREAS.replace("requires shape area", "requires shape volume"), status=1)
+        self.assertIn('There is no function contract for "volume" on "shape".', error)
+        error = self.cli(SUM_AREAS.replace("items of figures", "items of missing"), status=1)
+        self.assertIn('an untyped parameter "missing"', error)
+
+    def test_generic_direct_and_unconstrained(self):
+        program = SHAPES + ('to find the copy of a figure, give back the figure.\n'
+                            'say the copy of "paper".\nsay the copy of 7.\n')
+        self.assertEqual(self.cli(program, "run"), "paper\n7\n")
+        constrained = program + "constraint copy requires shape area for figure.\n"
+        self.assertIn('text does not support "area"', self.cli(constrained, status=1))

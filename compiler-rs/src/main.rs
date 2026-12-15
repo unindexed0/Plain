@@ -12,6 +12,7 @@ mod modules;
 mod packages;
 mod parser;
 mod pattern;
+mod presence;
 mod pyfmt;
 mod servers;
 mod syntax;
@@ -70,6 +71,9 @@ fn compile_with(src: &str, path: &str, vocabulary: &str, strict: bool) -> Result
     let mut lx = Lexicon::from_json(vocabulary);
     let (mut prog, funcs) = parser::parse_program(src, path, &mut lx, strict)?;
     let types = types::check(&mut prog, &funcs)?;
+    if strict {
+        presence::check(&prog)?;
+    }
     Ok(Program { prog, types, funcs, file: path.to_string() })
 }
 

@@ -201,6 +201,7 @@ impl Shared {
 }
 
 pub struct Checker {
+    requirements: HashMap<String, (String, String, bool)>,
     contracts: HashMap<String, String>,
     sigs: Rc<Vec<Sig>>,
     lazy: bool, // a scratch check of one function: types of kinds and functions are made when first used
@@ -261,6 +262,7 @@ impl Checker {
     fn make(shared: &Shared, generic: HashSet<String>, lazy: bool) -> Checker {
         let kinds = shared.kinds.clone();
         let mut c = Checker {
+            requirements: HashMap::new(),
             contracts: HashMap::new(),
             sigs: shared.sigs.clone(),
             lazy,
@@ -1754,12 +1756,43 @@ impl Checker {
         Ok(r)
     }
 
+    fn require_operation(&mut self, display: String, arg: Ty, (root, verb, items): (String, String, bool)) -> Res<()> {
+        let check = move |c: &mut Checker, final_step: bool| -> Res<bool> {
+            let mut t = c.prune(&arg);
+            if items {
+                if let Ty::C(k) = &t {
+                    if k.name != "List" {
+                        return c.fail(format!("Call to \"{display}\" requires a list whose items support \"{verb}\" on \"{root}\"."));
+                    }
+                    t = c.prune(&k.args[0]);
+                }
+            }
+            match &t {
+                Ty::V(_) if !final_step => Ok(false),
+                Ty::V(_) => c.fail(format!("Call to \"{display}\" needs a known type supporting \"{verb}\" on \"{root}\".")),
+                Ty::C(k) if k.name.strip_prefix("Kind:").is_some_and(|name| c.sub_name(name, &root)) => Ok(true),
+                _ => c.fail(format!("Call to \"{display}\": {} does not support \"{verb}\" on \"{root}\".", c.words(&t, false))),
+            }
+        };
+        if !check(self, false)? {
+            self.defer(Box::new(check), false);
+        }
+        Ok(())
+    }
+
     fn call(&mut self, e: &E) -> Res<Ty> {
         let (func, args) = match &e.k {
             Ex::Call { func, args } => (func, args),
             _ => unreachable!(),
         };
         let mut sig = func.borrow().clone();
+        // Queue the call-site check before instantiation adds constraints from the body.
+        let mut arg = None;
+        if let Some(requirement) = self.requirements.get(&sig.name).cloned() {
+            let ty = self.expr(&args[0])?;
+            self.require_operation(sig.display.clone(), ty.clone(), requirement)?;
+            arg = Some(ty);
+        }
         if self.generic.contains(&sig.name) {
             let inst = match self.active.get(&sig.name) {
                 Some(i) => i.clone(),
@@ -1771,7 +1804,10 @@ impl Checker {
         self.ensure_sig(&sig.name);
         let ps = self.params[&sig.name].clone();
         for (a, p) in args.iter().zip(ps) {
-            let t = self.expr(a)?;
+            let t = match arg.take() {
+                Some(ty) => ty,
+                None => self.expr(a)?,
+            };
             let display = sig.display.clone();
             self.flow(
                 t,
@@ -3261,6 +3297,7 @@ pub fn check(prog: &mut Vec<S>, funcs: &Funcs) -> Res<Types> {
     let mut generic = find_generic(funcs);
     generic.retain(|name| !funcs.contracts.contains_key(name));
     let mut c = Checker::create(funcs, generic.clone());
+    c.requirements = funcs.constraints.clone();
     for (name, (declaration, result)) in &funcs.contracts {
         let ty = match result.as_str() {
             "number" => int(),

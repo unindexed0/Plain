@@ -560,6 +560,7 @@ class Funcs:
     def __init__(self):
         self.modules = Modules()
         self.constants = {}
+        self.constraints = {}  # function name -> (contract kind, operation, list items)
         self.contracts = {}  # implementation name -> (declaration, result type)
         self.sigs = []
         self.by_header = {}   # (file, line) -> sig
@@ -658,6 +659,33 @@ def check_contracts(sentences, funcs, kinds):
         for k in children or [base]:
             if not any(kinds.is_sub(k, kinds.by_name[name]) for name in versions):
                 fail(f'Contract "{s.text}" needs a version for "{k.name}".')
+    return check_constraints(body, funcs, seen)
+
+
+def check_constraints(sentences, funcs, contracts):
+    """Bind to a single untyped parameter, not to a similarly named overload."""
+    body = []
+    for s in sentences:
+        parts = s.text.lower().split()
+        if parts[:1] != ["constraint"] or parts[2:3] != ["requires"]:
+            body.append(s)
+            continue
+        def fail(message):
+            raise EngError(message, s.line, s.file)
+        items = len(parts) == 9 and parts[6:8] == ["items", "of"]
+        if s.header_colon or (len(parts) != 7 and not items) or parts[5] != "for":
+            fail("Write: constraint combined requires shape area for items of figures.")
+        name, root, verb, param = parts[1], parts[3], parts[4], parts[-1]
+        if (root, verb, True) not in contracts:
+            fail(f'There is no function contract for "{verb}" on "{root}".')
+        matches = [sig for sig in funcs.sigs if sig.returns and sig.params == [param]
+                   and not sig.param_kinds and sig.pattern[0] == ("lit", "WORD", name)]
+        if len(matches) != 1:
+            fail(f'Expected one function "{name}" with an untyped parameter "{param}".')
+        key = matches[0].name
+        if key in funcs.constraints:
+            fail(f'Duplicate constraint for "{name}".')
+        funcs.constraints[key] = (root, verb, items)
     return body
 
 

@@ -52,6 +52,25 @@ Use `plain check FILE --strict` to reject that fallback in expressions.
 After `set score to 5.`, `say scroe.` suggests `score`. Write `say "scroe".`
 for literal text. Strict checking also works with `--json`.
 
+**Strict reference checks.** Only `check --strict` also requires evidence that a field's
+receiver is present. A name assigned a fresh object is present. For a reference field,
+check its exact path with `is something` or `is not nothing` before accessing its fields:
+
+```text
+a courier has a name (text).
+an order has an address (required text) and a courier (courier or nothing).
+set sale to a new order with address "Park".
+if the courier of sale is something, say the name of the courier of sale.
+```
+
+An `is nothing` test establishes presence in the opposite branch. After the branches
+join, only facts true on both paths survive. Reassigning a name invalidates its paths;
+writing any field invalidates all field paths because names may alias one object.
+The check is conservative: functions start without assumptions; calls, loops, and
+expressions with unknown effects can discard evidence, even for safe code. It does
+not infer presence from constructor field initializers. Ordinary checking and runtime
+null errors are unchanged.
+
 | Type | How it appears | How it prints |
 |---|---|---|
 | whole number | `18`, `five`, arithmetic with whole numbers | `18` |
@@ -647,6 +666,29 @@ diagnostic identifies the contract, the triangle version, and the incompatible t
 For a command, `contract shape requires describe.` can be met by a single
 `to describe a shape, say "shape".` inherited by both kinds. Contracts do not constrain
 generic parameters or alter dispatch for undeclared operations.
+
+**Constraints on generic functions.** A unary function with an untyped parameter can
+require a declared function contract on that parameter or on each item of a list.
+For example, after declaring the shape contract and its versions above:
+
+```text
+constraint combined requires shape area for items of figures.
+to find the combined of some figures:
+  set acc to 0.
+  for every figure in figures, add the area of figure to acc.
+  give back acc.
+that's all.
+set squares to (a new square with side 3) and (a new square with side 4).
+say the combined of squares.
+```
+
+This prints `25`. A list of texts instead causes a compile error at the call: text does
+not support the area operation on shape. For a single value use, for example,
+`constraint copy requires shape area for figure.` The function's first word and
+parameter must identify one definition. A constraint names one declared operation
+on one kind, not a similarly named operation on an unrelated kind. The checker
+uses the kind hierarchy and existing function versions, with no runtime check.
+Functions without a constraint keep their ordinary type inference.
 
 ### 6.4.2 Values that may be nothing
 
