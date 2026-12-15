@@ -74,3 +74,40 @@ test "Fresh": expect the tally of 3 to be 3.
         self.assertEqual(self.cli(SOURCE, command="run"), "")
         self.assertEqual(self.cli('say "unused".'), "No tests found.\n")
         self.assertIn("need an app with a screen", self.cli('test "UI": tap "Save".', 1))
+
+    def test_two_workers_drain_cases_before_a_compile_diagnostic(self):
+        source = '''read the file "state.txt" into seed.
+write "changed" to the file "state.txt".
+test "One": expect seed to be "fresh".
+test "Two": expect seed to be "fresh".
+test "Three": expect seed to be "fresh".
+test "Invalid": expect unknownxyz of 3 to be 3.
+test "Not reached": expect seed to be "fresh".
+'''
+        commands = [[sys.executable, "-B", str(ROOT / "engc.py")]]
+        if os.getenv("PLAIN_TEST_BINARY"):
+            commands.append([os.path.abspath(os.environ["PLAIN_TEST_BINARY"])])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "suite.eng"
+            path.write_text(source, encoding="utf-8")
+            for cmd in commands:
+                results = []
+                for workers in (None, "2"):
+                    with self.subTest(cmd=cmd, workers=workers):
+                        env = dict(os.environ)
+                        env.pop("PLAIN_TEST_WORKERS", None)
+                        if workers is not None:
+                            env["PLAIN_TEST_WORKERS"] = workers
+                        result = subprocess.run(
+                            [*cmd, "test", path.name, "--fixtures", '[["state.txt","fresh"]]'],
+                            cwd=tmp, env=env, capture_output=True, text=True, timeout=90,
+                        )
+                        self.assertEqual(result.returncode, 1, result)
+                        # Case Three is already prepared when the same batch's
+                        # later case fails to compile; it must not be dropped.
+                        self.assertEqual(result.stdout, "PASS One\nPASS Two\nPASS Three\n")
+                        self.assertIn("line 6", result.stderr)
+                        self.assertIn("unknownxyz", result.stderr)
+                        self.assertFalse((path.parent / "state.txt").exists())
+                        results.append((result.stdout, result.stderr))
+                self.assertEqual(results[0], results[1])
