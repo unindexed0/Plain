@@ -14,6 +14,13 @@ import measure_apps
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux wait4 and RSS units")
 class CompileAppsBenchmark(unittest.TestCase):
+    def test_compiler_default_edition_provenance(self):
+        self.assertEqual(measure_apps.plain_identity("plain 0.3.0 (edition 2026)"), ("0.3.0", 2026))
+        self.assertEqual(measure_apps.plain_identity("plain version 1.0.0-rc.1"), ("1.0.0-rc.1", None))
+        self.assertEqual(measure_apps.plain_identity("plain 1.0.0 (edition not-known)"), ("1.0.0", None))
+        self.assertEqual(measure_apps.plain_identity("plain unexpected banner"), (None, None))
+        self.assertEqual(measure_apps.plain_identity("plain 1.0.0/path"), (None, None))
+
     def test_canonical_aggregate_and_one_file_edit(self):
         sources, idx, line, edited = measure_apps.corpus(10, 300, 2026)
         self.assertEqual(len(set(sources)), 10)
@@ -70,6 +77,8 @@ else:
             self.assertTrue(report["complete"])
             self.assertFalse(report["application_cache"])
             self.assertEqual(report["workload"], "independent-app-entries")
+            self.assertEqual(report["compiler"]["plain"], "0.3.0")
+            self.assertEqual(report["compiler"]["plain_default_edition"], 2026)
             self.assertEqual(report["profile"], "debug")
             self.assertEqual(report["machine"]["hosted_image_os"], "ubuntu24")
             self.assertNotIn("hosted_image_version", report["machine"])
@@ -134,6 +143,46 @@ fi
                 self.assertEqual(stage["peak_rss_kib"], max(row["peak_rss_kib"] for row in stage["entries"]))
                 self.assertEqual([row["sha256"] for row in stage["entries"]],
                                  [row["sha256"] for row in report["entries"]])
+
+    def test_failed_checkpoint_replacement_preserves_previous_metrics(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            output = root / "report.json"
+            replace = os.replace
+            published = []
+            rejected = []
+
+            def replace_report(staged, destination):
+                if Path(destination) != output:
+                    return replace(staged, destination)
+                if len(published) == 2:  # initial report and first completed entry
+                    rejected.append(json.loads(Path(staged).read_bytes()))
+                    raise PermissionError("report replacement denied")
+                replace(staged, destination)
+                published.append(output.read_bytes())
+
+            rows = [
+                {"seconds": 0.25, "peak_rss_kib": 4096, "exit_code": 0, "timed_out": False},
+                {"seconds": 0.5, "peak_rss_kib": 8192, "exit_code": 0, "timed_out": False},
+            ]
+            with patch.object(measure_apps, "measure", side_effect=rows), \
+                    patch.object(measure_apps.os, "replace", side_effect=replace_report):
+                with self.assertRaisesRegex(PermissionError, "report replacement denied"):
+                    measure_apps.benchmark(Path(sys.executable), 2, 1, 2026, 5, 20, "debug", output)
+            self.assertEqual(len(rejected), 1)
+            self.assertEqual(output.read_bytes(), published[-1])
+            self.assertEqual(list(root.iterdir()), [output])
+            saved = json.loads(published[-1])
+            self.assertFalse(saved["complete"])
+            prior = saved["scenarios"][0]
+            staged = rejected[0]["scenarios"][0]
+            self.assertEqual((prior["name"], prior["planned_entries"]), ("check_all", 2))
+            self.assertEqual(prior["peak_rss_kib"], 4096)
+            self.assertEqual(staged["peak_rss_kib"], 8192)
+            self.assertEqual([row["seconds"] for row in prior["entries"]], [0.25])
+            self.assertEqual([row["seconds"] for row in staged["entries"]], [0.25, 0.5])
+            self.assertEqual([row["entry"] for row in prior["entries"]], [0])
+            self.assertEqual([row["entry"] for row in staged["entries"]], [0, 1])
 
     def test_timeout_preserves_partial_report(self):
         with tempfile.TemporaryDirectory() as temp:

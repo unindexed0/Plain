@@ -109,7 +109,9 @@ python3 bench/compile/measure_apps.py --profile debug --apps 10 --parts-per-app 
 
 The JSON includes ordered per-entry hashes, original and edited aggregate
 manifest hashes, selected line, compiler provenance, per-entry measurements
-and aggregate wall time/max single-process RSS. The per-invocation deadline
+and aggregate wall time/max single-process RSS. Compiler provenance includes
+the Plain executable hash, its release token and default edition if reported,
+and the Clang version found on PATH. The per-invocation deadline
 is capped by the remaining overall budget (at most 120 seconds); a failure
 or timeout leaves a partial report. Always compare the same workload and
 profile. This Debug workload is not the released-default or monolithic

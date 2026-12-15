@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -59,6 +60,18 @@ def machine():
     return result
 
 
+VERSION_TOKEN = r"[0-9][0-9A-Za-z.+-]{0,63}"
+
+
+def plain_identity(headline):
+    # Preserve a recognized release independently of optional edition metadata.
+    match = re.match(rf"plain\s+(?:version\s+)?({VERSION_TOKEN})(?=\s|$)", headline)
+    if not match:
+        return None, None
+    edition = re.fullmatch(r"\(edition ([0-9]{4})\)", headline[match.end():].strip())
+    return match.group(1), int(edition.group(1)) if edition else None
+
+
 def benchmark(plain, apps, parts, seed, invocation_limit, overall_limit, profile, output):
     started = time.monotonic()
     deadline = started + overall_limit
@@ -68,30 +81,25 @@ def benchmark(plain, apps, parts, seed, invocation_limit, overall_limit, profile
                  "PLAIN_BENCH_MAIN_LTO_LINES", "PLAIN_EXPERIMENTAL_TIMER", "PLAIN_EXPERIMENTAL_HTTP_GET"):
         env.pop(name, None)
 
-    def version(command):
+    def version_headline(command):
         left = deadline - time.monotonic()
         if left <= 0:
-            return None
+            return ""
         try:
             result = subprocess.run([command, "--version"], env=env, capture_output=True,
                                     text=True, timeout=min(2, left), check=True)
-            # Version headline only, never tool paths, machine names or logs.
-            first = result.stdout.splitlines()[0].split()
-            if first[:2] == ["plain", "version"] and len(first) > 2:
-                return first[2]
-            if first[:1] == ["plain"] and len(first) > 1:
-                return first[1]
-            if command == "clang" and "version" in first:
-                return first[first.index("version") + 1]
+            return result.stdout.splitlines()[0]
         except (OSError, subprocess.SubprocessError, IndexError):
-            pass
-        return None
+            return ""
 
     original, changed_app, changed_line, edited = corpus(apps, parts, seed)
     rows, original_digest = manifest(original)
     changed = original[:]
     changed[changed_app] = edited
     edited_rows, edited_digest = manifest(changed)
+    plain_sha256 = digest(plain.read_bytes())
+    plain_release, plain_default_edition = plain_identity(version_headline(plain))
+    clang = re.search(rf"\bversion\s+({VERSION_TOKEN})(?=\s|$)", version_headline("clang"))
     report = {
         "schema": SCHEMA, "workload": "independent-app-entries", "profile": profile,
         "apps": apps, "parts_per_app": parts, "seed": seed,
@@ -99,7 +107,9 @@ def benchmark(plain, apps, parts, seed, invocation_limit, overall_limit, profile
         "entries": rows, "original_manifest_sha256": original_digest, "edited_manifest_sha256": edited_digest,
         "edit": {"entry": changed_app, "line": changed_line, "sha256": digest(edited)},
         "limits": {"per_invocation_seconds": invocation_limit, "overall_seconds": overall_limit},
-        "compiler": {"sha256": digest(plain.read_bytes()), "plain": version(plain), "clang": version("clang")},
+        "compiler": {"sha256": plain_sha256, "plain": plain_release,
+                     "plain_default_edition": plain_default_edition,
+                     "clang": clang.group(1) if clang else None},
         "machine": machine(),
         "memory": "Linux wait4 largest single-process peak RSS per invocation; aggregate takes max, not sum",
         "runtime_objects": "one fresh cache for the build set; retained for one edited build",
