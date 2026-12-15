@@ -68,9 +68,16 @@ static _Thread_local Trap *traps;
 static _Thread_local const char *error_kind = "failure";   /* what sort of thing went wrong; always a constant */
 /* The garbage collector does not look into thread-local memory, so what a thread keeps there lives in
    memory it does look at: static memory for the main thread, uncollectable cells for the others. */
-static char *main_error = "";
-static _Thread_local char **error_cell;
-#define last_error (*(error_cell ? error_cell : &main_error))
+typedef struct {
+    char *message;
+    int64_t *payload;
+    int line;
+    const char *file;
+} Caught;
+static Caught main_error = {.message = ""};
+static _Thread_local Caught *error_cell;
+#define caught (*(error_cell ? error_cell : &main_error))
+#define last_error (caught.message)
 
 void *pl_try_push(void) {
     Trap *t = GC_MALLOC(sizeof *t);
@@ -86,15 +93,15 @@ void pl_try_pop(void) {
 
 char *pl_error_text(void) { return last_error; }
 
-static void fail_with(const char *kind, const char *fmt, va_list ap) __attribute__((noreturn));
+static void fail_with(int64_t *payload, const char *kind, const char *fmt, va_list ap) __attribute__((noreturn));
 
-static void fail_with(const char *kind, const char *fmt, va_list ap) {
+static void fail_with(int64_t *payload, const char *kind, const char *fmt, va_list ap) {
     char msg[4096];
     vsnprintf(msg, sizeof msg, fmt, ap);
     if (traps) {
         Trap *t = traps;
         traps = t->prev;
-        last_error = pl_strdup(msg);
+        caught = (Caught){pl_strdup(msg), payload, pl_line, pl_file};
         error_kind = kind;
         if (pl_debug_unwind) pl_debug_unwind(t->debug_depth);
         longjmp(t->jb, 1);
@@ -108,13 +115,13 @@ static void fail_with(const char *kind, const char *fmt, va_list ap) {
 void pl_fail(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    fail_with("failure", fmt, ap);
+    fail_with(NULL, "failure", fmt, ap);
 }
 
 void pl_fail_kind(const char *kind, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    fail_with(kind, fmt, ap);
+    fail_with(NULL, kind, fmt, ap);
 }
 
 char *pl_error_kind(void) { return (char *)error_kind; }
@@ -125,7 +132,13 @@ void pl_raise_kind(const char *text, const char *kind) { pl_fail_kind(nz(kind), 
 void pl_raise(const char *text) { pl_fail("%s", nz(text)); }
 
 /* the error that was caught goes on, as it was (after a change made as one was undone) */
-void pl_fail_again(void) { pl_fail_kind(error_kind, "%s", last_error); }
+static void propagate(int64_t *payload, const char *kind, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    fail_with(payload, kind, fmt, ap);
+}
+
+void pl_fail_again(void) { propagate(caught.payload, error_kind, "%s", last_error); }
 
 /* "f applied to x" where f was never given a function */
 void pl_no_function(const char *what) { pl_fail_kind("function", "\"%s\" holds no function yet.", what); }
@@ -236,6 +249,16 @@ int32_t pl_is_kind(int64_t *o, int32_t id) {
     for (int32_t k = o ? (int32_t)o[0] : -1; k >= 0; k = kinds[k].parent)
         if (k == id) return 1;
     return 0;
+}
+
+/* A typed handler matches the record itself, never a user-supplied string tag. */
+int64_t *pl_catch_record(int32_t id) {
+    if (!pl_is_kind(caught.payload, id)) {
+        pl_line = caught.line;
+        pl_file = caught.file;
+        pl_fail_again();
+    }
+    return caught.payload;
 }
 
 /* "pet as a dog" */
@@ -350,8 +373,8 @@ void (*pl_log_say)(const char *, int);
 void pl_thread_begin(const char *file) {
     cat_buf = GC_MALLOC_UNCOLLECTABLE(sizeof(Buf));
     out_buf = GC_MALLOC_UNCOLLECTABLE(sizeof(Buf));
-    error_cell = GC_MALLOC_UNCOLLECTABLE(sizeof(char *));
-    *error_cell = "";
+    error_cell = GC_MALLOC_UNCOLLECTABLE(sizeof *error_cell);
+    *error_cell = (Caught){.message = ""};
     pl_file = file;
     pl_random_bytes(&rng_state, sizeof rng_state);
 }
@@ -756,6 +779,7 @@ typedef struct {
     char *keep;
     int64_t next, err_at;     /* the next item to work on; the first item that failed */
     char *err;
+    int64_t *err_payload;
     const char *err_kind;
     int err_line, line;
     const char *err_file, *file;
@@ -763,11 +787,38 @@ typedef struct {
     pthread_mutex_t mu;
 } Job;
 
+/* No thread available: borrow this thread, not its error state. Both workers catch
+ * failures locally and store them in the job before returning; the caller's traps
+ * must be restored before pl_par_map or pl_job_wait propagates such a failure.
+ * Keep the saved roots in this stack frame, outside the workers' setjmp frames. */
+static void worker_inline(void *(*worker)(void *), void *job) {
+    Trap *saved_traps = traps;
+    Caught *saved_cell = error_cell;
+    const char *saved_kind = error_kind, *saved_file = pl_file;
+    Buf *saved_cat = cat_buf;
+    unsigned long long saved_rng = rng_state;
+    int saved_line = pl_line, saved_depth = format_depth;
+
+    traps = NULL;
+    error_kind = "failure";
+    format_depth = 0;
+    worker(job);   /* allocates and frees its own error_cell and cat_buf */
+
+    traps = saved_traps;
+    error_cell = saved_cell;
+    error_kind = saved_kind;
+    cat_buf = saved_cat;
+    rng_state = saved_rng;
+    pl_line = saved_line;
+    pl_file = saved_file;
+    format_depth = saved_depth;
+}
+
 static void *par_worker(void *arg) {
     Job *j = arg;
     cat_buf = GC_MALLOC_UNCOLLECTABLE(sizeof(Buf));
-    error_cell = GC_MALLOC_UNCOLLECTABLE(sizeof(char *));
-    *error_cell = "";
+    error_cell = GC_MALLOC_UNCOLLECTABLE(sizeof *error_cell);
+    *error_cell = (Caught){.message = ""};
     rng_state = j->seed ^ (unsigned long long)(uintptr_t)cat_buf;
     for (;;) {
         int64_t i = __atomic_fetch_add(&j->next, 1, __ATOMIC_SEQ_CST);
@@ -789,6 +840,7 @@ static void *par_worker(void *arg) {
             if (i < j->err_at) {
                 __atomic_store_n(&j->err_at, i, __ATOMIC_SEQ_CST);
                 j->err = last_error;
+                j->err_payload = caught.payload;
                 j->err_kind = error_kind;
                 j->err_line = pl_line;
                 j->err_file = pl_file;
@@ -835,13 +887,13 @@ List *pl_par_map(List *items, void *venv, SlotFn vfn, void *kenv, SlotFn kfn, co
     int64_t started = 0;
     for (int64_t k = 0; k < nt; k++)
         if (pthread_create(&threads[started], NULL, par_worker, j) == 0) started++;
-    if (j->n && !started) par_worker(j);      /* no threads to be had: do the work here */
+    if (j->n && !started) worker_inline(par_worker, j);      /* no threads to be had: do the work here */
     for (int64_t k = 0; k < started; k++) pthread_join(threads[k], NULL);
     pthread_mutex_destroy(&j->mu);
     if (j->err_at != INT64_MAX) {
         pl_line = j->err_line;
         pl_file = j->err_file;
-        pl_fail_kind(j->err_kind, "%s", j->err);
+        propagate(j->err_payload, j->err_kind, "%s", j->err);
     }
     List *out = pl_list_of(out_desc);
     for (int64_t i = 0; i < j->n; i++)
@@ -860,6 +912,7 @@ typedef struct {
     int started, joined, failed;
     int64_t value;
     char *err;
+    int64_t *err_payload;
     const char *err_kind, *err_file, *file;
     int err_line, line;
     unsigned long long seed;
@@ -878,6 +931,7 @@ static void run_job(BgJob *j) {
     } else {
         j->failed = 1;
         j->err = last_error;
+        j->err_payload = caught.payload;
         j->err_kind = error_kind;
         j->err_line = pl_line;
         j->err_file = pl_file;
@@ -890,8 +944,8 @@ static void run_job(BgJob *j) {
 static void *job_worker(void *arg) {
     BgJob *j = arg;
     cat_buf = GC_MALLOC_UNCOLLECTABLE(sizeof(Buf));
-    error_cell = GC_MALLOC_UNCOLLECTABLE(sizeof(char *));
-    *error_cell = "";
+    error_cell = GC_MALLOC_UNCOLLECTABLE(sizeof *error_cell);
+    *error_cell = (Caught){.message = ""};
     rng_state = j->seed ^ (unsigned long long)(uintptr_t)cat_buf;
     pl_line = j->line;
     pl_file = j->file;
@@ -914,10 +968,12 @@ void *pl_job_start(JobFn fn, void *env) {
     if (pl_debug_depth) run_job(j);
     else {
         j->started = pthread_create(&j->thread, NULL, job_worker, j) == 0;
-        if (!j->started) job_worker(j);                  /* no thread to be had: do the work now */
+        if (!j->started) worker_inline(job_worker, j);                  /* no thread to be had: do the work now */
     }
     return j;
 }
+
+static int64_t *copy_record(int64_t *payload);
 
 int64_t pl_job_wait(void *job, const char *what) {
     BgJob *j = job;
@@ -931,7 +987,8 @@ int64_t pl_job_wait(void *job, const char *what) {
     if (j->failed) {
         pl_line = j->err_line;
         pl_file = j->err_file;
-        pl_fail_kind(j->err_kind, "%s", j->err);
+        /* A job can be waited on repeatedly. Never expose its stored record. */
+        propagate(copy_record(j->err_payload), j->err_kind, "%s", j->err);
     }
     return j->value;
 }
@@ -1004,6 +1061,18 @@ int64_t pl_graph_copy(int64_t v, const char *desc) {
 int64_t pl_deep_copy(int64_t v, const char *desc) {
     Seen seen = {0};
     return deep(v, desc, &seen);
+}
+
+static int64_t *copy_record(int64_t *payload) {
+    return (int64_t *)(intptr_t)pl_graph_copy((int64_t)(intptr_t)payload, "K");
+}
+
+/* Snapshot before a rollback can change the original object. */
+int64_t pl_raise_record(const char *message, int64_t *payload) {
+    if (!payload) pl_fail_kind("nothing", "An error payload cannot be nothing.");
+    int64_t *copy = copy_record(payload);
+    propagate(copy, kinds[copy[0]].name, "%s", nz(message));
+    return 0;
 }
 
 /* "do the following as one change": before it, what every list, table and thing reachable from the names it can

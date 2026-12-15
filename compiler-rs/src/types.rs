@@ -1873,7 +1873,7 @@ impl Checker {
             Rc::new(move |c| format!("\"{}\" needs text, but \"{}\" is {}.", en(&e), sub, c.words(&a0, false)))
         };
         match n {
-            "graph_copy" => Ok(a0),
+            "graph_copy" | "graph_snapshot" => Ok(a0),
             "length" => {
                 let sub = sub.clone();
                 self.when_known(
@@ -2255,6 +2255,17 @@ impl Checker {
                 let sub3 = sub.clone();
                 self.eq(&a0, &map_t(ts[1].clone(), v), Rc::new(move |_| format!("\"{}\" is not a table.", sub3)))?;
                 Ok(boolean())
+            }
+            "raise_record" => {
+                self.when_known(ts[1].clone(), |c, k| {
+                    if k.name.starts_with("Kind:") { Ok(()) } else { c.fail("An error payload must be a record.") }
+                }, None, false)?;
+                Ok(int())
+            }
+            "catch_record" => {
+                let Ex::Text(name) = &args[0].k else { unreachable!() };
+                self.ensure_kind(name);
+                Ok(kind_con(&self.kinds[name]))
             }
             "kind_name" | "error_kind" => Ok(text_t()),
             "web_is" | "every" | "web_csrf" => Ok(boolean()),
@@ -3251,6 +3262,85 @@ fn find_generic(funcs: &Funcs) -> HashSet<String> {
     generic
 }
 
+/// Direct top-level projections propagate read-only status. Reject other escapes.
+fn check_snapshots(prog: &[S]) -> Res<()> {
+    type Frozen = HashMap<String, S>;
+    fn mentions(e: &E, frozen: &Frozen) -> bool {
+        let mut nodes = vec![];
+        walk_expr(e, &mut nodes);
+        nodes.iter().any(|x| matches!(&x.k, Ex::Var(v) if v.scope == "global" && frozen.contains_key(&v.name)))
+    }
+    fn path(e: &E, frozen: &Frozen) -> bool {
+        match &e.k {
+            Ex::Var(v) => v.scope == "global" && frozen.contains_key(&v.name),
+            Ex::Field { obj, .. } => path(obj, frozen),
+            Ex::Index { container, index, .. } => path(container, frozen) && !index.as_ref().is_some_and(|x| mentions(x, frozen)),
+            Ex::Lookup { table, key, or_zero: false } => path(table, frozen) && !mentions(key, frozen),
+            _ => false,
+        }
+    }
+    fn readable(e: &E, frozen: &Frozen) -> bool {
+        !mentions(e, frozen) || path(e, frozen)
+            || matches!(&e.k, Ex::Builtin(n, xs) if n == "length" && path(&xs[0], frozen))
+    }
+    let mut frozen = Frozen::new();
+    let mut all = vec![];
+    walk_stmts(prog, true, &mut all);
+    for s in &all {
+        if let St::Assign { target, expr } = &s.k {
+            if matches!(&expr.k, Ex::Builtin(n, _) if n == "graph_snapshot") {
+                if let Ex::Var(v) = &target.k {
+                    if v.scope == "global" && prog.iter().any(|p| Rc::ptr_eq(p, s)) {
+                        frozen.insert(v.name.clone(), s.clone());
+                        continue;
+                    }
+                }
+                return Err(EngError::new("Declare a snapshot at the top level.", s.line, &s.file));
+            }
+        }
+    }
+    if frozen.is_empty() {
+        return Ok(());
+    }
+    for s in prog {
+        if let St::Assign { target, expr } = &s.k {
+            if let Ex::Var(v) = &target.k {
+                if v.scope == "global" && !frozen.contains_key(&v.name) && path(expr, &frozen) {
+                    frozen.insert(v.name.clone(), s.clone());
+                }
+            }
+        }
+    }
+    for s in all {
+        if !stmt_exprs(&s).iter().any(|e| mentions(e, &frozen)) {
+            continue;
+        }
+        if matches!(&s.k, St::Print(xs) if xs.iter().all(|x| readable(x, &frozen))) {
+            continue;
+        }
+        if let St::Assign { target, expr } = &s.k {
+            if let Ex::Var(v) = &target.k {
+                let declared = v.scope == "global" && frozen.get(&v.name).is_some_and(|d| Rc::ptr_eq(d, &s));
+                if declared && path(expr, &frozen) {
+                    continue;
+                }
+                if declared || !mentions(target, &frozen) {
+                    if let Ex::Builtin(n, xs) = &expr.k {
+                        if matches!(n.as_str(), "graph_copy" | "graph_snapshot") && readable(&xs[0], &frozen) {
+                            continue;
+                        }
+                        if n == "length" && readable(expr, &frozen) {
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        return Err(EngError::new("A snapshot is read-only. Use set (copy) with a new name before changing or passing it.", s.line, &s.file));
+    }
+    Ok(())
+}
+
 fn check_graph_copies(prog: &[S], c: &Checker) -> Res<()> {
     fn safe(t: &Ty, c: &Checker, seen: &mut HashSet<String>) -> bool {
         let n = t.name();
@@ -3274,7 +3364,7 @@ fn check_graph_copies(prog: &[S], c: &Checker) -> Res<()> {
     walk_stmts(prog, true, &mut all);
     for s in all {
         if let St::Assign { expr, .. } = &s.k {
-            if matches!(&expr.k, Ex::Builtin(n, _) if n == "graph_copy") && !safe(&c.deep(&c.ty(expr)), c, &mut HashSet::new()) {
+            if matches!(&expr.k, Ex::Builtin(n, _) if n == "graph_copy" || n == "graph_snapshot") && !safe(&c.deep(&c.ty(expr)), c, &mut HashSet::new()) {
                 return Err(EngError::new("A copy can only contain data, not functions, jobs or handles.", s.line, &s.file));
             }
         }
@@ -3361,6 +3451,7 @@ pub fn check(prog: &mut Vec<S>, funcs: &Funcs) -> Res<Types> {
         prog.push(Rc::new(Stmt { line: 0, file: String::new(), k: St::FuncDef(i.clone()) }));
     }
     check_graph_copies(prog, &c)?;
+    check_snapshots(prog)?;
     let mut types = Types { c, api_schema: String::new(), settings };
     types.api_schema = crate::api::openapi(prog, &types)?;
     Ok(types)

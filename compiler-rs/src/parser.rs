@@ -3182,12 +3182,25 @@ impl<'a> Parser<'a> {
         }
         if k == "ON_ERROR" {
             let rest = strip_commas(&toks[1..]);
+            if rest.len() == 3 && rest[1].is_word(&["as"]) && rest[2].kind == "WORD" && !rest[2].value.contains('.') {
+                let Some(kind) = self.kinds.by_name.get(&rest[0].value) else {
+                    return self.err("A typed error handler needs a declared kind.");
+                };
+                let expr = builtin("catch_record", vec![text(&kind.name)]);
+                let target = self.define(&rest[2]);
+                return Ok(Node::OnError(Some(self.at(St::Assign { target, expr }))));
+            }
             if rest.is_empty() {
                 return Ok(Node::OnError(None));
             }
             return Ok(Node::OnError(Some(self.inline(rest)?)));
         }
         if k == "FAIL" {
+            if toks.len() >= 4 && toks[1].kind == "STR" && toks[2].is_word(&["carrying"]) {
+                let value = self.one_expr(&toks[3..], "the error payload")?;
+                let expr = builtin("raise_record", vec![text(&toks[1].value), value]);
+                return Ok(Node::Stmt(self.at(St::Eval(expr))));
+            }
             let mut kind = String::new();
             let mut toks = toks;
             if toks.len() > 3 && toks[toks.len() - 2].is_word(&["as"]) && toks[toks.len() - 1].kind == "STR" {
@@ -3416,15 +3429,20 @@ impl<'a> Parser<'a> {
                 }
                 return self.reply_stmt(toks);
             }
-            "SET" if n >= 7 && toks[1].kind == "LP" && toks[2].is_word(&["copy"]) && toks[3].kind == "RP"
+            "SET" if n >= 7 && toks[1].kind == "LP" && toks[2].is_word(&["copy", "snapshot"]) && toks[3].kind == "RP"
                 && toks[4].kind == "WORD" && toks[5].kind == "TO" => {
                 let name = &toks[4].value;
                 if name.contains('.') || name.starts_with(USER) || self.scope_of(name).is_some() {
                     return self.err("A copy needs a new name.");
                 }
+                let snapshot = toks[2].is_word(&["snapshot"]);
+                if snapshot && self.func.is_some() {
+                    return self.err("Declare a snapshot at the top level.");
+                }
                 let source = self.value(&toks[6..])?;
                 let target = self.define(&toks[4]);
-                return Ok(self.at(St::Assign { target, expr: builtin("graph_copy", vec![source]) }));
+                let op = if snapshot { "graph_snapshot" } else { "graph_copy" };
+                return Ok(self.at(St::Assign { target, expr: builtin(op, vec![source]) }));
             }
             "SET" if n >= 7 && toks[1].kind == "LP" && toks[2].is_word(&["constant"]) && toks[3].kind == "RP"
                 && toks[4].kind == "WORD" && toks[5].kind == "TO" => {
@@ -4644,7 +4662,9 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
                             None => stack.push(Frame { kind: "handler", place: Place::Handler(prev.clone()), single_line: item.header_colon }),
                             Some(s) => {
                                 Place::Handler(prev.clone()).with(&root, |l| l.push(s.clone()));
-                                if is_header(&s) {
+                                if matches!(&s.k, St::Assign { expr, .. } if matches!(&expr.k, Ex::Builtin(n, _) if n == "catch_record")) {
+                                    stack.push(Frame { kind: "handler", place: Place::Handler(prev.clone()), single_line: item.header_colon });
+                                } else if is_header(&s) {
                                     stack.push(header_frame(&s, item.header_colon));
                                 }
                             }

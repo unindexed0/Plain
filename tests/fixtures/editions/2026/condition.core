@@ -1,0 +1,3 @@
+Assign(Var(stock), Int(8))
+If(Cmp(>, Var(stock), Int(3)))
+  Print(Text("Enough"))

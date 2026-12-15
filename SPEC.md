@@ -307,6 +307,8 @@ Use `set (constant) limit to 10.` for a new single-word name at the top level. I
 
 Use `set (copy) draft to original.` to give a new single-word name an independent, mutable copy. The source is evaluated once. All reachable lists, tables and objects are copied. Shared references stay shared within the copy, and cycles stay cycles. Functions, jobs, secrets and foreign handles are not copyable, even in nested fields or possible derived kinds. Ordinary assignment still shares references; neither graph is frozen.
 
+Use `set (snapshot) archive to original.` at the top level for an independent read-only copy of the same supported data. The original stays mutable. Read fields, list items and table entries directly, print them, or read their length. A direct top-level alias such as `set row to item 1 of archive.` is also read-only, even for further aliases and scalar fields. Do not reassign, mutate, capture, return, iterate over or pass a snapshot or alias to a function, or put it in a mutable container. Use `set (copy) draft to archive.` first for these operations; changes to the draft cannot affect the snapshot.
+
 ### 4.3 Changing values
 
 ```text
@@ -1473,6 +1475,24 @@ fail with "Age must be positive".
 - `the error` (also `what went wrong`) is the text of the last caught error.
 - `fail with "…"` stops the program with your own error. Inside `try` it is caught like any other. `fail with "Card declined" as "payment"` gives it a kind.
 - `the error kind` (also `the kind of error`) is the kind of the last caught error: `math` (division by zero, roots, logarithms, exact numbers too large), `list`, `table`, `text`, `number` (text that is not a number), `file`, `network`, `json`, `input`, `nothing`, `kind` (`as a dog` did not fit), `function`, `pattern`, `date`, `money`, `python`, `database`, `library`, a kind given in `fail with … as …`, or `failure` for the rest.
+A failure can also carry a snapshot of a declared record:
+
+```text
+a payment has a code (number).
+try the following.
+  fail with "Declined" carrying a new payment with code 51.
+on error payment as issue
+  say the code of issue.
+that's all.
+```
+
+Use a quoted message and a record expression after `carrying`. The record is copied before
+rollback. A typed handler takes a single-word kind and a single-word binding, assigned like
+a normal variable on a match. It accepts that kind or a subtype. A different record or a
+textual error (even one tagged `as "payment"`) propagates to the next outer handler.
+Use one handler per group; nest groups for further cases. A plain handler still catches
+either form. For records, `the error` is the message and `the error kind` is the actual record kind.
+
 - Every runtime error is caught: an item outside a list, a missing file, division by zero, network and JSON errors, `fail with`.
 - `stop the loop` and `give back` inside `try` work as usual.
 

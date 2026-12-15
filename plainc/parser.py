@@ -1932,8 +1932,17 @@ class Parser:
             return self.at(Try([self.sentence(strip_commas(body))], handler))
         if k == "ON_ERROR":
             rest = strip_commas(toks[1:])
+            if len(rest) == 3 and is_word(rest[1], "as") and rest[2].kind == "WORD" and "." not in rest[2].value:
+                kind = self.kinds.by_name.get(rest[0].value)
+                if kind is None:
+                    self.err("A typed error handler needs a declared kind.")
+                binding = Assign(self.define(rest[2]), Builtin("catch_record", [Text(kind.name)]))
+                return ErrorMark(self.at(binding))
             return ErrorMark(self.sentence(rest) if rest else None)
         if k == "FAIL":
+            if len(toks) >= 4 and toks[1].kind == "STR" and is_word(toks[2], "carrying"):
+                value = self.one_expr(toks[3:], "the error payload")
+                return self.at(Eval(Builtin("raise_record", [Text(toks[1].value), value])))
             kind = ""
             if len(toks) > 3 and is_word(toks[-2], "as") and toks[-1].kind == "STR":    # fail with "..." as "payment"
                 kind, toks = toks[-1].value, toks[:-2]
@@ -1974,7 +1983,7 @@ class Parser:
         if len(toks) == 4 and is_word(toks[1], "as") and toks[2].kind == "NUM" and toks[2].value == 1 and \
                 is_word(toks[3], "change", "changes"):
             # do the following as one change: if anything in it fails, every change it made is undone
-            return self.at(Try([], [Eval(Builtin("as_one_undo", []))]))
+            return self.at(Try([], [self.at(Eval(Builtin("as_one_undo", [])))]))
         stop = next((i for i, t in enumerate(toks) if t.kind in ("UNTIL", "WHILE")), None)
         if stop is not None and stop == 1:
             cut = next(iter(top_positions(toks, ("COMMA",))), None)
@@ -2065,13 +2074,17 @@ class Parser:
                 return self.at(Eval(Builtin("web_status", [Num(toks[2].value)])))
             return self.reply_stmt(toks)
         if k == "SET":
-            if (n >= 7 and toks[1].kind == "LP" and is_word(toks[2], "copy") and toks[3].kind == "RP"
+            if (n >= 7 and toks[1].kind == "LP" and is_word(toks[2], "copy", "snapshot") and toks[3].kind == "RP"
                     and toks[4].kind == "WORD" and toks[5].kind == "TO"):
                 name = toks[4].value
                 if "." in name or name.startswith(USER) or self.scope_of(name) is not None:
                     self.err("A copy needs a new name.")
+                snapshot = is_word(toks[2], "snapshot")
+                if snapshot and self.func:
+                    self.err("Declare a snapshot at the top level.")
                 source = self.value(toks[6:])
-                return self.at(Assign(self.define(toks[4]), Builtin("graph_copy", [source])))
+                op = "graph_snapshot" if snapshot else "graph_copy"
+                return self.at(Assign(self.define(toks[4]), Builtin(op, [source])))
             if (n >= 7 and toks[1].kind == "LP" and is_word(toks[2], "constant") and toks[3].kind == "RP"
                     and toks[4].kind == "WORD" and toks[5].kind == "TO"):
                 name = toks[4].value
@@ -2665,7 +2678,10 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False):
                                     'it fails, put it inside "try the following".' if is_as_one(prev) else ''),
                                    item.line, item.file)
                 prev.handler = []
-                if node.stmt is None:
+                if isinstance(node.stmt, Assign) and isinstance(node.stmt.expr, Builtin) and node.stmt.expr.name == "catch_record":
+                    prev.handler.append(node.stmt)
+                    stack.append(["handler", prev.handler, item.header_colon, prev])
+                elif node.stmt is None:
                     stack.append(["handler", prev.handler, item.header_colon, prev])
                 else:
                     prev.handler.append(node.stmt)

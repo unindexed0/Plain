@@ -1,0 +1,2 @@
+Assign(Var(true), Int(9))
+Print(Bin(+, Var(true), Int(2)))

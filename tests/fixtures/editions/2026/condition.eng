@@ -1,0 +1,2 @@
+set stock to 8.
+if stock is more than 3, say "Enough".

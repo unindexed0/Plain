@@ -76,6 +76,8 @@ declare i32 @_setjmp(ptr) returns_twice
 declare ptr @pl_error_text()
 declare void @pl_raise(ptr)
 declare void @pl_raise_kind(ptr, ptr)
+declare i64 @pl_raise_record(ptr, ptr)
+declare ptr @pl_catch_record(i32)
 declare ptr @pl_error_kind()
 declare ptr @pl_alloc(i64)
 declare i64 @pl_py_call(ptr, i32, ptr, ptr, ptr)

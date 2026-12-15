@@ -1025,7 +1025,7 @@ class Checker:
         a0 = ts[0] if ts else None
         sub = english(args[0], False) if args else ""
         num_msg = lambda: f'"{english(e)}" needs a number, but "{sub}" is {words(a0)}.'
-        if n == "graph_copy":
+        if n in ("graph_copy", "graph_snapshot"):
             return a0
         if n == "length":
             def decide(c):
@@ -1236,6 +1236,11 @@ class Checker:
         if n == "known":
             self.eq(a0, MapT(ts[1], self.new()), lambda: f'"{sub}" is not a table.')
             return BOOL
+        if n == "raise_record":
+            self.when_known(ts[1], lambda c: c.name.startswith("Kind:") or self.fail("An error payload must be a record."))
+            return INT
+        if n == "catch_record":
+            return kind_con(self.kinds.by_name[args[0].value])
         if n in ("kind_name", "error_kind"):
             return TEXT
         if n in ("web_is", "every", "web_csrf"):
@@ -1787,6 +1792,63 @@ def find_generic(funcs):
     return generic
 
 
+def check_snapshots(prog):
+    """Only direct top-level projections can create aliases. Reject every other escape."""
+    frozen = {}
+    for s in walk_stmts(prog):
+        if isinstance(s, Assign) and isinstance(s.expr, Builtin) and s.expr.name == "graph_snapshot":
+            if s not in prog or not isinstance(s.target, Var) or s.target.scope != "global":
+                raise EngError("Declare a snapshot at the top level.", s.line, s.file)
+            frozen[s.target.name] = s
+    if not frozen:
+        return
+
+    def mentions(e):
+        return any(isinstance(x, Var) and x.scope == "global" and x.name in frozen for x in walk_expr(e))
+
+    def path(e):
+        while isinstance(e, (Field, Index, Lookup)):
+            if isinstance(e, Field):
+                e = e.obj
+            elif isinstance(e, Index):
+                if e.index is not None and mentions(e.index):
+                    return False
+                e = e.container
+            else:
+                if e.or_zero or mentions(e.key):
+                    return False
+                e = e.table
+        return isinstance(e, Var) and e.scope == "global" and e.name in frozen
+
+    # Declarations precede reads. A second pass checks earlier writes too.
+    for s in prog:
+        if (isinstance(s, Assign) and isinstance(s.target, Var) and s.target.scope == "global"
+                and s.target.name not in frozen and path(s.expr)):
+            frozen[s.target.name] = s
+
+    def readable(e):
+        return (not mentions(e) or path(e) or
+                (isinstance(e, Builtin) and e.name == "length" and path(e.args[0])))
+
+    for s in walk_stmts(prog):
+        if not any(mentions(e) for e in stmt_exprs(s)):
+            continue
+        if isinstance(s, Print) and all(readable(e) for e in s.parts):
+            continue
+        if isinstance(s, Assign) and isinstance(s.target, Var):
+            expr = s.expr
+            declared = s.target.scope == "global" and frozen.get(s.target.name) is s
+            if declared and path(expr):
+                continue
+            if declared or not mentions(s.target):
+                if isinstance(expr, Builtin) and expr.name in ("graph_copy", "graph_snapshot") and readable(expr.args[0]):
+                    continue
+                if isinstance(expr, Builtin) and expr.name == "length" and readable(expr):
+                    continue
+        raise EngError("A snapshot is read-only. Use set (copy) with a new name before changing or passing it.",
+                       s.line, s.file)
+
+
 def check_graph_copies(prog, checker):
     def safe(t, seen):
         if t.name in ("Int", "Float", "Bool", "Text", "Ratio") or is_money(t):
@@ -1803,7 +1865,7 @@ def check_graph_copies(prog, checker):
                 all(safe(Con("Kind:" + child), seen) for child, parent in PARENT.items() if parent == name))
 
     for s in walk_stmts(prog):
-        if isinstance(s, Assign) and isinstance(s.expr, Builtin) and s.expr.name == "graph_copy":
+        if isinstance(s, Assign) and isinstance(s.expr, Builtin) and s.expr.name in ("graph_copy", "graph_snapshot"):
             if not safe(deep(s.expr.ty), set()):
                 raise EngError("A copy can only contain data, not functions, jobs or handles.", s.line, s.file)
 
@@ -1854,6 +1916,7 @@ def check(prog, funcs):
     prog[:] = [s for s in prog if not (isinstance(s, FuncDef) and s.sig.name in generic)] + \
         [FuncDef(i) for i in c.instances]
     check_graph_copies(prog, c)
+    check_snapshots(prog)
     from .api import openapi
     types = Types(c)
     types.settings = names

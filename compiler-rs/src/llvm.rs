@@ -1033,7 +1033,7 @@ impl<'a> Gen<'a> {
         let fl = float();
         let n = if n == "chart_value" { "thousands" } else { n }; // a chart's value is written with thousands separators
         Ok(match n {
-            "graph_copy" => {
+            "graph_copy" | "graph_snapshot" => {
                 let slot = self.to_slot(a, t);
                 let desc = self.desc(t);
                 let result = self.call("i64", "pl_graph_copy", &format!("i64 {}, ptr {}", slot, desc));
@@ -1236,6 +1236,12 @@ impl<'a> Gen<'a> {
                 self.truthy("pl_map_has", &format!("ptr {}, i64 {}", a, s))
             }
             "kind_name" => self.call("ptr", "pl_kind_name", &format!("ptr {}", a)),
+            "raise_record" => self.call("i64", "pl_raise_record", &format!("ptr {}, ptr {}", a, vs[1])),
+            "catch_record" => {
+                let Ex::Text(name) = &args[0].k else { unreachable!() };
+                let id = self.types.kinds()[name].id.get();
+                self.call("ptr", "pl_catch_record", &format!("i32 {}", id))
+            }
             "error_kind" => self.call("ptr", "pl_error_kind", ""),
             "web_is" => self.truthy("pl_web_is", &format!("ptr {}, ptr {}", vs[0], vs[1])),
             "form_value" => self.call("ptr", "pl_form_value", &format!("ptr {}", a)),

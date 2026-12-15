@@ -28,6 +28,8 @@ def handler_head(cond):
 
 def describe(s):
     """(the sentence, [(heading, nested statements)])"""
+    if isinstance(s, Assign) and isinstance(s.expr, Builtin) and s.expr.name == "catch_record":
+        return f"catch {s.expr.args[0].value} as {english(s.target)}, otherwise propagate the error.", []
     if isinstance(s, Assign):
         return f"set {english(s.target)} to {english(s.expr)}.", []
     if isinstance(s, AddTo):
@@ -71,6 +73,9 @@ def describe(s):
         return f"sort {english(s.items)}{by}{' from largest to smallest' if s.descending else ''}.", []
     if isinstance(s, Eval) and isinstance(s.expr, Await):
         return f"wait for {english(s.expr.job)}.", []
+    if isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name == "raise_record":
+        msg, payload = s.expr.args
+        return f"fail with {english(msg)} carrying {english(payload)}.", []
     if isinstance(s, Eval):
         run = "run " if isinstance(s.expr, Builtin) and s.expr.name == "db_query" else ""
         return f"{run}{english(s.expr)}.", []

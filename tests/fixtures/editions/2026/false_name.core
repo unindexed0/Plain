@@ -1,0 +1,2 @@
+Assign(Var(false), Text("off"))
+Print(Var(false))

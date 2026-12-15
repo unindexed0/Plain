@@ -32,7 +32,15 @@ type Subs = Vec<(String, Vec<S>)>;
 fn describe(s: &Stmt) -> (String, Subs) {
     let one = |b: &Body| vec![(String::new(), b.borrow().clone())];
     match &s.k {
-        St::Assign { target, expr } => (format!("set {} to {}.", en(target), en(expr)), vec![]),
+        St::Assign { target, expr } => {
+            if let Ex::Builtin(n, args) = &expr.k {
+                if n == "catch_record" {
+                    let Ex::Text(name) = &args[0].k else { unreachable!() };
+                    return (format!("catch {} as {}, otherwise propagate the error.", name, en(target)), vec![]);
+                }
+            }
+            (format!("set {} to {}.", en(target), en(expr)), vec![])
+        }
         St::AddTo { target, expr, .. } => (format!("add {} to {}.", en(expr), en(target)), vec![]),
         St::Print(p) => (format!("say {}.", parts(p)), vec![]),
         St::WriteFile { path, parts: p, append } => {
@@ -80,6 +88,11 @@ fn describe(s: &Stmt) -> (String, Subs) {
             _ => unreachable!(),
         },
         St::Eval(e) => {
+            if let Ex::Builtin(n, args) = &e.k {
+                if n == "raise_record" {
+                    return (format!("fail with {} carrying {}.", en(&args[0]), en(&args[1])), vec![]);
+                }
+            }
             let run = if matches!(&e.k, Ex::Builtin(n, _) if n == "db_query") { "run " } else { "" };
             (format!("{}{}.", run, en(e)), vec![])
         }

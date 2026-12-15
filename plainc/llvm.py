@@ -627,7 +627,7 @@ class Gen:
         ts = [self.T(a) for a in e.args]
         vs = [self.expr(a, n != "length") for a in e.args]
         a, at = (vs[0], ts[0]) if vs else (None, None)
-        if n == "graph_copy":
+        if n in ("graph_copy", "graph_snapshot"):
             slot = self.to_slot(a, at)
             result = self.call("i64", "pl_graph_copy", f"i64 {slot}, ptr {self.desc(at)}")
             return self.from_slot(result, at)
@@ -791,6 +791,10 @@ class Gen:
             return self.truthy("pl_map_has", f"ptr {a}, i64 {self.to_slot(vs[1], ts[1])}")
         if n == "kind_name":
             return self.call("ptr", "pl_kind_name", f"ptr {a}")
+        if n == "raise_record":
+            return self.call("i64", "pl_raise_record", f"ptr {a}, ptr {vs[1]}")
+        if n == "catch_record":
+            return self.call("ptr", "pl_catch_record", f"i32 {self.types.kinds.by_name[e.args[0].value].id}")
         if n == "error_kind":
             return self.call("ptr", "pl_error_kind")
         if n == "web_is":

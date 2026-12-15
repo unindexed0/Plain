@@ -1,0 +1,12 @@
+set numbers to 1 and 2.
+set matrix to numbers and numbers.
+set (snapshot) archive to matrix.
+set row to item 1 of archive.
+set alias to row.
+add 3 to numbers.
+set (copy) draft to archive.
+set editable to item 1 of draft.
+add 4 to editable.
+say alias.
+say item 2 of draft.
+say numbers.

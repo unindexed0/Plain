@@ -1,5 +1,6 @@
 """Runs Core IR directly. This is the reference: native binaries must print the same."""
 
+from copy import deepcopy
 import hashlib
 import hmac
 import json
@@ -418,6 +419,9 @@ class Interpreter:
             if job is None:
                 self.fail_as("function", f'"{english(e.job)}" holds no background work yet.')
             if job.error is not None:
+                err = job.error
+                if err.payload is not None:
+                    raise EngError(err.message, err.line, err.file, err.kind, payload=deepcopy(err.payload))
                 raise job.error
             return job.value
         if isinstance(e, ToMoney):
@@ -547,8 +551,7 @@ class Interpreter:
         n = e.name
         args = [self.ev(a) for a in e.args]
         a = args[0] if args else None
-        if n == "graph_copy":
-            from copy import deepcopy
+        if n in ("graph_copy", "graph_snapshot"):
             return deepcopy(a)
         if n == "length":
             return len(a)
@@ -706,6 +709,16 @@ class Interpreter:
             return list(self.argv)
         if n == "known":
             return args[1] in a
+        if n == "raise_record":
+            if args[1] is None:
+                self.fail_as("nothing", "An error payload cannot be nothing.")
+            raise EngError(a, self.line, self.file, args[1].kind, payload=deepcopy(args[1]))
+        if n == "catch_record":
+            # The first statement in a typed handler runs inside Try's except.
+            err = sys.exc_info()[1]
+            if not self.is_a(err.payload, a):
+                raise
+            return err.payload
         if n == "error_kind":
             return self.error_kind
         if n == "web_is":

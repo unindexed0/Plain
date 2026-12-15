@@ -3742,21 +3742,31 @@ class WindowsBuild(unittest.TestCase):
                 self.assertEqual(f.read(2), b"MZ")
 
 
-def legacy_name_case():
-    path = os.path.join(ROOT, "tests", "fixtures", "editions", "2026", "bare_name.eng")
-    with open(path, encoding="utf-8") as f:
-        source = f.read()
-    with open(path[:-4] + ".core", encoding="utf-8") as f:
-        expected = f.read().rstrip("\n")
-    phrase = source.split(" to ", 1)[0].split(" ", 1)[1]
-    return path, source, expected, f'{path}: legacy name "{phrase}"'
+# Each fixture isolates one spelling so a changed Core tree points to the source phrase.
+LEGACY_2026 = (
+    ("bare_name", "name", "orchard total"),
+    ("condition", "condition", "is more than"),
+    ("false_name", "name", "false"),
+    ("function_name", "function", "unicode nfc"),
+    ("true_name", "name", "true"),
+)
 
 
-def check_legacy_name(vocabulary):
+def legacy_name_cases():
+    for stem, category, phrase in LEGACY_2026:
+        path = os.path.join(ROOT, "tests", "fixtures", "editions", "2026", stem + ".eng")
+        with open(path, encoding="utf-8") as f:
+            source = f.read()
+        with open(path[:-4] + ".core", encoding="utf-8") as f:
+            expected = f.read().rstrip("\n")
+        yield path, source, expected, f'{path}: legacy {category} "{phrase}"'
+
+
+def check_legacy_name(vocabulary, case):
     from plainc.parser import parse_program
     from plainc.syntax import Lexicon
     from plainc.types import check
-    path, source, expected, context = legacy_name_case()
+    path, source, expected, context = case
     try:
         prog, funcs = parse_program(source, path, lx=Lexicon(vocabulary))
         check(prog, funcs)
@@ -3772,23 +3782,30 @@ class Editions(unittest.TestCase):
 
     def test_legacy_name_core(self):
         for vocabulary in ("editions/2026.json", "lexicon.json"):
-            with self.subTest(vocabulary=vocabulary):
-                check_legacy_name(os.path.join(ROOT, vocabulary))
+            for case in legacy_name_cases():
+                with self.subTest(vocabulary=vocabulary, case=case[-1]):
+                    check_legacy_name(os.path.join(ROOT, vocabulary), case)
 
     def test_synonym_collision_reports_legacy_phrase(self):
         with open(os.path.join(ROOT, "editions", "2026.json"), encoding="utf-8") as f:
-            data = json.load(f)
+            frozen = json.load(f)
         with tempfile.TemporaryDirectory() as directory:
             candidate = os.path.join(directory, "lexicon.json")
-            for synonym in ("is no greater than", "orchard total"):
-                data["words"]["LE"].append(synonym)
-                with open(candidate, "w", encoding="utf-8") as f:
-                    json.dump(data, f)
-                if synonym == "orchard total":
-                    with self.assertRaisesRegex(AssertionError, r'bare_name\.eng: legacy name "orchard total"'):
-                        check_legacy_name(candidate)
-                else:
-                    check_legacy_name(candidate)
+            for (stem, category, phrase), case in zip(LEGACY_2026, legacy_name_cases()):
+                for synonym in ("is no greater than", phrase):
+                    with self.subTest(fixture=stem, synonym=synonym):
+                        words = {k: list(v) for k, v in frozen["words"].items()}
+                        if synonym == "is more than":
+                            words["GT"].remove(synonym)  # still valid syntax, now a different comparison
+                        words["LE"].append(synonym)
+                        with open(candidate, "w", encoding="utf-8") as f:
+                            json.dump(dict(frozen, words=words), f)
+                        if synonym == phrase:
+                            with self.assertRaises(AssertionError) as error:
+                                check_legacy_name(candidate, case)
+                            self.assertIn(f'{stem}.eng: legacy {category} "{phrase}"', str(error.exception))
+                        else:
+                            check_legacy_name(candidate, case)
 
     def test_vocabulary_of_the_edition(self):
         import json
@@ -4200,11 +4217,13 @@ class RustCompiler(unittest.TestCase):
                     self.assertEqual(b[2], status)
                     if cmd == "run":
                         self.assertEqual(b[0], PAYMENT_OUTPUT)
+
     def test_legacy_name_core(self):
-        path, _, expected, context = legacy_name_case()
-        for compiler, result in zip(("Python", "Rust"), self.both("core", os.path.basename(path), os.path.dirname(path))):
-            with self.subTest(compiler=compiler, case=context):
-                self.assertEqual(result, (expected + "\n", "", 0), context)
+        for path, _, expected, context in legacy_name_cases():
+            results = self.both("core", os.path.basename(path), os.path.dirname(path))
+            for compiler, result in zip(("Python", "Rust"), results):
+                with self.subTest(compiler=compiler, case=context):
+                    self.assertEqual(result, (expected + "\n", "", 0), context)
 
     def test_same_core_and_ir(self):
         paths = sorted(glob.glob(os.path.join(EX, "**", "*.eng"), recursive=True) +

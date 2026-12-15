@@ -1,8 +1,9 @@
 class EngError(Exception):
     """A compile-time or run-time error, reported in plain English."""
 
-    def __init__(self, message, line=None, file=None, kind="failure"):
+    def __init__(self, message, line=None, file=None, kind="failure", *, payload=None):
         super().__init__(message)
+        self.payload = payload
         self.message = message
         self.kind = kind          # what sort of thing went wrong: math, list, file, network, ... or the program's own
         self.line = line
