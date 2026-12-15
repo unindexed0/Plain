@@ -919,7 +919,9 @@ List *pl_par_map(List *items, void *venv, SlotFn vfn, void *kenv, SlotFn kfn, co
 typedef int64_t (*JobFn)(void *env);
 
 typedef struct BgJob {
-    JobFn fn;
+    JobFn fn, before_wait;
+    int64_t wait_ms;
+    struct timespec wake_at;
     void *env;
     struct BgJob *next, *prev;
     int queued, cancelled;
@@ -936,8 +938,22 @@ typedef struct BgJob {
  * keeps a job alive. Finished jobs need only their callers' handles, even when
  * several callers wait on the same job. No per-handle pthread resources. */
 static pthread_mutex_t pool_mu = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t pool_work = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t pool_done = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t default_work = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t *pool_work = &default_work;
+#if defined(__linux__) && !defined(__wasi__) && !defined(_WIN32) && defined(CLOCK_MONOTONIC) && defined(_POSIX_CLOCK_SELECTION) && _POSIX_CLOCK_SELECTION >= 0
+#define PL_TIMER_CLOCK 1
+static pthread_cond_t timer_work, timer_done;
+/* Under pool_mu: count includes workers evaluating the pre-wait argument.
+ * One-shot only: the scanned list owns each parked job until publication.
+ * No detached expiry events or saved worker stacks. */
+enum { TIMER_LIMIT = 1024 };
+static unsigned timer_count;
+static BgJob *timers;
+#else
+#define PL_TIMER_CLOCK 0
+#endif
+static pthread_cond_t default_done = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t *pool_done = &default_done;
 static pthread_once_t pool_once = PTHREAD_ONCE_INIT;
 static BgJob *pool_head, *pool_tail;
 static int pool_size, pool_stopping;
@@ -1022,31 +1038,104 @@ void pl_job_cancel(void *job, const char *what) {
     if (pool_withdraw_pending(j)) {
         j->env = NULL;
         j->cancelled = j->done = 1;
-        pthread_cond_broadcast(&pool_done);
+        pthread_cond_broadcast(pool_done);
     }
     pthread_mutex_unlock(&pool_mu);
 }
 
+#if PL_TIMER_CLOCK
+static int earlier(struct timespec a, struct timespec b) {
+    return a.tv_sec < b.tv_sec || (a.tv_sec == b.tv_sec && a.tv_nsec < b.tv_nsec);
+}
+
+static int monotonic_now(struct timespec *now) {
+#ifdef CLOCK_MONOTONIC
+    return clock_gettime(CLOCK_MONOTONIC, now) == 0;
+#else
+    return 0;
+#endif
+}
+
+/* Publish a previously evaluated integer while holding pool_mu.
+ * No user code runs here, and cancellation stays queued-only. */
+static void resume_due(void) {
+    struct timespec now;
+    if (!timers || !monotonic_now(&now) || earlier(now, timers->wake_at)) return;
+    do {
+        BgJob *j = timers;
+        j->done = 1;
+        timers = j->next;
+        j->next = NULL;
+        timer_count--;
+    } while (timers && !earlier(now, timers->wake_at));
+    pthread_cond_broadcast(pool_done);
+}
+
+#endif
 static void *pool_worker(void *unused) {
     (void)unused;
     for (;;) {
         pthread_mutex_lock(&pool_mu);
-        while (!pool_head && !pool_stopping) pthread_cond_wait(&pool_work, &pool_mu);
+#if PL_TIMER_CLOCK
+        while (!pool_stopping) {
+            resume_due();
+            if (pool_head) break;
+            if (timers) {
+                /* Another worker may remove and collect the job while asleep. */
+                struct timespec deadline = timers->wake_at;
+                pthread_cond_timedwait(pool_work, &pool_mu, &deadline);
+            } else pthread_cond_wait(pool_work, &pool_mu);
+        }
+#else
+        while (!pool_head && !pool_stopping) pthread_cond_wait(pool_work, &pool_mu);
+#endif
         if (pool_stopping) {
             pthread_mutex_unlock(&pool_mu);
             return NULL;
         }
         BgJob *j = pool_head;
         pool_unlink(j);
+#if PL_TIMER_CLOCK
+        int park = j->before_wait && pool_work == &timer_work && timer_count < TIMER_LIMIT;
+        if (park) {
+            timer_count++;
+            j->fn = j->before_wait;
+        }
+#endif
         pthread_mutex_unlock(&pool_mu);
 
         /* Fresh error slots, trap chain and formatting state for every job. */
         worker_inline(job_worker, j);
+#if PL_TIMER_CLOCK
+        j->env = NULL;
+        int ready = 0;
+        if (park && !j->failed) {
+            fflush(stdout);
+            ready = monotonic_now(&j->wake_at);
+            if (!ready) pl_wait((double)j->wait_ms);  /* never repeat argument evaluation */
+        }
 
         pthread_mutex_lock(&pool_mu);
+        if (ready && !pool_stopping) {
+            j->wake_at.tv_nsec += (long)(j->wait_ms % 1000) * 1000000;
+            j->wake_at.tv_sec += j->wait_ms / 1000 + j->wake_at.tv_nsec / 1000000000;
+            j->wake_at.tv_nsec %= 1000000000;
+            BgJob **slot = &timers;
+            while (*slot && !earlier(j->wake_at, (*slot)->wake_at)) slot = &(*slot)->next;
+            j->next = *slot;
+            *slot = j;
+            /* Wake joiners even if the inserting worker takes another job. */
+            if (slot == &timers) pthread_cond_broadcast(pool_done);
+            pthread_mutex_unlock(&pool_mu);
+            continue;
+        }
+        if (park) timer_count--;
+#else
+        pthread_mutex_lock(&pool_mu);
         j->env = NULL;
+#endif
         j->done = 1;
-        pthread_cond_broadcast(&pool_done);
+        pthread_cond_broadcast(pool_done);
         pthread_mutex_unlock(&pool_mu);
     }
 }
@@ -1057,13 +1146,34 @@ static void *pool_worker(void *unused) {
 static void pool_stop(void) {
     pthread_mutex_lock(&pool_mu);
     pool_stopping = 1;
+#if PL_TIMER_CLOCK
+    while (timers) {
+        BgJob *j = timers;
+        timers = j->next;
+        j->next = NULL;
+        timer_count--;
+    }
+#endif
     pool_head = pool_tail = NULL;
     queue_waiting = 0;
-    pthread_cond_broadcast(&pool_work);
+    pthread_cond_broadcast(pool_work);
     pthread_mutex_unlock(&pool_mu);
 }
 
 static void pool_start(void) {
+#if PL_TIMER_CLOCK
+    pthread_condattr_t attr;
+    if (!pthread_condattr_init(&attr)) {
+        if (!pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) &&
+            !pthread_cond_init(&timer_work, &attr)) {
+            if (!pthread_cond_init(&timer_done, &attr)) {
+                pool_work = &timer_work;
+                pool_done = &timer_done;
+            } else pthread_cond_destroy(&timer_work);
+        }
+        pthread_condattr_destroy(&attr);
+    }
+#endif
     const char *queue = getenv("PLAIN_QUEUE_LIMIT");
     if (queue && *queue && !queue[strspn(queue, "0123456789")]) {
         unsigned long long n = strtoull(queue, NULL, 10);
@@ -1082,9 +1192,15 @@ static void pool_start(void) {
     if (pool_size) atexit(pool_stop);
 }
 
-void *pl_job_start(JobFn fn, void *env) {
+/* Optional specialization for "wait literal milliseconds; return argument".
+ * fn remains the full blocking implementation, including inline/debug paths. */
+void *pl_job_start_timer(JobFn fn, void *env, JobFn before_wait, int64_t ms) {
     BgJob *j = GC_MALLOC(sizeof *j);
     j->fn = fn;
+    if (ms > 0 && ms <= INT32_MAX) {
+        j->before_wait = before_wait;
+        j->wait_ms = ms;
+    }
     j->env = env;
     j->line = pl_line;
     j->file = pl_file;
@@ -1105,7 +1221,7 @@ void *pl_job_start(JobFn fn, void *env) {
             if (pool_tail) pool_tail->next = j;
             else pool_head = j;
             pool_tail = j;
-            pthread_cond_signal(&pool_work);
+            pthread_cond_signal(pool_work);
             pthread_mutex_unlock(&pool_mu);
             return j;
         }
@@ -1120,13 +1236,33 @@ void *pl_job_start(JobFn fn, void *env) {
     return j;
 }
 
+void *pl_job_start(JobFn fn, void *env) {
+    return pl_job_start_timer(fn, env, NULL, 0);
+}
+
 static int64_t *copy_record(int64_t *payload);
 
 int64_t pl_job_wait(void *job, const char *what) {
     BgJob *j = job;
     if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
     pthread_mutex_lock(&pool_mu);
-    while (!j->done) pthread_cond_wait(&pool_done, &pool_mu);
+    while (!j->done) {
+#if PL_TIMER_CLOCK
+        /* A worker may be joining a parked job, or all workers may be
+         * blocked in other jobs. Any waiter can publish prepared values
+         * under the same lock without callbacks or recursion. */
+        if (timers) {
+            resume_due();
+            if (j->done) break;
+            if (timers) {
+                struct timespec deadline = timers->wake_at;
+                pthread_cond_timedwait(pool_done, &pool_mu, &deadline);
+                continue;
+            }
+        }
+#endif
+        pthread_cond_wait(pool_done, &pool_mu);
+    }
     pthread_mutex_unlock(&pool_mu);
     if (j->cancelled) pl_fail_kind("cancelled", "The background work was cancelled.");
     if (j->failed) {
