@@ -1,5 +1,6 @@
 /* Start-up, errors, printing, numbers, input and command-line arguments, work done at the same time. */
 #define GC_THREADS
+#include <errno.h>
 #include <gc.h>
 #include <pthread.h>
 #include <math.h>
@@ -669,7 +670,9 @@ void pl_wait(double ms) {
     if (ms <= 0) return;
     fflush(stdout);
     struct timespec ts = {(time_t)(ms / 1000), (long)((ms - (double)(time_t)(ms / 1000) * 1000) * 1e6)};
-    nanosleep(&ts, NULL);
+    struct timespec remaining;
+    while (nanosleep(&ts, &remaining) == -1 && errno == EINTR)
+        ts = remaining;
 }
 
 /* ── the system: environment and other programs ── */
