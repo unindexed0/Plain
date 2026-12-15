@@ -201,6 +201,7 @@ impl Shared {
 }
 
 pub struct Checker {
+    contracts: HashMap<String, String>,
     sigs: Rc<Vec<Sig>>,
     lazy: bool, // a scratch check of one function: types of kinds and functions are made when first used
     pub kinds: Rc<IndexMap<String, Kind>>,
@@ -260,6 +261,7 @@ impl Checker {
     fn make(shared: &Shared, generic: HashSet<String>, lazy: bool) -> Checker {
         let kinds = shared.kinds.clone();
         let mut c = Checker {
+            contracts: HashMap::new(),
             sigs: shared.sigs.clone(),
             lazy,
             kinds: kinds.clone(),
@@ -2697,6 +2699,13 @@ impl Checker {
         Ok(())
     }
 
+    fn return_message(&self, sig: &FuncSig, fallback: Msg2) -> Msg2 {
+        let Some(contract) = self.contracts.get(&sig.name).cloned() else { return fallback };
+        let display = sig.display.clone();
+        Rc::new(move |c, a, b| format!("Contract \"{contract}\": \"{display}\" gives back {}, expected {}.",
+                                     c.words(a, false), c.words(b, false)))
+    }
+
     fn give_back(&mut self, e: &Option<E>) -> Res<()> {
         let func = match &self.func {
             None => return self.fail("\"give back\" only works inside a definition that starts with \"to find\"."),
@@ -2722,7 +2731,9 @@ impl Checker {
         self.flow(
             t,
             r,
-            Rc::new(move |c, a, b| format!("\"{}\" gives back {} here and {} elsewhere.", display, c.words(a, false), c.words(b, false))),
+            self.return_message(&func, Rc::new(move |c, a, b| {
+                format!("\"{}\" gives back {} here and {} elsewhere.", display, c.words(a, false), c.words(b, false))
+            })),
         )
     }
 
@@ -2748,9 +2759,9 @@ impl Checker {
                 self.flow(
                     result,
                     r,
-                    Rc::new(move |c, a, b| {
+                    self.return_message(sig, Rc::new(move |c, a, b| {
                         format!("The result of \"{}\" is {} but it gives back {}.", display, c.words(a, false), c.words(b, false))
-                    }),
+                    })),
                 )?;
             } else if !gives {
                 return Err(EngError::new(
@@ -3199,10 +3210,67 @@ fn find_generic(funcs: &Funcs) -> HashSet<String> {
     generic
 }
 
+fn check_constants(c: &Checker, prog: &[S], constants: &IndexMap<String, S>) -> Res<()> {
+    if constants.is_empty() {
+        return Ok(());
+    }
+    for decl in constants.values() {
+        if !prog.iter().any(|s| Rc::ptr_eq(s, decl)) {
+            return Err(EngError::new("Declare a constant at the top level.", decl.line, &decl.file));
+        }
+        if let St::Assign { target, .. } = &decl.k {
+            if !c.con(&c.ty(target)).is_some_and(|t| matches!(t.name.as_str(), "Int" | "Float" | "Bool" | "Text")) {
+                return Err(EngError::new("A constant must hold a whole number, decimal, yes/no or text.", decl.line, &decl.file));
+            }
+        }
+    }
+    let mut all = vec![];
+    walk_stmts(prog, true, &mut all);
+    for s in all {
+        let mut targets = vec![];
+        match &s.k {
+            St::Assign { target, .. } | St::AddTo { target, .. } | St::Ask { target, .. }
+            | St::ForEach { var: target, .. } | St::ForRange { var: target, .. }
+            | St::Sort { var: Some(target), .. } => targets.push(target.clone()),
+            _ => {}
+        }
+        let mut nodes = vec![];
+        for top in stmt_exprs(&s) {
+            walk_expr(&top, &mut nodes);
+        }
+        for e in nodes {
+            if let Ex::Comprehension { var, .. } | Ex::BestBy { var, .. } = &e.k {
+                targets.push(var.clone());
+            }
+        }
+        for t in targets {
+            if let Ex::Var(v) = &t.k {
+                if v.scope == "global" && constants.get(&v.name).is_some_and(|decl| {
+                    !Rc::ptr_eq(decl, &s) || !matches!(&decl.k, St::Assign { target, .. } if Rc::ptr_eq(target, &t))
+                }) {
+                    return Err(EngError::new(format!("You cannot change the constant \"{}\".", v.display), s.line, &s.file));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn check(prog: &mut Vec<S>, funcs: &Funcs) -> Res<Types> {
     let settings = required_settings(prog)?;
-    let generic = find_generic(funcs);
+    let mut generic = find_generic(funcs);
+    generic.retain(|name| !funcs.contracts.contains_key(name));
     let mut c = Checker::create(funcs, generic.clone());
+    for (name, (declaration, result)) in &funcs.contracts {
+        let ty = match result.as_str() {
+            "number" => int(),
+            "decimal" => float(),
+            "text" => text_t(),
+            _ => unreachable!(),
+        };
+        c.ret.insert(name.clone(), ty);
+        c.contracts.insert(name.clone(), declaration.clone());
+    }
     c.site = prog.iter().any(|s| crate::parser::is_web_rule(s));
     let setup: Vec<S> = prog.iter().filter(|s| !matches!(s.k, St::Handler { .. } | St::FuncDef(_))).cloned().collect();
     c.block(&setup)?;
@@ -3211,6 +3279,7 @@ pub fn check(prog: &mut Vec<S>, funcs: &Funcs) -> Res<Types> {
     let handlers: Vec<S> = prog.iter().filter(|s| matches!(s.k, St::Handler { .. })).cloned().collect();
     c.block(&handlers)?;
     c.solve()?;
+    check_constants(&c, prog, &funcs.constants.borrow())?;
     c.check_bot_calls()?;
     check_parallel(&c, prog)?;
     // backends see one function per generic use, with known types

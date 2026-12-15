@@ -274,6 +274,8 @@ set ready to age is 18.                  a name can hold yes or no
 
 The form `X is …` sets only when the name starts the sentence. After `if`, `until` and `when`, `is` compares.
 
+Use `set (constant) limit to 10.` for a new single-word name at the top level. It can hold a whole number, decimal, yes/no or text. The compiler rejects later writes, including changes inside a function and reuse as a loop variable. Assigning its value to another name does not make that name constant. Lists, tables and objects cannot use this form. The word `constant` remains an ordinary name outside this marker.
+
 ### 4.3 Changing values
 
 ```text
@@ -617,6 +619,34 @@ say the area of s for every s in shapes.
 ```
 
 If there is no version for a kind, it is the runtime error `"find the area of a shape" has no version for the kind blob.` The versions of a function must give values of one type.
+
+**Explicit contracts.** A contract checks one command or function at compile time.
+For a single-word kind and operation, write `contract KIND requires OPERATION.` for a
+command or add `returning number`, `returning decimal` or `returning text` for a function.
+The parameter must be a single typed receiver. A function uses `OPERATION of a KIND`;
+a command uses `OPERATION a KIND`. The result follows the existing field type rules
+(`number` means a whole number). The declaration is a separate sentence, not a block.
+
+```text
+a shape is a kind of thing.
+a square is a kind of shape that has a side (number).
+a rectangle is a kind of shape that has a width (number) and a height (number).
+contract shape requires area returning number.
+to find the area of a square, give back the side of the square times the side of the square.
+to find the area of a rectangle, give back the width of the rectangle times the height of the rectangle.
+set shapes to (a new square with side 3) and (a new rectangle with width 4 and height 5).
+for every s in shapes, say the area of s.
+```
+
+This prints `9` and `20`. Each declared descendant must have a matching version or inherit
+one from a kind within the contract. If the named kind has no descendants, it needs its
+own version. A root with descendants need not provide a fallback for a direct instance
+of the root; existing runtime dispatch still applies. Adding `a triangle is a kind of shape.`
+and `to find the area of a triangle, give back "large".` fails even without a call: the
+diagnostic identifies the contract, the triangle version, and the incompatible text result.
+For a command, `contract shape requires describe.` can be met by a single
+`to describe a shape, say "shape".` inherited by both kinds. Contracts do not constrain
+generic parameters or alter dispatch for undeclared operations.
 
 ### 6.4.2 Values that may be nothing
 

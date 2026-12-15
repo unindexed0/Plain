@@ -72,6 +72,7 @@ say the number of items in guests.
 set code to a new id like "ORD-".
 ```
 
+- Use `set (constant) limit to 10.` for a new single-word name at the top level. It can hold a whole number, decimal, yes/no or text. The compiler rejects later writes, including changes inside a function and reuse as a loop variable. Assigning its value to another name does not make that name constant. Lists, tables and objects cannot use this form. The word `constant` remains an ordinary name outside this marker.
 - Types are never written: they come from use. A name holds one type forever; `set age to "x"`
   after `set age to 18` is an error.
 - Whole numbers and decimals are different types. A whole number becomes a decimal where a decimal

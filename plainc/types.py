@@ -1472,6 +1472,12 @@ class Checker:
         if not step(False):
             self.defer(step)
 
+    def return_message(self, sig, fallback):
+        contract = self.funcs.contracts.get(sig.name)
+        if not contract:
+            return fallback
+        return lambda a, b: f'Contract "{contract[0]}": "{sig.display}" gives back {words(a)}, expected {words(b)}.'
+
     def give_back(self, s):
         if self.func is None:
             self.fail('"give back" only works inside a definition that starts with "to find".')
@@ -1483,7 +1489,8 @@ class Checker:
         if s.expr is None:
             self.fail(f'"{self.func.display}" has to give back a value, for example: give back the total.')
         self.flow(self.expr(s.expr), self.ret[self.func.name],
-                  lambda a, b: f'"{self.func.display}" gives back {words(a)} here and {words(b)} elsewhere.')
+                  self.return_message(self.func, lambda a, b:
+                                      f'"{self.func.display}" gives back {words(a)} here and {words(b)} elsewhere.'))
 
     def function(self, sig):
         self.func = sig
@@ -1498,7 +1505,8 @@ class Checker:
             gives = any(isinstance(x, Return) and x.expr is not None for x in walk(sig.body))
             if result is not None:
                 self.flow(result, self.ret[sig.name],
-                          lambda a, b: f'The result of "{sig.display}" is {words(a)} but it gives back {words(b)}.')
+                          self.return_message(sig, lambda a, b:
+                                              f'The result of "{sig.display}" is {words(a)} but it gives back {words(b)}.'))
             elif not gives:
                 self.fail(f'"{sig.display}" never gives back a value. Add "give back ..." or '
                           f'"the result is ...".', sig.line, sig.file)
@@ -1748,6 +1756,24 @@ def find_generic(funcs):
     return generic
 
 
+def check_constants(prog, constants):
+    if not constants:
+        return
+    for stmt in constants.values():
+        if stmt not in prog:
+            raise EngError("Declare a constant at the top level.", stmt.line, stmt.file)
+        if getattr(con(stmt.target.ty), "name", None) not in ("Int", "Float", "Bool", "Text"):
+            raise EngError("A constant must hold a whole number, decimal, yes/no or text.", stmt.line, stmt.file)
+    for stmt in walk_stmts(prog):
+        targets = [getattr(stmt, "target", None), getattr(stmt, "var", None)]
+        targets.extend(e.var for top in stmt_exprs(stmt) for e in walk_expr(top)
+                       if isinstance(e, (Comprehension, BestBy)))
+        for target in targets:
+            if isinstance(target, Var) and target.scope == "global" and target.name in constants:
+                if constants[target.name] is not stmt or constants[target.name].target is not target:
+                    raise EngError(f'You cannot change the constant "{target.display}".', stmt.line, stmt.file)
+
+
 def check(prog, funcs):
     names = required_settings(prog)
     kinds = getattr(funcs, "kinds", None)
@@ -1759,14 +1785,17 @@ def check(prog, funcs):
         KIND_IDS.update({name: k.id for name, k in kinds.by_name.items()})
         children = {k.parent for k in kinds.by_name.values() if k.parent}
         PARENT.update({k.name: k.parent for k in kinds.by_name.values() if k.parent or k.name in children})
-    generic = find_generic(funcs)
+    generic = find_generic(funcs) - funcs.contracts.keys()
     c = Checker(funcs, generic)
+    for name, (_, result) in funcs.contracts.items():
+        c.ret[name] = {"number": INT, "decimal": FLOAT, "text": TEXT}[result]
     c.site = any(isinstance(s, Handler) and isinstance(s.cond, Builtin) and s.cond.name == "web_is" for s in prog)
     setup = [s for s in prog if not isinstance(s, (Handler, FuncDef))]
     c.block(setup)
     c.block([s for s in prog if isinstance(s, FuncDef)])
     c.block([s for s in prog if isinstance(s, Handler)])
     c.solve()
+    check_constants(prog, funcs.constants)
     c.check_bot_calls()
     check_parallel(c, prog)
     # backends see one function per generic use, with known types

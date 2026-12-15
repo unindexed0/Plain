@@ -1,0 +1,5 @@
+set (constant) limit to 10.
+set score to limit.
+add 1 to score.
+say limit.
+say score.

@@ -908,6 +908,8 @@ type SigIndex = HashMap<(&'static str, String, Option<String>), Vec<Sig>>;
 #[derive(Default)]
 pub struct Funcs {
     modules: Modules,
+    pub constants: RefCell<IndexMap<String, S>>,
+    pub contracts: HashMap<String, (String, String)>, // implementation -> (declaration, result type)
     index: RefCell<Option<(usize, Rc<SigIndex>)>>, // callable functions by where they are and their first word
     pub sigs: Vec<Sig>,
     pub by_header: HashMap<(String, u32), Sig>,
@@ -1012,6 +1014,68 @@ fn leaf_choices(kinds: &Kinds, union: &KindInfo) -> Vec<Kind> {
         }
     }
     out
+}
+
+// Check unary signatures against real versions before dispatch adds wrappers.
+fn check_contracts(sentences: Vec<Sentence>, funcs: &mut Funcs, kinds: &Kinds) -> Res<Vec<Sentence>> {
+    let mut body = Vec::new();
+    let mut seen = HashSet::new();
+    for s in sentences {
+        let lower = s.text.to_lowercase();
+        let parts: Vec<_> = lower.split_whitespace().collect();
+        if parts.first() != Some(&"contract") || parts.get(2) != Some(&"requires") {
+            body.push(s);
+            continue;
+        }
+        let fail = |message: String| EngError::new(message, s.line, &s.file);
+        let result = match parts.as_slice() {
+            [_, _, _, _] if !s.header_colon => "",
+            [_, _, _, _, "returning", ty @ ("number" | "decimal" | "text")] if !s.header_colon => *ty,
+            _ => return Err(fail("Write: contract shape requires area returning number. Or: contract shape requires describe.".into())),
+        };
+        let (root, verb) = (parts[1], parts[3]);
+        if !kinds.by_name.contains_key(root) {
+            return Err(fail(format!("There is no kind \"{root}\" for this contract.")));
+        }
+        if !seen.insert((root.to_owned(), verb.to_owned(), result.is_empty())) {
+            return Err(fail(format!("Duplicate contract for \"{verb}\" on \"{root}\".")));
+        }
+        let mut versions = HashSet::new();
+        for sig in &funcs.sigs {
+            if sig.returns == result.is_empty() || sig.params.len() != 1 {
+                continue;
+            }
+            let Some(receiver) = sig.param_kinds.get(&sig.params[0]) else { continue };
+            if !kinds.is_sub(&receiver.name, root) {
+                continue;
+            }
+            let matches = match sig.pattern.as_slice() {
+                [Pat::Lit { value, .. }, Pat::Param(_)] => !sig.returns && value == verb,
+                [Pat::Lit { value, .. }, Pat::Lit { value: of, .. }, Pat::Param(_)] => sig.returns && value == verb && of == "of",
+                _ => false,
+            };
+            if !matches {
+                continue;
+            }
+            versions.insert(receiver.name.clone());
+            if sig.returns {
+                if funcs.contracts.get(&sig.name).is_some_and(|(_, ty)| ty != result) {
+                    return Err(fail(format!("Conflicting contracts for \"{}\".", sig.display)));
+                }
+                funcs.contracts.insert(sig.name.clone(), (s.text.clone(), result.to_string()));
+            }
+        }
+        let mut children: Vec<_> = kinds.by_name.keys().filter(|k| *k != root && kinds.is_sub(k, root)).collect();
+        if children.is_empty() {
+            children.push(&kinds.by_name[root].name);
+        }
+        for k in children {
+            if !versions.iter().any(|name| kinds.is_sub(k, name)) {
+                return Err(fail(format!("Contract \"{}\" needs a version for \"{k}\".", s.text)));
+            }
+        }
+    }
+    Ok(body)
 }
 
 fn make_families(funcs: &mut Funcs, kinds: &Kinds) -> Res<()> {
@@ -3261,6 +3325,16 @@ impl<'a> Parser<'a> {
                 }
                 return self.reply_stmt(toks);
             }
+            "SET" if n >= 7 && toks[1].kind == "LP" && toks[2].is_word(&["constant"]) && toks[3].kind == "RP"
+                && toks[4].kind == "WORD" && toks[5].kind == "TO" => {
+                let name = &toks[4].value;
+                if self.func.is_some() || name.contains('.') || name.starts_with(USER) || self.scope_of(name).is_some() {
+                    return self.err("A constant needs a new top-level name.");
+                }
+                let stmt = self.set_stmt(&toks[4..], "TO")?.unwrap();
+                self.funcs.constants.borrow_mut().insert(name.clone(), stmt.clone());
+                return Ok(stmt);
+            }
             "SET" => return Ok(self.set_stmt(&toks[1..], "TO")?.unwrap()),
             "ADD" => return self.add_stmt(toks),
             _ => {}
@@ -4274,6 +4348,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
     }
     modules.bind(&funcs.sigs)?;
     funcs.modules = modules;
+    let sentences = check_contracts(sentences, &mut funcs, &kinds)?;
     make_families(&mut funcs, &kinds)?;
     let root: RefCell<Vec<S>> = RefCell::new(Vec::new());
     let kept_as_written;

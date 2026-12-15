@@ -559,6 +559,8 @@ def parse_header(sentence, lx, number, kinds=None, app=False):
 class Funcs:
     def __init__(self):
         self.modules = Modules()
+        self.constants = {}
+        self.contracts = {}  # implementation name -> (declaration, result type)
         self.sigs = []
         self.by_header = {}   # (file, line) -> sig
 
@@ -613,6 +615,50 @@ def is_web_rule(s):
 
 def english_choices(names):
     return ", ".join(f"a {n}" for n in names[:-1]) + f" or a {names[-1]}"
+
+
+def check_contracts(sentences, funcs, kinds):
+    """Check unary signatures against real versions before dispatch adds wrappers."""
+    body, seen = [], set()
+    for s in sentences:
+        parts = s.text.lower().split()
+        if parts[:1] != ["contract"] or parts[2:3] != ["requires"]:
+            body.append(s)
+            continue
+        def fail(message):
+            raise EngError(message, s.line, s.file)
+        if s.header_colon or not (len(parts) == 4 or (len(parts) == 6 and parts[4] == "returning"
+                                                      and parts[5] in ("number", "decimal", "text"))):
+            fail("Write: contract shape requires area returning number. Or: contract shape requires describe.")
+        root, verb = parts[1], parts[3]
+        result = parts[5] if len(parts) == 6 else ""
+        if root not in kinds.by_name:
+            fail(f'There is no kind "{root}" for this contract.')
+        if (root, verb, bool(result)) in seen:
+            fail(f'Duplicate contract for "{verb}" on "{root}".')
+        seen.add((root, verb, bool(result)))
+        base = kinds.by_name[root]
+        versions = set()
+        for sig in funcs.sigs:
+            if sig.returns != bool(result) or len(sig.params) != 1:
+                continue
+            receiver = sig.param_kinds.get(sig.params[0])
+            if not receiver or not kinds.is_sub(receiver, base):
+                continue
+            expected = [verb, "of"] if result else [verb]
+            if (sig.pattern[-1][0] != "param" or
+                    [p[2] for p in sig.pattern[:-1] if p[0] == "lit"] != expected):
+                continue
+            versions.add(receiver.name)
+            if result:
+                if sig.name in funcs.contracts and funcs.contracts[sig.name][1] != result:
+                    fail(f'Conflicting contracts for "{sig.display}".')
+                funcs.contracts[sig.name] = (s.text, result)
+        children = [k for k in kinds.by_name.values() if k is not base and kinds.is_sub(k, base)]
+        for k in children or [base]:
+            if not any(kinds.is_sub(k, kinds.by_name[name]) for name in versions):
+                fail(f'Contract "{s.text}" needs a version for "{k.name}".')
+    return body
 
 
 def make_families(funcs, kinds):
@@ -1957,6 +2003,14 @@ class Parser:
                 return self.at(Eval(Builtin("web_status", [Num(toks[2].value)])))
             return self.reply_stmt(toks)
         if k == "SET":
+            if (n >= 7 and toks[1].kind == "LP" and is_word(toks[2], "constant") and toks[3].kind == "RP"
+                    and toks[4].kind == "WORD" and toks[5].kind == "TO"):
+                name = toks[4].value
+                if self.func or "." in name or name.startswith(USER) or self.scope_of(name) is not None:
+                    self.err("A constant needs a new top-level name.")
+                stmt = self.set_stmt(toks[4:], "TO")
+                self.funcs.constants[name] = stmt
+                return stmt
             return self.set_stmt(toks[1:], "TO")
         if k == "ADD":
             return self.add_stmt(toks)
@@ -2420,6 +2474,7 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False):
             funcs.add(adjective_header(s, lx, len(funcs.sigs), kinds))
     modules.bind(funcs.sigs)
     funcs.modules = modules
+    sentences = check_contracts(sentences, funcs, kinds)
     make_families(funcs, kinds)
     p = Parser(lx, funcs, kinds, strict)
     if any(is_screen_header(s.text) for s in sentences):
