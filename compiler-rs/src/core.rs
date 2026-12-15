@@ -1669,6 +1669,7 @@ pub(crate) mod return_sites {
     #[derive(Clone, Copy)]
     enum SiteRole {
         Ordinary,
+        Double,
         AddCandidate,
         Loop(LoopRole),
         ReadFile,
@@ -1715,6 +1716,14 @@ pub(crate) mod return_sites {
     pub fn is_authored_list_add(s: &S) -> bool {
         matches!(&s.k, St::AddTo { kind, .. } if kind.borrow().as_str() == "list")
             && matches!(site(s).map(|site| site.role), Some(SiteRole::AddCandidate))
+    }
+
+    pub fn record_double(s: &S, span: AuthoredSpan) {
+        bind(s, Site { span, role: SiteRole::Double });
+    }
+
+    pub fn is_double(s: &S) -> bool {
+        matches!(site(s).map(|site| site.role), Some(SiteRole::Double))
     }
 
     pub fn record_read_file(s: &S, span: AuthoredSpan) {

@@ -2053,6 +2053,10 @@ class Parser:
                 kind = "assign"
             elif k == "REMOVE" and isinstance(node, (RemoveAt, RemoveKey, RemoveValue)):
                 kind = "remove"
+            elif (k == "DOUBLE" and len(toks) == 2 and isinstance(node, Assign)
+                  and isinstance(node.target, Var) and isinstance(node.expr, Bin)
+                  and node.expr.op == "*" and isinstance(node.expr.right, Num) and node.expr.right.value == 2):
+                kind = "double"
             elif k == "ADD" and isinstance(node, AddTo):
                 # Only a finalized list AddTo can later report this candidate.
                 kind = "add_candidate"

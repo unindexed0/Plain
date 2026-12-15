@@ -1728,7 +1728,9 @@ impl<'a> Gen<'a> {
         match &s.k {
             St::Assign { target, expr } => {
                 if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source)) {
-                    let arm = if crate::core::return_sites::is_read_file(s) { TraceArm::ReadFile } else { TraceArm::Assign };
+                    use crate::core::return_sites::{is_double, is_read_file};
+                    let arm = if is_read_file(s) { TraceArm::ReadFile }
+                        else if is_double(s) { TraceArm::Double } else { TraceArm::Assign };
                     self.cover_full_statement(s, arm);
                 }
                 let v = self.expr(expr)?;
@@ -3144,6 +3146,7 @@ pub(crate) enum TraceArm {
     WriteFile,
     ReadFile,
     Add,
+    Double,
 }
 
 #[derive(Clone, Copy)]
@@ -3174,6 +3177,7 @@ impl TraceArm {
             Self::WriteFile => "write_file",
             Self::ReadFile => "read_file",
             Self::Add => "add",
+            Self::Double => "double",
         }
     }
 }

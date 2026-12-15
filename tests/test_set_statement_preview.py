@@ -58,6 +58,7 @@ class SetPreview(unittest.TestCase):
                 point([1, 21, 1, 35], "assign", True),
                 point([3, 3, 3, 18], "assign", True),
                 point([3, 20, 3, 35], "assign", False),
+                point([4, 3, 4, 16], "double", True),
             ] + returns
             for extra, points in [("", partial), (SECOND, [dict(p, hit=True) for p in partial])]:
                 self.assertEqual(run(MAIN + extra, "--statement-coverage-preview"),

@@ -3419,11 +3419,17 @@ impl<'a> Parser<'a> {
         // The selected ADD form may be list, numeric, or text after
         // type checking. Carry the source candidate without assuming list.
         let authored_add = k == "ADD" && matches!(&statement.k, St::AddTo { .. });
-        if authored_print || authored_write || authored_set || authored_remove || authored_read || authored_add {
+        // Require the direct DOUBLE production and the selected scalar update.
+        // A SET whose RHS multiplies or a generated assignment is not DOUBLE.
+        let authored_double = k == "DOUBLE" && n == 2
+            && matches!(&statement.k, St::Assign { target, expr } if target.var().is_some()
+                && matches!(&expr.k, Ex::Bin(op, _, amount) if op == "*" && matches!(&amount.k, Ex::Num(2))));
+        if authored_print || authored_write || authored_set || authored_remove || authored_read || authored_add || authored_double {
             if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
-                use crate::core::return_sites::{record, record_add_candidate, record_read_file};
+                use crate::core::return_sites::{record, record_add_candidate, record_double, record_read_file};
                 if authored_read { record_read_file(&statement, span); }
                 else if authored_add { record_add_candidate(&statement, span); }
+                else if authored_double { record_double(&statement, span); }
                 else { record(&statement, span); }
             }
         }

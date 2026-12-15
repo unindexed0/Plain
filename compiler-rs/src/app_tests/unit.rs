@@ -491,7 +491,7 @@ say score of count.
         ((3, 3), (3, 18)), ((3, 20), (3, 35)),
     ]);
     let spans = |nodes: &[crate::core::S]| {
-        nodes.iter().filter(|s| matches!(s.k, St::Assign { .. })).filter_map(|s| {
+        nodes.iter().filter(|s| matches!(s.k, St::Assign { .. }) && !return_sites::is_double(s)).filter_map(|s| {
             let span = return_sites::lookup(s)?;
             assert_eq!(s.file, file);
             Some((span.start, span.end))
@@ -505,8 +505,8 @@ say score of count.
                    llvm::emit(&traced.prog, &traced.types, file).unwrap());
         let assignments = walk(&traced.prog).into_iter()
             .filter(|s| matches!(s.k, St::Assign { .. })).collect::<Vec<_>>();
-        assert_eq!(assignments.iter().filter(|s| return_sites::lookup(s).is_some()).count(), 4);
-        assert!(assignments.iter().any(|s| s.line == 4 && return_sites::lookup(s).is_none()));
+        assert_eq!(assignments.iter().filter(|s| return_sites::lookup(s).is_some() && !return_sites::is_double(s)).count(), 4);
+        assert!(assignments.iter().any(|s| s.line == 4 && return_sites::is_double(s)));
         assert!(assignments.iter().any(|s| s.line == 7 && return_sites::lookup(s).is_none()));
         assert_eq!(spans(&assignments), expected);
         let cloned = clone_body(&assignments, "old", "new");
@@ -519,7 +519,7 @@ say score of count.
 
 #[cfg(all(test, target_os = "linux"))]
 #[test]
-fn native_statement_preview_records_assignment_entry_without_lowered_updates() {
+fn native_statement_preview_distinguishes_set_and_double_entry() {
     use crate::syntax::split_sentences;
     if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
     let dir = llvm::temp_dir("set-unit");
@@ -554,6 +554,7 @@ test "Four": expect score of 4 to be 6.
                 (point(1, 21, 35, assign), true),
                 (point(3, 3, 18, assign), true),
                 (point(3, 20, 35, assign), guarded),
+                (point(4, 3, 16, llvm::TraceArm::Double), true),
             ]);
         }
         assert_eq!(capture, Some(expected));
@@ -1223,6 +1224,81 @@ add "tail" to generated.
                 assert!(points.is_empty());
             } else {
                 assert_eq!(points, BTreeMap::from([(((4, 3), (4, 20)), true), (((6, 3), (6, 20)), second)]));
+            }
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_double_preview_reports_only_the_authored_scalar_double() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use crate::syntax::split_sentences;
+    use std::collections::BTreeSet;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("double-preview");
+    let local = dir.join("local.eng");
+    let main = dir.join("main.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&local, r#"to find score of a number
+  set total to the number.
+  set extra to 8.
+  say "α". double total. halve extra. set extra to extra times 2.
+  double total if the number is 2.
+  give back total plus extra.
+that's all.
+"#).unwrap();
+    let source = r#"use "local.eng".
+test "Small": expect score of 1 to be 10.
+test "Large": expect score of 2 to be 16.
+"#;
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    return_sites::scoped(|| {
+        let probe = r#"use "local.eng".
+say score of 1.
+a counter has a tally (number).
+set box to a new counter with tally 2.
+double the tally of box.
+set generated to 1.
+double generated.
+"#;
+        let ordinary = crate::compile_source(probe, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(probe, file, crate::syntax::LEXICON_JSON, false, Some(5)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let all = walk(&traced.prog);
+        for line in [5, 7] {
+            assert!(all.iter().any(|s| s.line == line && s.file == file && matches!(s.k, St::Assign { .. })
+                && !return_sites::is_double(s)));
+        }
+        let assigns = all.into_iter().filter(|s| matches!(s.k, St::Assign { .. })).collect::<Vec<_>>();
+        for nodes in [&assigns, &clone_body(&assigns, "old", "new")] {
+            let spans = nodes.iter().filter(|s| return_sites::is_double(s)).map(|s| {
+                assert_eq!(s.file, local.to_str().unwrap());
+                let span = return_sites::lookup(s).unwrap();
+                (span.start, span.end)
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((4, 12), (4, 24)), ((5, 3), (5, 15))]));
+        }
+        for (cases, mode, second) in [
+            (&cases[..1], llvm::CoveragePreview::Statement, false),
+            (&cases[..], llvm::CoveragePreview::Source, true),
+            (&cases[..1], llvm::CoveragePreview::Return, false),
+        ] {
+            let mut capture = None;
+            assert!(run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), mode).unwrap());
+            let rows = capture.unwrap().into_iter().filter_map(|((path, start, end, arm), hit)| {
+                (arm == llvm::TraceArm::Double).then(|| {
+                    assert_eq!(path, "local.eng");
+                    ((start, end), hit)
+                })
+            }).collect::<BTreeMap<_, _>>();
+            if matches!(mode, llvm::CoveragePreview::Return) {
+                assert!(rows.is_empty());
+            } else {
+                assert_eq!(rows, BTreeMap::from([(((4, 12), (4, 24)), true), (((5, 3), (5, 15)), second)]));
             }
         }
     });
