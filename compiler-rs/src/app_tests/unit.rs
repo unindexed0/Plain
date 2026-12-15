@@ -1460,6 +1460,8 @@ test "Nonempty": expect score of 2 to be 8.
                 assert_eq!(points.get(&key(3, 12, 47, llvm::TraceArm::ForRange)), Some(&true));
                 assert_eq!(points.get(&key(4, 3, 40, llvm::TraceArm::ForRange)), Some(&true));
                 assert_eq!(points.get(&key(8, 23, 46, llvm::TraceArm::ForRange)), Some(&guarded));
+                assert_eq!(points.get(&key(3, 49, 66, llvm::TraceArm::AddNumber)), Some(&body));
+                assert_eq!(points.get(&key(8, 48, 53, llvm::TraceArm::Print)), Some(&guarded));
                 assert_eq!(points.get(&key(5, 5, 30, llvm::TraceArm::Assign)), Some(&body));
                 assert_eq!(points.keys().filter(|(_, _, _, role)| *role == llvm::TraceArm::ForRange).count(), 3);
                 assert!(points.keys().all(|(_, _, _, role)| *role != llvm::TraceArm::ForEach));
@@ -1491,7 +1493,8 @@ test "Bound": expect score of 1 to be 7.
         assert_eq!(points.get(&key(2, 3, 20, llvm::TraceArm::Fail)), Some(&true));
         assert_eq!(points.get(&key(9, 5, 16, llvm::TraceArm::Return)), Some(&true));
         assert_eq!(points.get(&key(6, 3, 20, llvm::TraceArm::Try)), Some(&true));
-        assert_eq!(points.len(), 6); // no generated loop-edge or inline-body point
+        assert_eq!(points.get(&key(7, 55, 60, llvm::TraceArm::Print)), Some(&false));
+        assert_eq!(points.len(), 7); // explicit body misses; no generated loop edges
     });
     std::fs::remove_dir_all(dir).unwrap();
 }

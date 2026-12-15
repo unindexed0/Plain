@@ -3576,10 +3576,9 @@ impl<'a> Parser<'a> {
             return self.err(usage);
         };
         let var = self.define(&head[1]);
-        // The unmodified suffix keeps physical offsets. Record only
-        // statement children of the selected direct collection loop.
-        let statements = origins.filter(|_| matches!(&kind, K::Each(_)))
-            .map(|source| SentenceOrigins { legacy: false, ..*source });
+        // Both selected FOR forms retain the physical suffix. Only
+        // statement points are added here, not legacy IF or RETURN sites.
+        let statements = origins.map(|source| SentenceOrigins { legacy: false, ..*source });
         let b = match cut {
             Some(c) => vec![self.inline_with_origins(strip_commas(&toks[c + 1..]), statements.as_ref())?],
             None => vec![],

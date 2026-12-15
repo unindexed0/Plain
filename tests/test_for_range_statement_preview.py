@@ -77,12 +77,14 @@ class ForRangePreview(unittest.TestCase):
                     point([2, 3, 2, 17], "assign"),
                     point([3, 3, 3, 10], "print"),
                     point([3, 12, 3, 47], "for_range"),
+                    point([3, 49, 3, 66], "add_number", has_item),
                     point([4, 3, 4, 40], "for_range"),
                     point([5, 5, 5, 30], "assign", has_item),
                     point([7, 3, 7, 68], "assign"),
                 ]
                 branches = [point([8, 3, 8, 21], "else"), point([8, 3, 8, 21], "then", guarded)]
-                trailing = [point([8, 23, 8, 46], "for_range", guarded), point([9, 3, 9, 55], "return")]
+                trailing = [point([8, 23, 8, 46], "for_range", guarded),
+                            point([8, 48, 8, 53], "print", guarded), point([9, 3, 9, 55], "return")]
                 for mode, expected in (("source", leading + branches + trailing),
                                        ("statement", leading + trailing), ("return", trailing[-1:])):
                     result = subprocess.run([*compiler, "test", "main.eng", f"--{mode}-coverage-preview"],
@@ -104,7 +106,8 @@ class ForRangePreview(unittest.TestCase):
                 for span, role, hit in [
                     ([2, 3, 2, 20], "fail", True), ([3, 3, 3, 23], "return", False),
                     ([6, 3, 6, 20], "try", True),
-                    ([7, 5, 7, 53], "for_range", True), ([9, 5, 9, 16], "return", True),
+                    ([7, 5, 7, 53], "for_range", True), ([7, 55, 7, 60], "print", False),
+                    ([9, 5, 9, 16], "return", True),
                     ([11, 3, 11, 14], "return", False),
                 ]
             ]

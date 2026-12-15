@@ -2168,10 +2168,9 @@ class Parser:
         node.var = self.define(head[1])
         self.at(node)
         if cut is not None:
-            # The unmodified suffix keeps physical offsets. Record only
-            # statement children of the selected direct collection loop.
-            body_origins = origins if isinstance(node, ForEach) else None
-            node.body = [self.sentence(strip_commas(toks[cut + 1:]), body_origins, legacy_origins=False)]
+            # Both selected FOR forms retain the physical suffix. Only
+            # statement points are added here, not legacy IF or RETURN sites.
+            node.body = [self.sentence(strip_commas(toks[cut + 1:]), origins, legacy_origins=False)]
         return node
 
     def http_options(self, toks):

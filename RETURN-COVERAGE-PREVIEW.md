@@ -61,11 +61,10 @@ exit "$status"
 
 The preview records supported physical children in tracked IF and direct
 WHILE bodies, and in inline counted REPEAT, explicit UNTIL, collection
-FOR EACH, TRY_TO, and ON_ERROR bodies. Inline actions of numeric FOR
-RANGE and OTHERWISE, and comma-inline definition bodies, do not yet
-supply child points. Numeric FOR RANGE still has a header point. Newly
-tracked inline children do not add wrapper, generated, or legacy IF
-or RETURN points.
+FOR EACH, numeric FOR RANGE, TRY_TO, and ON_ERROR bodies. Inline
+OTHERWISE actions and comma-inline definition bodies do not yet supply
+child points. Newly tracked inline children do not add wrapper,
+generated, or legacy IF or RETURN points.
 
 This is a selected preview, not an inventory of all Plain source operations.
 It excludes generated dispatch, test probes, synthetic handler bindings,
