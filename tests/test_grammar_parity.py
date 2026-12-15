@@ -66,7 +66,9 @@ def native(path, text):
 def discrepancy(pair):
     (left, a), (right, b) = pair
     if left != right:
-        return ("check", left["ok"], right["ok"], left.get("ambiguous"), right.get("ambiguous"))
+        return ("check", left["ok"], right["ok"], left.get("ambiguous"), right.get("ambiguous"),
+                tuple(sorted(key for key in left.keys() | right.keys()
+                             if key not in left or key not in right or left[key] != right[key])))
     if a != b:
         return ("core", left["ok"], right["ok"])
     return None
@@ -82,7 +84,7 @@ def reductions(text):
 
 
 def regression(text, compare, folder, seed, index):
-    """Keep the first discrepancy's category and acceptance statuses, with a fixed budget."""
+    """Keep the first discrepancy signature, with a fixed budget."""
     pair = compare(text)
     reason = discrepancy(pair)
     if not reason:
@@ -145,12 +147,33 @@ class GrammarParity(unittest.TestCase):
             short = (dest / "case.eng").read_text(encoding="utf-8")
             self.assertEqual(short, 'prnit "Hello".')
             saved = json.loads((dest / "case.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved["reason"], ["check", False, False, False, False])
+            self.assertEqual(saved["reason"], ["check", False, False, False, False, ["message"]])
             left, right = saved["reference"][0], saved["native"][0]
             self.assertEqual(left["line"], 1)
             self.assertEqual(left, reference(path, short)[0])
             self.assertEqual(left, dict(right, message=left["message"]))
             self.assertNotEqual(left["message"], right["message"])
+
+    def test_reduction_does_not_switch_diagnostic_difference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "case.eng"
+
+            def compare(text):
+                report, core = reference(path, text)
+                other = dict(report)
+                if not report["ok"]:
+                    if "say 12." in text:
+                        other["message"] = "Injected message difference."
+                    else:
+                        other["line"] += 1
+                return (report, core), (other, core)
+
+            dest = regression('say 12.\nprnit "Hello".\nsay 34.', compare, tmp, 311, 5)
+            short = (dest / "case.eng").read_text(encoding="utf-8")
+            self.assertEqual(short, 'say 12.\nprnit "Hello".')
+            saved = json.loads((dest / "case.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["reference"][0]["line"], saved["native"][0]["line"])
+            self.assertNotEqual(saved["reference"][0]["message"], saved["native"][0]["message"])
 
     @unittest.skipUnless(PLAIN.is_file(), "build plain or set PLAIN_GRAMMAR_BIN")
     def test_seeded_parity(self):
