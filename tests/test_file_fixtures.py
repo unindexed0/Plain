@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -16,7 +17,7 @@ test "second": expect original to be "fresh".
 
 
 class FileFixtures(unittest.TestCase):
-    def check_cli(self, command):
+    def check_cli(self, command, *, native=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             source = root / "suite.eng"
@@ -31,17 +32,25 @@ class FileFixtures(unittest.TestCase):
                                       env=dict(os.environ, TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch)),
                                       cwd=root, capture_output=True, text=True, timeout=60)
 
+            def assert_clean():
+                for entry in scratch.iterdir():
+                    # Native compilation caches runtime objects separately from test directories.
+                    self.assertTrue(native and entry.is_dir() and
+                                    re.fullmatch(r"plain-runtime-rs-[0-9a-f]{16}", entry.name),
+                                    f"Unexpected leftover: {entry}")
+                self.assertEqual(list(scratch.rglob("state.txt")), [])
+
             valid = '[["state.txt","fresh"]]'
             result = run(valid)
             self.assertEqual(result.returncode, 1, result)
             self.assertIn("FAIL first", result.stdout)
             self.assertIn("PASS second", result.stdout)
-            self.assertEqual(list(scratch.iterdir()), [])
+            assert_clean()
             source.write_text(SOURCE.replace("wrong", "fresh"), encoding="utf-8")
             result = run(valid)
             self.assertEqual(result.returncode, 0, result)
             self.assertIn("PASS first", result.stdout)
-            self.assertEqual(list(scratch.iterdir()), [])
+            assert_clean()
             self.assertEqual(sentinel.read_bytes(), b"untouched")
 
             for args in [(), ("{",), ("{}",), ('[["a.txt",2]]',), ('[["../a.txt",""]]',),
@@ -57,4 +66,4 @@ class FileFixtures(unittest.TestCase):
 
     @unittest.skipUnless(NATIVE.is_file(), "build the release compiler first")
     def test_native(self):
-        self.check_cli([str(NATIVE)])
+        self.check_cli([str(NATIVE)], native=True)
