@@ -1,4 +1,4 @@
-use "../packages/stats/1.0.0/stats.eng".
+use "../packages/stats/1.1.0/stats.eng".
 
 set marks to 72, 45, 90, 38 and 90.
 say the median of marks and then the median of (1, 2, 3 and 4).
@@ -10,3 +10,25 @@ say "marks still in their order:" and then marks.
 set few marks to an empty list.
 add 1 to few marks.
 try to say the median of (every n in few marks where n is more than 5), and if that fails, say the error.
+
+set values to 3, 1 and 2.
+say the sample variance of values.
+say the variance of values.
+say the sample standard deviation of values.
+say the quantile of values at 0.5.
+say the median of values.
+say the quantile of (8, 2, 6 and 4) at 0.25.
+say the quantile of values at 0.0.
+say the quantile of values at 1.0.
+say values.
+set singleton to every n in values where n is 1.
+set empty values to every n in values where n is 0.
+say the variance of singleton.
+say the quantile of singleton at 0.25.
+try to say the sample variance of singleton, and if that fails, say the error.
+try to say the sample standard deviation of empty values, and if that fails, say the error.
+try to say the quantile of values at -0.25, and if that fails, say the error.
+try to say the quantile of values at 1.25, and if that fails, say the error.
+try to say the quantile of empty values at 0.5, and if that fails, say the error.
+set invalid probability to (-1.0) raised to 0.5.
+try to say the quantile of values at invalid probability, and if that fails, say the error kind and then the error.

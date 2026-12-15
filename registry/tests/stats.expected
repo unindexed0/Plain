@@ -4,3 +4,20 @@
 4.0 2.0
 marks still in their order: 72, 45, 90, 38 and 90
 There is no median of an empty list.
+1.0
+0.666666666667
+1.0
+2.0
+2.0
+3.5
+1.0
+3.0
+3, 1 and 2
+0.0
+1.0
+Sample variance needs at least two values.
+Sample variance needs at least two values.
+Quantile probability must be between zero and one.
+Quantile probability must be between zero and one.
+There is no quantile of an empty list.
+math Quantile probability must be between zero and one.

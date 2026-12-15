@@ -3153,14 +3153,25 @@ class StarterPackages(unittest.TestCase):
             for tool in [[sys.executable, os.path.join(ROOT, "engc.py")]] + ([[PLAIN_RS]] if os.path.exists(PLAIN_RS) else []):
                 run = lambda *a, cwd=None: subprocess.run([*tool, *a], capture_output=True, text=True, env=env, cwd=cwd)
                 found = run("search", "median").stdout
-                self.assertTrue(found.startswith("stats 1.0.0: the median"), found)
-                app = tempfile.mkdtemp(dir=BUILD)
-                main = os.path.join(app, "main.eng")
-                with open(main, "w") as f:
-                    f.write('use the package "stats" version "1".\nuse the package "validate".\n'
-                            'say the median of (3, 1 and 2).\nif "ana@example.com" is an email, say "an email".\n')
-                self.assertEqual(run("get", main).stdout, "got 2 packages; wrote plain.lock\n")
-                self.assertEqual(run("run", main).stdout, "2.0\nan email\n")
+                self.assertTrue(found.startswith("stats 1.1.0: median"), found)
+                for wanted, selected, stats in [
+                    ("1.0.0", "1.0.0", 'say the median of (3, 1 and 2).\n'),
+                    ("1", "1.1.0", 'say the median of (3, 1 and 2).\n'
+                                     'say the sample variance of (3, 1 and 2).\n'),
+                ]:
+                    with self.subTest(tool=tool, wanted=wanted):
+                        app = tempfile.mkdtemp(dir=BUILD)
+                        main = os.path.join(app, "main.eng")
+                        with open(main, "w") as f:
+                            f.write(f'use the package "stats" version "{wanted}".\n'
+                                    'use the package "validate".\n' + stats +
+                                    'if "sample@example.invalid" is an email, say "an email".\n')
+                        self.assertEqual(run("get", main).stdout, "got 2 packages; wrote plain.lock\n")
+                        with open(os.path.join(app, "plain.lock"), encoding="utf-8") as f:
+                            locked = json.load(f)
+                        self.assertEqual(locked["names"]["stats"]["version"], selected)
+                        expected = "2.0\n" + ("1.0\n" if wanted == "1" else "") + "an email\n"
+                        self.assertEqual(run("run", main).stdout, expected)
         finally:
             server.shutdown()
 

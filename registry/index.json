@@ -37,11 +37,15 @@
       }
     },
     "stats": {
-      "description": "the median, the mode, the range, the variance and the standard deviation of a list of numbers.",
+      "description": "median, mode, range, population and sample variance and standard deviation, and interpolated quantiles.",
       "versions": {
         "1.0.0": {
           "url": "https://raw.githubusercontent.com/unindexed0/Plain/main/registry/packages/stats/1.0.0/stats.eng",
           "sha256": "cc2cf43c4938ed5ea19dfd1bbf2dd7819741d5345bf19e4b5717effcccf0818e"
+        },
+        "1.1.0": {
+          "url": "https://raw.githubusercontent.com/unindexed0/Plain/main/registry/packages/stats/1.1.0/stats.eng",
+          "sha256": "eed7ff5468b31e28186605daf48d45b5cea93ec4f6fc100659c297ab01debc82"
         }
       }
     },
