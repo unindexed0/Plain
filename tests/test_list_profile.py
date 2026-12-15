@@ -85,6 +85,25 @@ class ListProfile(unittest.TestCase):
             self.assertIn("requested_bytes=524800 ", result.stderr)
             self.assertIn("unsampled_bytes=512 file=many%20lists.eng", result.stderr)
 
+    @unittest.skipUnless(PLAIN.is_file(), "build the Rust compiler first")
+    def test_non_utf8_line_is_not_an_unset_profile(self):
+        env = dict(os.environb)
+        env[b"PLAIN_LIST_PROFILE_LINE"] = bytes([255])
+        env[b"PLAIN_NO_UPDATE_CHECK"] = b"1"
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "profile"
+            for compiler in ([sys.executable, ROOT / "engc.py"], [PLAIN]):
+                for args, message in (
+                    (["build", FIXTURE, "-o", output], b"List profiling needs a positive Linux source line"),
+                    (["profile", FIXTURE], b"Use only one profiler at a time"),
+                ):
+                    with self.subTest(compiler=compiler, args=args):
+                        out = subprocess.run([*compiler, *args], env=env, cwd=tmp,
+                                             capture_output=True, timeout=20)
+                        self.assertEqual(out.returncode, 1, out)
+                        self.assertIn(message, out.stderr)
+                        self.assertFalse(output.exists())
+
     def test_checkpoint_only_once_and_build_opt_in(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "repeated.eng"

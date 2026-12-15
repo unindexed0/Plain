@@ -3133,26 +3133,26 @@ pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profi
     if profile == Some("debug") {
         gen.timer_enabled = false;
     }
+    let list_profile = std::env::var_os("PLAIN_LIST_PROFILE_LINE").filter(|point| !point.is_empty());
     if matches!(profile, Some("cpu" | "cpu-physical")) {
         if !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog) {
             return Err(EngError::new("CPU profiling requires a native Linux console program.", 0, file));
         }
-        if std::env::var("PLAIN_LIST_PROFILE_LINE").is_ok_and(|point| !point.is_empty()) {
+        if list_profile.is_some() {
             return Err(EngError::new("Use only one profiler at a time.", 0, file));
         }
         gen.cpu = true;
         gen.cpu_physical_probe = profile == Some("cpu-physical");
     }
-    if let Ok(point) = std::env::var("PLAIN_LIST_PROFILE_LINE") {
-        if !point.is_empty() {
-            let line = point.parse::<u32>().unwrap_or(0);
-            if !cfg!(target_os = "linux") || !point.bytes().all(|b| b.is_ascii_digit()) || point.len() > 9 || line == 0 {
-                return Err(EngError::new("List profiling needs a positive Linux source line (1 to 999999999).", 0, ""));
-            }
-            gen.profile_line = Some(line);
-            gen.cdecls.insert("pl_profile_snapshot".into(), "declare void @pl_profile_snapshot(i32)".into());
-            gen.cdecls.insert("pl_profile_add".into(), "declare void @pl_profile_add(ptr, i64, ptr, i32)".into());
+    if let Some(point) = list_profile {
+        let point = point.to_str().unwrap_or("");
+        let line = point.parse::<u32>().unwrap_or(0);
+        if !cfg!(target_os = "linux") || !point.bytes().all(|b| b.is_ascii_digit()) || point.len() > 9 || line == 0 {
+            return Err(EngError::new("List profiling needs a positive Linux source line (1 to 999999999).", 0, ""));
         }
+        gen.profile_line = Some(line);
+        gen.cdecls.insert("pl_profile_snapshot".into(), "declare void @pl_profile_snapshot(i32)".into());
+        gen.cdecls.insert("pl_profile_add".into(), "declare void @pl_profile_add(ptr, i64, ptr, i32)".into());
     }
     let ir = gen.module()?;
     build_native(prog, &ir, output, false, profile, cache)
