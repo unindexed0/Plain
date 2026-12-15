@@ -48,7 +48,7 @@ class BlockCopy(unittest.TestCase):
             copy_file_blocks(self.src, self.dst, 1024, 1)
         self.assertEqual(self.dst.readlink(), target)
         self.assertFalse(target.exists())
-        self.assertFalse(list(self.dir.glob('.plain-copy-*')))
+        self.assertEqual({p.name for p in self.dir.iterdir()}, {"in", "out"})
 
     @unittest.skipUnless(sys.platform == "linux" and os.environ.get("PLAIN_FILE_TEST_NATIVE") == "1",
                          "set PLAIN_FILE_TEST_NATIVE=1 with the Linux native toolchain")
@@ -94,17 +94,17 @@ class BlockCopy(unittest.TestCase):
                                            cwd=work, env=env, capture_output=True, text=True, timeout=90)
                     self.assertEqual(built.returncode, 0, built.stderr)
                     cmd = ["./case"]
+                before = {p.name for p in work.iterdir()}
+                parts = {f"part{j}" for j in range(24)}
                 result = subprocess.run(cmd, cwd=work, env=env, preexec_fn=limits,
                                         capture_output=True, text=True, timeout=30)
                 self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
                 output = work / "out"
                 self.assertEqual(output.stat().st_size, length)
                 self.assertEqual(checksum(output), expected)
-                self.assertEqual(sorted(x.name for x in work.glob("part*")),
-                                 sorted(f"part{j}" for j in range(24)))
-                for part in work.glob("part*"):
-                    self.assertEqual(part.read_bytes(), self.data[:1025])
-                self.assertFalse(list(work.glob(".plain-copy-*")))
+                self.assertEqual({p.name for p in work.iterdir()}, before | {"out"} | parts)
+                for part in parts:
+                    self.assertEqual((work / part).read_bytes(), self.data[:1025])
 
     @unittest.skipUnless(sys.platform == 'linux' and shutil.which('gcc'), 'Linux and GCC required')
     def test_native_runtime(self):
