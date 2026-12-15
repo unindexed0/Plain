@@ -1,4 +1,6 @@
 """Binary block copy, limited exits and recovery under Linux file-size faults."""
+import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -47,6 +49,62 @@ class BlockCopy(unittest.TestCase):
         self.assertEqual(self.dst.readlink(), target)
         self.assertFalse(target.exists())
         self.assertFalse(list(self.dir.glob('.plain-copy-*')))
+
+    @unittest.skipUnless(sys.platform == "linux" and os.environ.get("PLAIN_FILE_TEST_NATIVE") == "1",
+                         "set PLAIN_FILE_TEST_NATIVE=1 with the Linux native toolchain")
+    def test_cli_copy_exceeds_address_limit_and_releases_descriptors(self):
+        import resource
+
+        cap = 96 * 1024 * 1024
+        length = 104 * 1024 * 1024 + 17
+        # Sparse fixture: fixed markers and a partial last block; checksums
+        # stream the actual bytes rather than holding either file in memory.
+        with self.src.open("wb") as stream:
+            stream.write(self.data)
+            stream.seek(length - 3)
+            stream.write(b"end")
+
+        def checksum(path):
+            h = hashlib.sha256()
+            with path.open("rb") as stream:
+                for block in iter(lambda: stream.read(65536), b""):
+                    h.update(block)
+            return h.hexdigest()
+
+        def limits():
+            resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+            resource.setrlimit(resource.RLIMIT_NOFILE, (16, 16))
+
+        ref = [sys.executable, "-B", str(ROOT / "engc.py")]
+        rust = Path(os.environ.get("PLAIN_TEST_BINARY", ROOT / "compiler-rs/target/release/plain")).resolve()
+        self.assertTrue(rust.is_file(), "build plain or set PLAIN_TEST_BINARY")
+        env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1", GC_MARKERS="1")
+        source = ('copy file "in" to new file "out" in blocks of 65536 bytes.\n'
+                  + "".join(f'copy file "in" to new file "part{i}" in blocks of 1024 bytes up to 1025 bytes.\n'
+                            for i in range(24)))
+        expected = checksum(self.src)
+        for tool in (None, ref, [str(rust)]):
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory(dir=self.dir) as temp:
+                work = Path(temp)
+                os.link(self.src, work / "in")
+                (work / "case.eng").write_text(source, encoding="utf-8")
+                cmd = [*ref, "run", "case.eng"]
+                if tool:
+                    built = subprocess.run([*tool, "build", "case.eng", "-o", "case"],
+                                           cwd=work, env=env, capture_output=True, text=True, timeout=90)
+                    self.assertEqual(built.returncode, 0, built.stderr)
+                    cmd = ["./case"]
+                result = subprocess.run(cmd, cwd=work, env=env, preexec_fn=limits,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+                output = work / "out"
+                self.assertEqual(output.stat().st_size, length)
+                self.assertEqual(checksum(output), expected)
+                self.assertEqual(sorted(x.name for x in work.glob("part*")),
+                                 sorted(f"part{j}" for j in range(24)))
+                for part in work.glob("part*"):
+                    self.assertEqual(part.read_bytes(), self.data[:1025])
+                self.assertFalse(list(work.glob(".plain-copy-*")))
 
     @unittest.skipUnless(sys.platform == 'linux' and shutil.which('gcc'), 'Linux and GCC required')
     def test_native_runtime(self):
