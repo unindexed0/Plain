@@ -3,7 +3,8 @@
 #include <gc.h>
 #include <pthread.h>
 #undef pthread_create
-#define pthread_create(thread, attr, fn, arg) (1)
+static int attempts;
+#define pthread_create(thread, attr, fn, arg) (++attempts, 1)
 #include "../runtime/core.c"
 #include <assert.h>
 
@@ -68,11 +69,59 @@ static void exercise(void) {
     assert(!caught.payload);
 }
 
+/* No scheduler owns these frames. Even a nested I/O job must finish on
+ * its caller before start returns, with no second read on another wait. */
+#include <unistd.h>
+
+typedef struct {
+    pthread_t caller;
+    int fd, reads;
+} InlineRead;
+
+static int debug_depth(void) { return 0; }
+
+static int64_t read_byte(void *env) {
+    InlineRead *r = env;
+    assert(pthread_equal(r->caller, pthread_self()));
+    unsigned char byte;
+    assert(read(r->fd, &byte, 1) == 1);
+    r->reads++;
+    return byte;
+}
+
+static int64_t nested_read(void *env) {
+    InlineRead *r = env;
+    void *child = pl_job_start(read_byte, r);
+    assert(r->reads == 1);
+    return pl_job_wait(child, "child");
+}
+
+static void inline_read(void) {
+    int fds[2];
+    assert(pipe(fds) == 0);
+    assert(write(fds[1], "*", 1) == 1);
+    close(fds[1]);
+    InlineRead r = {pthread_self(), fds[0], 0};
+    void *parent = pl_job_start(nested_read, &r);
+    assert(r.reads == 1 && !in_background);
+    close(fds[0]);
+    GC_gcollect();
+    assert(pl_job_wait(parent, "parent") == 42);
+    assert(pl_job_wait(parent, "parent") == 42);
+    assert(r.reads == 1 && !queue_waiting);
+}
+
 int main(int argc, char **argv) {
     pl_init(argc, argv);
     const char *fields[] = {"code"}, *descs[] = {"i"};
     const Kind table[] = {{"payment", 1, fields, descs, -1}};
     pl_register_kinds(table, 1);
+    pl_debug_depth = debug_depth;
+    inline_read();
+    assert(!attempts);
+    pl_debug_depth = NULL;
+    inline_read();
+    assert(attempts && !pool_size);
     exercise();
     pl_thread_begin("site");
     exercise();
