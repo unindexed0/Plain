@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import Lock
 
 from .branch_coverage import Tracer
-from .core import Assign, Fail, ForEach, Print, RemoveAt, RemoveKey, RemoveValue, Repeat, Return, While, walk_stmts
+from .core import Assign, Fail, ForEach, Print, RemoveAt, RemoveKey, RemoveValue, Repeat, Return, While, WriteFile, walk_stmts
 
 
 class AppTrace(Tracer):
@@ -23,6 +23,8 @@ class AppTrace(Tracer):
                     arm = "return"
                 elif statements and isinstance(statement, Print):
                     arm = "print"
+                elif statements and isinstance(statement, WriteFile) and not statement.append:
+                    arm = "write_file"
                 elif statements and isinstance(statement, Assign):
                     arm = "assign"
                 elif statements and isinstance(statement, (RemoveAt, RemoveKey, RemoveValue)):

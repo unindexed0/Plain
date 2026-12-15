@@ -1793,6 +1793,9 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_out_print", "");
             }
             St::WriteFile { path, parts, append } => {
+                if !*append {
+                    self.cover_full_statement(s, TraceArm::WriteFile);
+                }
                 let p = self.expr(path)?;
                 let text = self.glued(parts)?;
                 self.call("void", "pl_file_write", &format!("ptr {}, ptr {}, i32 {}", p, text, *append as i32));
@@ -3131,6 +3134,7 @@ pub(crate) enum TraceArm {
     ForEach,
     Until,
     While,
+    WriteFile,
 }
 
 #[derive(Clone, Copy)]
@@ -3158,6 +3162,7 @@ impl TraceArm {
             Self::ForEach => "for_each",
             Self::Until => "until",
             Self::While => "while",
+            Self::WriteFile => "write_file",
         }
     }
 }

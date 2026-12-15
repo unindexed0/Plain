@@ -3403,12 +3403,15 @@ impl<'a> Parser<'a> {
         // Record direct prints, explicit single-target SET ... TO, and collection REMOVE.
         // Other syntax can lower to Assign without an authored SET.
         let authored_print = k == "PRINT" && matches!(statement.k, St::Print(_));
+        // A direct write has the PRINT production but a distinct executable
+        // effect. ADD-to-file append and any synthetic writes are not this role.
+        let authored_write = k == "PRINT" && matches!(statement.k, St::WriteFile { append: false, .. });
         let authored_set = k == "SET" && n >= 4 && toks[1].kind == "WORD" && toks[2].kind == "TO"
             && matches!(statement.k, St::Assign { .. });
         let authored_remove = k == "REMOVE" && matches!(
             statement.k, St::RemoveValue { .. } | St::RemoveAt { .. } | St::RemoveKey { .. }
         );
-        if authored_print || authored_set || authored_remove {
+        if authored_print || authored_write || authored_set || authored_remove {
             if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
                 crate::core::return_sites::record(&statement, span);
             }

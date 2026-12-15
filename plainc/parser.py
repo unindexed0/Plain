@@ -2041,6 +2041,8 @@ class Parser:
             kind = None
             if k == "PRINT" and isinstance(node, Print):
                 kind = "print"
+            elif k == "PRINT" and isinstance(node, WriteFile) and not node.append:
+                kind = "write_file"
             # Numeric updates and special SET forms may also produce Assign.
             elif (k == "SET" and len(toks) >= 4 and toks[1].kind == "WORD"
                   and toks[2].kind == "TO" and isinstance(node, Assign)):
