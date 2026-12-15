@@ -1,4 +1,5 @@
 """Contract for the separate local multi-app benchmark."""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -80,6 +81,11 @@ else:
             self.assertEqual(report["compiler"]["plain"], "0.3.0")
             self.assertEqual(report["compiler"]["plain_default_edition"], 2026)
             self.assertEqual(report["profile"], "debug")
+            harness = Path(measure_apps.__file__)
+            self.assertEqual(report["generator"], {
+                "part_sha256": sha256(harness.with_name("make_big.py").read_bytes()).hexdigest(),
+                "partition_sha256": sha256(harness.read_bytes()).hexdigest(),
+            })
             self.assertEqual(report["machine"]["hosted_image_os"], "ubuntu24")
             self.assertNotIn("hosted_image_version", report["machine"])
             self.assertEqual(tuple(row["name"] for row in report["scenarios"]), measure_apps.SCENARIOS)

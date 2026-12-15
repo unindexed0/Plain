@@ -103,6 +103,8 @@ def benchmark(plain, apps, parts, seed, invocation_limit, overall_limit, profile
     report = {
         "schema": SCHEMA, "workload": "independent-app-entries", "profile": profile,
         "apps": apps, "parts_per_app": parts, "seed": seed,
+        "generator": {"part_sha256": digest(Path(__file__).with_name("make_big.py").read_bytes()),
+                      "partition_sha256": digest(Path(__file__).read_bytes())},
         "total_lines": sum(row["lines"] for row in rows),
         "entries": rows, "original_manifest_sha256": original_digest, "edited_manifest_sha256": edited_digest,
         "edit": {"entry": changed_app, "line": changed_line, "sha256": digest(edited)},

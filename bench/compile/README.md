@@ -126,3 +126,7 @@ The report includes host/runner image identifiers where available, entry
 bytes and lines, per-entry and aggregate elapsed time, and max wait4 RSS.
 The manual **Large compiler benchmark** remains unchanged. This schedule
 has been validated locally only; no hosted measurements are available.
+
+The multi-app report records SHA-256 digests of the part generator and
+the partition/edit harness under `generator`. These complement the input
+manifest hashes without storing local source paths.
