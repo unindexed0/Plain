@@ -42,11 +42,37 @@ static int header_destination(const char *url) {
     return !strncmp(url, "https://", 8) || (!strncmp(url, "http://", 7) && loopback(url + 7));
 }
 
-static char *request(const char *url, const char *body, const char *type, long timeout, int attempts,
-                     const char *name, const char *value) {
+/* No curl handles survive into result processing. Keep this record and the
+ * URL rooted until finish_response runs inside the calling job's error trap.
+ * The custom-header path must never disclose a URL in diagnostics. */
+typedef struct {
+    Buf body;
+    CURLcode rc;
+    long status;
+} HttpResponse;
+
+static char *finish_response(HttpResponse *response, const char *url, int custom_header) {
+    if (custom_header) {
+        if (response->rc != CURLE_OK) pl_fail_kind("network", "I couldn't finish the request with a custom header.");
+        if (response->status >= 300) pl_fail_kind("network", "The request with a custom header failed with status %ld.", response->status);
+    }
+    if (response->rc != CURLE_OK) pl_fail_kind("network", "I couldn't reach %s.", url);
+    if (response->status >= 400) pl_fail_kind("network", "The request to %s failed with status %ld.", url, response->status);
+    return buf_take(&response->body);
+}
+
+/* Caller owns both records and must keep them, along with borrowed POST data,
+ * at stable addresses for the entire transfer. The multi owner must detach
+ * the easy handle before calling release_request. */
+typedef struct {
+    CURL *easy;
+    struct curl_slist *headers;
+} HttpTransfer;
+
+static HttpTransfer prepare_request(HttpResponse *response, const char *url, const char *body,
+                                    const char *type, long timeout, const char *name, const char *value) {
     pthread_once(&curl_once, net_start);
     if (!have_curl) pl_fail_kind("network", PL_NO_CURL);
-    url = nz(url);
     if (name) {
         if (!header_destination(url))
             pl_fail_kind("network", "A request with a custom header needs HTTPS or a loopback HTTP address.");
@@ -54,7 +80,7 @@ static char *request(const char *url, const char *body, const char *type, long t
             if (*p < 32 || *p > 126) pl_fail_kind("network", "A request header value must use printable ASCII.");
         }
     }
-    Buf resp = {0}, header = {0};
+    Buf header = {0};
     CURL *c = curl_easy_init();
     if (!c) {
         if (name) pl_fail_kind("network", "I couldn't finish the request with a custom header.");
@@ -64,7 +90,7 @@ static char *request(const char *url, const char *body, const char *type, long t
     curl_easy_setopt(c, CURLOPT_URL, url);
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, name ? 0L : 1L);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data);
-    curl_easy_setopt(c, CURLOPT_WRITEDATA, &resp);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &response->body);
     curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     if (body) {
@@ -89,18 +115,36 @@ static char *request(const char *url, const char *body, const char *type, long t
         h = extended;
     }
     if (h) curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
-    CURLcode rc;
-    long status = 0;
+    return (HttpTransfer){c, h};
+}
+
+static void capture_response(HttpResponse *response, CURL *easy, CURLcode result) {
+    response->rc = result;
+    response->status = 0;
+    curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &response->status);
+}
+
+static void release_request(HttpTransfer *transfer) {
+    curl_easy_cleanup(transfer->easy);
+    curl_slist_free_all(transfer->headers);
+    *transfer = (HttpTransfer){0};
+}
+
+static char *request(const char *url, const char *body, const char *type, long timeout, int attempts,
+                     const char *name, const char *value) {
+    url = nz(url);
+    HttpResponse response = {0};
+    HttpTransfer transfer = prepare_request(&response, url, body, type, timeout, name, value);
+    CURL *c = transfer.easy;
     for (int attempt = 0; ; attempt++) {
-        resp.n = 0;
-        if (resp.p) resp.p[0] = 0;
-        rc = curl_easy_perform(c);
-        curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+        response.body.n = 0;
+        if (response.body.p) response.body.p[0] = 0;
+        capture_response(&response, c, curl_easy_perform(c));
         /* libcurl transient errors: proxy/host lookup, connect, interrupted transfer,
            timeout, empty response, send/receive failure, and an HTTP/2 stream reset. */
-        int retry = rc == 0 ? status == 429 || (status >= 500 && status <= 599) :
-                    rc == 5 || rc == 6 || rc == 7 || rc == 18 || rc == 28 ||
-                    rc == 52 || rc == 55 || rc == 56 || rc == 92;
+        int retry = response.rc == 0 ? response.status == 429 || (response.status >= 500 && response.status <= 599) :
+                    response.rc == 5 || response.rc == 6 || response.rc == 7 || response.rc == 18 || response.rc == 28 ||
+                    response.rc == 52 || response.rc == 55 || response.rc == 56 || response.rc == 92;
         if (!retry || attempt + 1 >= attempts) break;
         unsigned jitter;
         pl_random_bytes(&jitter, sizeof jitter);
@@ -108,15 +152,8 @@ static char *request(const char *url, const char *body, const char *type, long t
         struct timespec pause = {.tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000};
         while (nanosleep(&pause, &pause) < 0 && errno == EINTR) {}
     }
-    curl_slist_free_all(h);
-    curl_easy_cleanup(c);
-    if (name) {
-        if (rc != CURLE_OK) pl_fail_kind("network", "I couldn't finish the request with a custom header.");
-        if (status >= 300) pl_fail_kind("network", "The request with a custom header failed with status %ld.", status);
-    }
-    if (rc != CURLE_OK) pl_fail_kind("network", "I couldn't reach %s.", url);
-    if (status >= 400) pl_fail_kind("network", "The request to %s failed with status %ld.", url, status);
-    return buf_take(&resp);
+    release_request(&transfer);
+    return finish_response(&response, url, name != NULL);
 }
 
 char *pl_fetch_with(const char *url, int64_t timeout, int64_t attempts) {
