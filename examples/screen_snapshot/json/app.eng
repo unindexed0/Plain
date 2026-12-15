@@ -1,0 +1,10 @@
+on the "Home" screen
+  show a heading "Local items".
+that's all.
+when someone opens "/items"
+  reply '{"z":[2,1],"a":{"label":"local"}}'.
+that's all.
+test "Local response JSON"
+  expect JSON at "/items" to match the snapshot "items".
+  expect the screen to match snapshot "home".
+that's all.

@@ -16,6 +16,7 @@ use crate::{compile_source, llvm};
 
 mod unit;
 mod fixtures;
+mod snapshots;
 
 enum Action {
     Open(String),
@@ -23,6 +24,8 @@ enum Action {
     Tap(String, Option<(String, String)>),
     Popup(String),
     Screen(String),
+    Snapshot(String, bool),
+    JsonSnapshot(String, String),
     Equal(String, String),
     Raise(String, String),
 }
@@ -129,6 +132,23 @@ fn read_step(t: &[Tok], s: &Sentence) -> Result<Step, EngError> {
     }
     if n == 6 && words(&t[..5], &["expect", "the", "screen", "to", "show"]) && t[5].kind == "STR" {
         return step(Action::Screen(t[5].value.clone()));
+    }
+    let text_snapshot = n == 7 && words(&t[..6], &["expect", "the", "screen", "to", "match", "snapshot"]);
+    let html_snapshot = n == 8 && words(&t[..7], &["expect", "the", "screen", "html", "to", "match", "snapshot"]);
+    if (text_snapshot || html_snapshot) && t[n - 1].kind == "STR" {
+        let name = &t[n - 1].value;
+        if !snapshots::valid(name) {
+            return Err(EngError::new("Use a simple snapshot name (ASCII letters, digits, underscores or hyphens).", s.line, &s.file));
+        }
+        return step(Action::Snapshot(name.clone(), html_snapshot));
+    }
+    if n == 9 && words(&t[..3], &["expect", "json", "at"]) && t[3].kind == "STR"
+        && words(&t[4..8], &["to", "match", "the", "snapshot"]) && t[8].kind == "STR"
+    {
+        if !snapshots::valid(&t[8].value) {
+            return Err(EngError::new("Use a simple snapshot name (ASCII letters, digits, underscores or hyphens).", s.line, &s.file));
+        }
+        return step(Action::JsonSnapshot(t[8].value.clone(), t[3].value.clone()));
     }
     if t.first().is_some_and(|x| x.is_word(&["expect"])) {
         let mut depth = 0;
@@ -304,7 +324,7 @@ fn equal_values(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn perform(visitor: &mut Visitor, case: &Case, index: usize) -> Result<(), String> {
+fn perform(visitor: &mut Visitor, case: &Case, index: usize, snapshots: &mut snapshots::Snapshots<'_>) -> Result<(), String> {
     let mut pending = BTreeMap::new();
     for (j, step) in case.steps.iter().enumerate() {
         let result = (|| {
@@ -343,6 +363,26 @@ fn perform(visitor: &mut Visitor, case: &Case, index: usize) -> Result<(), Strin
                         return Err(format!("Expected the screen to show {}, got {}.", json_str(expected), json_str(&actual)));
                     }
                 }
+                Action::JsonSnapshot(name, path) => {
+                    let (_, body) = visitor.request(path, None)?;
+                    snapshots.check(name, body, "json")?;
+                }
+                Action::Snapshot(name, html) => {
+                    if *html {
+                        let main = visitor.page.split_once("<main>").and_then(|(_, tail)| tail.split_once("</main>"))
+                            .map(|(main, _)| main).filter(|main| !main.is_empty())
+                            .ok_or("The screen did not send a main HTML element.")?;
+                        let content = if visitor.token.is_empty() {
+                            main.to_string()
+                        } else {
+                            main.replacen(&format!(r#"name="_csrf" value="{}""#, visitor.token),
+                                          r#"name="_csrf" value="[csrf]""#, 1)
+                        };
+                        snapshots.check(name, format!("<main>{content}</main>\n"), "html")?;
+                    } else {
+                        snapshots.check(name, format!("{}\n", visible(&visitor.page)), "txt")?;
+                    }
+                }
                 Action::Raise(_, _) => return Err("Expected errors require a test without screens.".into()),
                 Action::Equal(_, _) => {
                     let (_, body) = visitor.request(&format!("/__plain_test/{index}/{j}"), None)?;
@@ -362,13 +402,27 @@ fn perform(visitor: &mut Visitor, case: &Case, index: usize) -> Result<(), Strin
 }
 
 pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngError> {
-    let files = fixtures::parse(args, file)?;
+    let (flags, update) = if args.len() >= 2 && args[args.len() - 2] == "--update-snapshot" {
+        (&args[..args.len() - 2], args.last().map(String::as_str))
+    } else {
+        (args, None)
+    };
+    let files = fixtures::parse(flags, file)?;
     let (code, cases) = split_tests(split_sentences(source, file)?)?;
+    let names: Vec<_> = cases.iter().flat_map(|c| &c.steps).filter_map(|s| match &s.action {
+        Action::Snapshot(name, _) | Action::JsonSnapshot(name, _) => Some(name.as_str()),
+        _ => None,
+    }).collect();
+    let mut snapshots = snapshots::Snapshots::new(file, update, &names)
+        .map_err(|e| EngError::new(e, 0, file))?;
     if cases.is_empty() {
         println!("No tests found.");
         return Ok(true);
     }
     if !code.iter().any(|s| is_screen_header(&s.text)) {
+        if !names.is_empty() {
+            return Err(EngError::new("Screen snapshots require an app with screens.", 0, file));
+        }
         return unit::run(source, file, &cases, &files);
     }
     for step in cases.iter().flat_map(|case| &case.steps) {
@@ -416,7 +470,7 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
             {
                 let mut visitor = Visitor { port, cookie: String::new(), token: String::new(), path: String::new(), page: String::new() };
                 visitor.open("/", None).map_err(|e| format!("line {}: {e}", case.line))
-                    .and_then(|_| perform(&mut visitor, case, i))
+                    .and_then(|_| perform(&mut visitor, case, i, &mut snapshots))
             } else {
                 Err(format!("line {}: I couldn't start the test app over HTTP.", case.line))
             };
@@ -429,6 +483,9 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
             } else {
                 println!("PASS {}", case.name);
             }
+        }
+        if failed == 0 {
+            snapshots.save().map_err(|e| EngError::new(e, 0, file))?;
         }
         println!("{} tests, {} passed, {failed} failed.", cases.len(), cases.len() - failed);
         Ok(failed == 0)

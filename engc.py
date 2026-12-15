@@ -14,6 +14,7 @@ Usage:
     engc.py check FILE [--strict] [--json]       only check the program
     engc.py test  [FILE|DIR]        run app or function tests with fresh state for each case
     engc.py test  FILE --fixtures JSON  run one test file with isolated fixtures
+    engc.py test  FILE --update-snapshot NAME  refresh one named screen snapshot
     engc.py get   FILE                download the packages FILE uses; write plain.lock
     engc.py search WORD               find packages in the registry
     engc.py publish FILE --name N --version V --url U
@@ -197,12 +198,18 @@ def main(argv):
             from plainc.app_tests import run_tests
             if os.path.isdir(path):
                 if argv[2:]:
-                    raise EngError("Project test accepts no file options. Use --fixtures with one file.", 0, path)
+                    option = "--update-snapshot" if "--update-snapshot" in argv[2:] else "--fixtures"
+                    raise EngError(f"Project test accepts no file options. Use {option} with one file.", 0, path)
                 from plainc.test_discovery import run_project
                 return run_project(path, compile_source)
             from plainc.fixtures import parse as parse_fixtures
             with open(path, encoding="utf-8") as f:
-                return run_tests(f.read(), path, compile_source, parse_fixtures(argv[2:], path))
+                flags = argv[2:]
+                update = None
+                if len(flags) >= 2 and flags[-2] == "--update-snapshot":
+                    update = flags[-1]
+                    flags = flags[:-2]
+                return run_tests(f.read(), path, compile_source, parse_fixtures(flags, path), update)
         program = compile_file(path, lx, strict=strict)
         if cmd == "run":
             run(program, argv[2:])

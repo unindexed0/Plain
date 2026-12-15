@@ -40,6 +40,7 @@ Usage:
     plain deploy FILE user@host     install a site as a systemd service and check its health
     plain test  [FILE|DIR]        run app or function tests with fresh state for each case
     plain test  FILE --fixtures JSON  run one test file with isolated fixtures
+    plain test  FILE --update-snapshot NAME  refresh one named screen snapshot
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
     plain check FILE [--strict] [--json]       only check the program, build nothing
     plain ir    FILE                print the LLVM IR
@@ -239,7 +240,12 @@ fn main() {
     if cmd == "test" {
         if std::path::Path::new(path).is_dir() {
             if args.len() > 2 {
-                report(EngError::new("Project test accepts no file options. Use --fixtures with one file.", 0, path));
+                let option = if args[2..].iter().any(|arg| arg == "--update-snapshot") {
+                    "--update-snapshot"
+                } else {
+                    "--fixtures"
+                };
+                report(EngError::new(format!("Project test accepts no file options. Use {option} with one file."), 0, path));
             }
             exit(if project_tests::run(std::path::Path::new(path)) { 0 } else { 1 });
         }

@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 
 from .errors import EngError
 from .fixtures import seeded
+from .test_snapshots import Snapshots, valid as valid_snapshot
 from .syntax import split_sentences, tokenize
 
 
@@ -93,6 +94,17 @@ def read_step(t, s):
         return Step("popup", s.line, t[-1].value)
     if len(t) == 6 and words(t[:5], "expect", "the", "screen", "to", "show") and t[-1].kind == "STR":
         return Step("screen", s.line, t[-1].value)
+    text_snapshot = len(t) == 7 and words(t[:6], "expect", "the", "screen", "to", "match", "snapshot")
+    html_snapshot = len(t) == 8 and words(t[:7], "expect", "the", "screen", "html", "to", "match", "snapshot")
+    if (text_snapshot or html_snapshot) and t[-1].kind == "STR":
+        if not valid_snapshot(t[-1].value):
+            raise EngError("Use a simple snapshot name (ASCII letters, digits, underscores or hyphens).", s.line, s.file)
+        return Step("snapshot", s.line, t[-1].value, "html" if html_snapshot else "txt")
+    if (len(t) == 9 and words(t[:3], "expect", "json", "at") and t[3].kind == "STR"
+            and words(t[4:8], "to", "match", "the", "snapshot") and t[8].kind == "STR"):
+        if not valid_snapshot(t[8].value):
+            raise EngError("Use a simple snapshot name (ASCII letters, digits, underscores or hyphens).", s.line, s.file)
+        return Step("json_snapshot", s.line, t[8].value, t[3].value)
     if words(t[:1], "expect"):
         depth = 0
         for i in range(1, len(t) - 2):
@@ -190,7 +202,7 @@ def equal_values(a, b):
     return a == b
 
 
-def perform(visitor, case, index):
+def perform(visitor, case, index, snapshots):
     from .app import slug
 
     pending = {}
@@ -216,10 +228,23 @@ def perform(visitor, case, index):
                 got = html.unescape(popup[1]) if popup else ""
                 if not popup or got != step.value:
                     raise ValueError(f"Expected popup {describe(step.value)}, got {describe(got) if popup else 'no popup'}.")
-            elif step.kind == "screen":
-                main = visitor.page.partition("<main>")[2].partition("</main>")[0]
+            elif step.kind == "json_snapshot":
+                _, body = visitor.request(step.other)
+                snapshots.check(step.value, body, "json")
+            elif step.kind in ("screen", "snapshot"):
+                main, end, _ = visitor.page.partition("<main>")[2].partition("</main>")
                 shown = " ".join(html.unescape(re.sub(r"<[^>]*>", " ", main)).split())
-                if step.value not in shown:
+                if step.kind == "snapshot":
+                    if step.other == "html":
+                        if not end or not main:
+                            raise ValueError("The screen did not send a main HTML element.")
+                        # Exclude document metadata and replace only the server's ephemeral CSRF value.
+                        marker = f'name="_csrf" value="{visitor.token}"'
+                        content = main.replace(marker, 'name="_csrf" value="[csrf]"', 1) if visitor.token else main
+                        snapshots.check(step.value, "<main>" + content + "</main>\n", "html")
+                    else:
+                        snapshots.check(step.value, shown + "\n")
+                elif step.value not in shown:
                     raise ValueError(f"Expected the screen to show {describe(step.value)}, got {describe(shown)}.")
             else:
                 _, result = visitor.request(f"/__plain_test/{index}/{j}")
@@ -263,14 +288,18 @@ def site_address(process):
     return ready, reader
 
 
-def run_tests(source, path, compile_source, fixtures=()):
+def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None):
     from .app import is_screen_header
 
     code, cases = split_tests(split_sentences(source, path))
+    names = [step.value for case in cases for step in case.steps if step.kind in ("snapshot", "json_snapshot")]
+    snapshots = Snapshots(path, update_snapshot, names)
     if not cases:
         print("No tests found.")
         return 0
     if not any(is_screen_header(s.text) for s in code):
+        if names:
+            raise EngError("Screen snapshots require an app with screens.", 0, path)
         from .unit_tests import run_units
         return run_units(source, path, cases, compile_source, fixtures)
     for case in cases:
@@ -307,7 +336,7 @@ def run_tests(source, path, compile_source, fixtures=()):
                 else:
                     visitor = Visitor(int(startup.rsplit(":", 1)[-1]))
                     visitor.open("/")
-                    problem = perform(visitor, case, i)
+                    problem = perform(visitor, case, i, snapshots)
             except (OSError, ValueError, http.client.HTTPException) as err:
                 problem = f"line {case.line}: {err}"
             finally:
@@ -319,5 +348,10 @@ def run_tests(source, path, compile_source, fixtures=()):
         if problem:
             print(f"  {problem}")
             failed += 1
+    if not failed:
+        try:
+            snapshots.save()
+        except (OSError, ValueError) as err:
+            raise EngError(str(err), 0, path) from None
     print(f"{len(cases)} tests, {len(cases) - failed} passed, {failed} failed.")
     return int(failed > 0)

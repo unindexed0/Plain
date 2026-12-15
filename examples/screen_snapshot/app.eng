@@ -1,0 +1,11 @@
+on the "Home" screen
+  show a heading "Fresh".
+that's all.
+on the "Other" screen
+  show a heading "Unrelated".
+that's all.
+test "Home snapshot": expect the screen to match snapshot "home".
+test "Other snapshot"
+  open the "Other" screen.
+  expect the screen to match snapshot "other".
+that's all.

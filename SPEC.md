@@ -1829,6 +1829,28 @@ Use synthetic data only, up to 4096 UTF-8 bytes per file.
 
 #### Apps
 
+To check a screen's visible main text, write
+`expect the screen to match snapshot "home".` in an app test.
+This compares whitespace-normalized screen text and one final newline with
+`home.snapshot.txt` beside the source. Use
+`expect the screen HTML to match snapshot "home".` to compare the rendered
+`<main>…</main>` fragment (plus a final newline) with `home.snapshot.html`.
+Only the server-generated form token is replaced with `[csrf]`; document metadata
+and scripts outside the fragment are excluded. For a JSON response, write
+`expect JSON at "/items" to match the snapshot "items".` The runner sends a
+GET to the app under test over loopback and compares the JSON body with
+`items.snapshot.json`. Object keys are sorted recursively and insignificant
+whitespace is ignored; array order matters. This checks the body, not its
+Content-Type header. Names within a test file must be unique across formats,
+ignoring case. Give tests in the same directory different names when they need
+independently updated snapshots.
+A mismatch shows the expected and actual content and leaves all
+files untouched. Use `plain test app.eng --update-snapshot home` to create or
+refresh exactly one named snapshot, only if the rest of the suite passes.
+Names use 1–60 ASCII letters, digits, underscores, or hyphens, except reserved
+device names (CON, PRN, AUX, NUL, COM0–COM9, LPT0–LPT9). Snapshot files
+may be at most 1 MiB. See `examples/screen_snapshot`.
+
 Write a group `test "A visitor can save"` with action and expectation sentences, followed by
 `that's all.`. A test on one line starts with `test "Empty is refused":`.
 

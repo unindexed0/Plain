@@ -79,3 +79,29 @@ class ProjectRun(unittest.TestCase):
                         self.assertNotIn("Ignored", out)
                         self.assertNotIn("no_tests.eng", out)
                         self.assertIn(f"3 test files, {3 - int(bad)} passed, {int(bad)} failed.", out)
+
+    def test_named_update_requires_explicit_file(self):
+        import subprocess
+        import sys
+
+        repo = Path(__file__).resolve().parents[1]
+        commands = [[sys.executable, str(repo / "engc.py")]]
+        native = repo / "compiler-rs/target/release/plain"
+        if native.is_file():
+            commands.append([str(native)])
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            original = b"Unchanged\n"
+            (root / "sample.snapshot.txt").write_bytes(original)
+            (root / "demo.eng").write_text(
+                'on the "Home" screen\n  show a heading "New".\nthat\'s all.\n'
+                'test "Demo": expect the screen to match snapshot "sample".\n', encoding="utf-8",
+            )
+            for command in commands:
+                with self.subTest(command=command):
+                    result = subprocess.run([*command, "test", ".", "--update-snapshot", "sample"],
+                                            cwd=root, capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertIn("Use --update-snapshot with one file", result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertEqual((root / "sample.snapshot.txt").read_bytes(), original)
