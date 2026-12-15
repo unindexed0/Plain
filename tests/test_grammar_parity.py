@@ -129,6 +129,29 @@ class GrammarParity(unittest.TestCase):
             self.assertEqual(saved["reason"][0], "core")
             self.assertNotEqual(saved["reference"], saved["native"])
 
+    def test_reduced_diagnostic_mismatch_preserves_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "case.eng"
+
+            def injected(text):
+                report, core = reference(path, text)
+                other = dict(report)
+                if not report["ok"] and '"prnit"' in report["message"]:
+                    other["message"] = 'Injected diagnostic difference for "prnit".'
+                return (report, core), (other, core)
+
+            source = 'say 12.\nprnit "Hello".\nsay 34.'
+            dest = regression(source, injected, tmp, 311, 5)
+            short = (dest / "case.eng").read_text(encoding="utf-8")
+            self.assertEqual(short, 'prnit "Hello".')
+            saved = json.loads((dest / "case.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["reason"], ["check", False, False, False, False])
+            left, right = saved["reference"][0], saved["native"][0]
+            self.assertEqual(left["line"], 1)
+            self.assertEqual(left, reference(path, short)[0])
+            self.assertEqual(left, dict(right, message=left["message"]))
+            self.assertNotEqual(left["message"], right["message"])
+
     @unittest.skipUnless(PLAIN.is_file(), "build plain or set PLAIN_GRAMMAR_BIN")
     def test_seeded_parity(self):
         seed = int(os.environ.get("PLAIN_GRAMMAR_SEED", "311"))
