@@ -462,7 +462,7 @@ fn parse_kind_decl(sentence: &Sentence, lx: &Lexicon, kinds: &mut [KindInfo]) ->
             id: Cell::new(0),
             line: sentence.line,
             file: sentence.file.clone(),
-            raw_specs: vec![],
+            required_fields: RefCell::new(vec![]), raw_specs: vec![],
             field_specs: RefCell::new(IndexMap::new()),
             parent: String::new(),
             members,
@@ -516,7 +516,7 @@ fn parse_kind_decl(sentence: &Sentence, lx: &Lexicon, kinds: &mut [KindInfo]) ->
         id: Cell::new(0),
         line: sentence.line,
         file: sentence.file.clone(),
-        raw_specs: specs,
+        required_fields: RefCell::new(vec![]), raw_specs: specs,
         field_specs: RefCell::new(IndexMap::new()),
         parent,
         members: vec![],
@@ -668,7 +668,16 @@ fn spec_of(toks: &[Tok], kinds: &Kinds) -> Option<Spec> {
 fn resolve_field_specs(kinds: &Kinds) -> Res<()> {
     for k in kinds.by_name.values() {
         for (key, raw) in &k.raw_specs {
-            match spec_of(raw, kinds) {
+            let spec = spec_of(raw, kinds).or_else(|| {
+                if raw.len() > 1 && raw[0].is_word(&["required"]) {
+                    let inner = spec_of(&raw[1..], kinds)?;
+                    k.required_fields.borrow_mut().push(key.clone());
+                    Some(inner)
+                } else {
+                    None
+                }
+            });
+            match spec {
                 Some(spec) => {
                     k.field_specs.borrow_mut().insert(key.clone(), spec);
                 }
@@ -4188,7 +4197,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
             id: Cell::new(0),
             line: 0,
             file: String::new(),
-            raw_specs: vec![],
+            required_fields: RefCell::new(vec![]), raw_specs: vec![],
             field_specs: RefCell::new(IndexMap::new()),
             parent: String::new(),
             members: vec![],
@@ -4207,7 +4216,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
             field_display: fields.iter().map(|name| (name.clone(), name.clone())).collect(),
             field_specs: RefCell::new(fields.iter().map(|name| (name.clone(), if name == "size" { Spec::Int } else { Spec::Text })).collect()),
             own: vec![], fields, id: Cell::new(0), line: 0, file: String::new(),
-            raw_specs: vec![], parent: String::new(), members: vec![],
+            required_fields: RefCell::new(vec![]), raw_specs: vec![], parent: String::new(), members: vec![],
         });
     }
     resolve_inheritance(&mut decls)?;

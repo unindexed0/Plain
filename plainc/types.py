@@ -605,6 +605,9 @@ class Checker:
                 self.fail(f'A {e.kind.name} is either {english_choices(e.kind.members)}, so make one of those, for '
                           f'example: a new {first}.')
             fields = self.kind_fields[e.kind.name]
+            for key in e.kind.fields:
+                if key in e.kind.required_fields and not any(name == key for name, _ in e.inits):
+                    self.fail(f'To make a new {e.kind.name}, give the required field "{e.kind.field_display[key]}".')
             for key, x in e.inits:
                 self.flow(self.expr(x), fields[key],
                           lambda s, d, key=key: f'The {e.kind.field_display[key]} of a {e.kind.name} holds '

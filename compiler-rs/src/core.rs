@@ -276,6 +276,7 @@ pub struct KindInfo {
     pub id: Cell<usize>,
     pub line: u32,
     pub file: String,
+    pub required_fields: RefCell<Vec<String>>,
     pub raw_specs: Vec<(String, Vec<Tok>)>,       // types written in brackets, before they are resolved
     pub field_specs: RefCell<IndexMap<String, Spec>>,
     pub parent: String,                           // "a dog is a kind of animal": the kind it is a kind of

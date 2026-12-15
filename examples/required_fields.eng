@@ -1,0 +1,3 @@
+an order has an address (required text) and a courier (text).
+set sale to a new order with address "Park Lane".
+say the address of sale.

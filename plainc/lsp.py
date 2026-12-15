@@ -59,6 +59,44 @@ class Server:
         import engc
         return engc.compile_source(self.docs[uri], path_of(uri))
 
+    def quickfix(self, uri, selection):
+        """Only edit an unambiguous sentence head that fixes the current document."""
+        import engc
+        from .syntax import split_sentences
+        path = path_of(uri)
+        try:
+            self.compile(uri)
+            return []
+        except EngError as error:
+            if error.more or not error.line or (error.file and os.path.abspath(error.file) != os.path.abspath(path)):
+                return []
+            line = error.line - 1
+            parts = error.message.split('"')
+        if len(parts) != 5 or parts[::2] != ["I don't know the word ", ". Did you mean ", "?"]:
+            return []
+        old, new = parts[1], parts[3]
+        if not all(word.isascii() and word.isalpha() for word in (old, new)):
+            return []
+        lines = self.docs[uri].split("\n")
+        if line >= len(lines):
+            return []
+        raw = lines[line]
+        heads = [s.text for s in split_sentences(raw) if s.text.split()[0] == old]
+        if len(heads) != 1 or raw.count(heads[0]) != 1:
+            return []
+        i = raw.index(heads[0])
+        start = len(raw[:i].encode("utf-16-le")) // 2
+        end = start + len(old)
+        lo, hi = selection.get("start", {}), selection.get("end", {})
+        if ((line, end) < (lo.get("line", 0), lo.get("character", 0)) or
+                (line, start) > (hi.get("line", line), hi.get("character", end))):
+            return []
+        lines[line] = raw[:i] + new + raw[i + len(old):]
+        engc.compile_source("\n".join(lines), path)
+        edit = {"range": {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}},
+                "newText": new}
+        return [{"title": f'Replace "{old}" with "{new}"', "kind": "quickfix", "edit": {"changes": {uri: [edit]}}}]
+
     def diagnose(self, uri):
         found = []
         try:
@@ -71,7 +109,7 @@ class Server:
                     line, msg = 0, where + e.message
                 else:
                     line, msg = max((e.line or 1) - 1, 0), e.message
-                end = len(lines[line]) if line < len(lines) else 0
+                end = len(lines[line].rstrip("\r").encode("utf-16-le")) // 2 if line < len(lines) else 0
                 found.append({"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": end}},
                               "severity": 1, "source": "plain", "message": msg})
         except RecursionError:
@@ -136,7 +174,7 @@ class Server:
         method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
         result = None
         if method == "initialize":
-            result = {"capabilities": {"textDocumentSync": 1, "hoverProvider": True, "completionProvider": {}},
+            result = {"capabilities": {"textDocumentSync": 1, "codeActionProvider": True, "hoverProvider": True, "completionProvider": {}},
                       "serverInfo": {"name": "plain"}}
         elif method in ("textDocument/didOpen", "textDocument/didChange"):
             doc = params["textDocument"]
@@ -147,6 +185,14 @@ class Server:
             uri = params["textDocument"]["uri"]
             self.docs.pop(uri, None)
             self.notify("textDocument/publishDiagnostics", {"uri": uri, "diagnostics": []})
+        elif method == "textDocument/codeAction":
+            uri = params["textDocument"]["uri"]
+            result = []
+            if uri in self.docs and "quickfix" in params.get("context", {}).get("only", ["quickfix"]):
+                try:
+                    result = self.quickfix(uri, params.get("range", {}))
+                except (EngError, RecursionError):
+                    pass
         elif method == "textDocument/completion":
             uri = params["textDocument"]["uri"]
             if uri in self.docs:

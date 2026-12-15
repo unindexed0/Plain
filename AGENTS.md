@@ -373,6 +373,8 @@ set copy to data as a book.
 say the title of copy.
 ```
 
+Write `an order has an address (required text).` to require an explicit address in every `a new order` constructor, including constructors of derived kinds. Only omitted ordinary fields get defaults. This checks presence, not non-nullness; JSON decoding is unchanged.
+
 `fetch "https://…" into page.` reads a page; `send x to "https://…"` posts JSON.
 Either can end with `, waiting at most 5 seconds, trying 3 times`.
 Send a credential with `, with the header "Authorization" set to the setting "API_KEY"`. Set the variable in

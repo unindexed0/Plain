@@ -325,6 +325,44 @@ impl Editor {
         compile_source(&self.docs[uri], &path_of(uri))
     }
 
+    // Only edit an unambiguous sentence head that fixes the current document.
+    fn quickfix(&self, uri: &str, selection: &Value) -> Option<Value> {
+        let path = path_of(uri);
+        let error = self.compile(uri).err()?;
+        if !error.more.is_empty() || (!error.file.is_empty() && crate::parser::abspath(&error.file) != crate::parser::abspath(&path)) {
+            return None;
+        }
+        let line = error.line.checked_sub(1)? as usize;
+        let parts: Vec<_> = error.message.split('"').collect();
+        let ["I don't know the word ", old, ". Did you mean ", new, "?"] = parts.as_slice() else { return None };
+        let (old, new) = (*old, *new);
+        if ![old, new].iter().all(|word| !word.is_empty() && word.bytes().all(|c| c.is_ascii_alphabetic())) {
+            return None;
+        }
+        let mut lines: Vec<_> = self.docs[uri].split('\n').collect();
+        let raw = *lines.get(line)?;
+        let mut heads = syntax::split_sentences(raw, &path).ok()?.into_iter().filter(|s| s.text.split_whitespace().next() == Some(old));
+        let head = heads.next()?.text;
+        let i = raw.find(&head)?;
+        if heads.next().is_some() || raw.rfind(&head)? != i {
+            return None;
+        }
+        let start = raw[..i].encode_utf16().count();
+        let end = start + old.len();
+        let position = |key: &str, l: usize, c: usize| {
+            (selection[key]["line"].as_u64().map_or(l, |v| v as usize), selection[key]["character"].as_u64().map_or(c, |v| v as usize))
+        };
+        if (line, end) < position("start", 0, 0) || (line, start) > position("end", line, end) {
+            return None;
+        }
+        let fixed = format!("{}{}{}", &raw[..i], new, &raw[i + old.len()..]);
+        lines[line] = &fixed;
+        compile_source(&lines.join("\n"), &path).ok()?;
+        let edit = json!({"range": {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}},
+                          "newText": new});
+        Some(json!({"title": format!("Replace \"{}\" with \"{}\"", old, new), "kind": "quickfix", "edit": {"changes": {(uri): [edit]}}}))
+    }
+
     fn diagnose(&self, uri: &str, out: &mut impl Write) {
         let mut found = Vec::new();
         if let Err(first) = self.compile(uri) {
@@ -338,7 +376,7 @@ impl Editor {
                 } else {
                     ((e.line.max(1) - 1) as usize, e.message.clone())
                 };
-                let end = lines.get(line).map(|l| l.chars().count()).unwrap_or(0);
+                let end = lines.get(line).map(|l| l.trim_end_matches('\r').encode_utf16().count()).unwrap_or(0);
                 found.push(json!({"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": end}},
                                   "severity": 1, "source": "plain", "message": msg}));
             }
@@ -441,7 +479,7 @@ pub fn lsp() {
         let mut result = Value::Null;
         match method.as_str() {
             "initialize" => {
-                result = json!({"capabilities": {"textDocumentSync": 1, "hoverProvider": true, "completionProvider": {}},
+                result = json!({"capabilities": {"textDocumentSync": 1, "codeActionProvider": true, "hoverProvider": true, "completionProvider": {}},
                                 "serverInfo": {"name": "plain"}});
             }
             "textDocument/didOpen" | "textDocument/didChange" => {
@@ -459,6 +497,15 @@ pub fn lsp() {
                 ed.docs.shift_remove(&uri);
                 write_message(&mut out, &json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
                                                "params": {"uri": uri, "diagnostics": []}}));
+            }
+            "textDocument/codeAction" => {
+                let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
+                result = json!([]);
+                if ed.docs.contains_key(uri) && params["context"]["only"].as_array().map_or(true, |a| a.iter().any(|v| v == "quickfix")) {
+                    if let Some(fix) = ed.quickfix(uri, &params["range"]) {
+                        result = json!([fix]);
+                    }
+                }
             }
             "textDocument/completion" => {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("");

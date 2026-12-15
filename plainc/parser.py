@@ -446,6 +446,10 @@ def resolve_field_specs(kinds):
             if isinstance(raw, tuple):
                 continue
             spec = spec_of(raw, kinds)
+            if spec is None and len(raw) > 1 and is_word(raw[0], "required"):
+                spec = spec_of(raw[1:], kinds)
+                if spec is not None:
+                    k.required_fields.add(key)
             if spec is None:
                 raise EngError(f'I don\'t know the type "{show(raw)}". Use number, decimal, text, yes/no, '
                                f'the name of a kind, or "a list of ..." and "a table of ...".', k.line, k.file)

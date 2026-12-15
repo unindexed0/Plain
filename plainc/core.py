@@ -142,6 +142,7 @@ class KindInfo:
     field_specs: dict = field(default_factory=dict)   # key -> type written in brackets, or a kind's name
     parent: str = ""          # "a dog is a kind of animal": the kind it is a kind of
     own: list = field(default_factory=list)   # the fields written for this kind itself
+    required_fields: set = field(default_factory=set)
     members: list = field(default_factory=list)   # "a shape is either a circle or a square": circle, square
 
 @dataclass(eq=False)

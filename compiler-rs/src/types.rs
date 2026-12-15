@@ -1148,6 +1148,13 @@ impl Checker {
                 }
                 self.ensure_kind(&kind.name);
                 let fields = self.kind_fields[&kind.name].clone();
+                for key in &kind.fields {
+                    if kind.required_fields.borrow().contains(key) && !inits.iter().any(|(name, _)| name == key) {
+                        return self.fail(format!(
+                            "To make a new {}, give the required field \"{}\".", kind.name, kind.field_display[key]
+                        ));
+                    }
+                }
                 for (key, x) in inits {
                     let t = self.expr(x)?;
                     let (kind2, key2) = (kind.clone(), key.clone());

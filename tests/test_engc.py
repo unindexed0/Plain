@@ -2776,19 +2776,7 @@ class Tools(unittest.TestCase):
         self.assertIn("name? hi Ana", replies[4]["content"][0]["text"])
         self.assertIn("stopped after 1 seconds", replies[5]["content"][0]["text"])
 
-    def test_language_server(self):
-        import json
-        uri = "file://" + os.path.join(BUILD, "lsp.eng")
-        msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-                {"jsonrpc": "2.0", "method": "textDocument/didOpen",
-                 "params": {"textDocument": {"uri": uri, "text": "set x to 5.\nsay x plus 1 times 2.\n"}}},
-                {"jsonrpc": "2.0", "method": "textDocument/didChange",
-                 "params": {"textDocument": {"uri": uri}, "contentChanges": [{"text": "set x to 5.\nsay x plus (1 times 2).\n"}]}},
-                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
-                 "params": {"textDocument": {"uri": uri}, "position": {"line": 1, "character": 0}}},
-                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion",
-                 "params": {"textDocument": {"uri": uri}, "position": {"line": 1, "character": 0}}},
-                {"jsonrpc": "2.0", "id": 3, "method": "shutdown"}, {"jsonrpc": "2.0", "method": "exit"}]
+    def lsp_replies(self, msgs):
         servers = [[sys.executable, os.path.join(ROOT, "engc.py"), "lsp"]] + ([[PLAIN_RS, "lsp"]]
                                                                            if os.path.exists(PLAIN_RS) else [])
         answers = []
@@ -2803,7 +2791,53 @@ class Tools(unittest.TestCase):
             answers.append(got)
         for other in answers[1:]:        # plain lsp answers as engc.py lsp does
             self.assertEqual(other, answers[0])
-        got = answers[0]
+        return answers[0]
+
+    def test_verified_word_quickfix(self):
+        uri = "file://" + os.path.join(BUILD, "word.eng")
+        cases = [('prnit "Hi".', 0), ('say "😀". prnit "prnit".', 10),
+                 ('prnit 1 plus 2 times 3.', None), ('say "prnit".', None),
+                 ('prnit "Hi". prnit "Bye".', None)]
+        msgs = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}]
+        for k, (text, _) in enumerate(cases, 1):
+            msgs += [{"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                      "params": {"textDocument": {"uri": uri, "text": text}}},
+                     {"jsonrpc": "2.0", "id": k, "method": "textDocument/codeAction",
+                      "params": {"textDocument": {"uri": uri}, "context": {"diagnostics": []},
+                                 "range": {"start": {"line": 0, "character": 0},
+                                           "end": {"line": 0, "character": len(text.encode("utf-16-le")) // 2}}}},
+                     {"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri}}}]
+        msgs.append({"jsonrpc": "2.0", "method": "exit"})
+        replies = {m["id"]: m["result"] for m in self.lsp_replies(msgs) if "id" in m}
+        self.assertTrue(replies[0]["capabilities"]["codeActionProvider"])
+        for k, (text, start) in enumerate(cases, 1):
+            if start is None:
+                self.assertEqual(replies[k], [])
+                continue
+            action, = replies[k]
+            self.assertEqual(action["kind"], "quickfix")
+            edit, = action["edit"]["changes"][uri]
+            self.assertEqual(edit, {"newText": "print", "range": {"start": {"line": 0, "character": start},
+                                                                "end": {"line": 0, "character": start + 5}}})
+            raw = text.encode("utf-16-le")
+            fixed = (raw[:2 * start] + edit["newText"].encode("utf-16-le") + raw[2 * (start + 5):]).decode("utf-16-le")
+            self.assertEqual(fixed, text.replace("prnit", "print", 1))
+            engc.compile_source(fixed)
+
+    def test_language_server(self):
+        import json
+        uri = "file://" + os.path.join(BUILD, "lsp.eng")
+        msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                 "params": {"textDocument": {"uri": uri, "text": "set x to 5.\nsay x plus 1 times 2.\n"}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didChange",
+                 "params": {"textDocument": {"uri": uri}, "contentChanges": [{"text": "set x to 5.\nsay x plus (1 times 2).\n"}]}},
+                {"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover",
+                 "params": {"textDocument": {"uri": uri}, "position": {"line": 1, "character": 0}}},
+                {"jsonrpc": "2.0", "id": 4, "method": "textDocument/completion",
+                 "params": {"textDocument": {"uri": uri}, "position": {"line": 1, "character": 0}}},
+                {"jsonrpc": "2.0", "id": 3, "method": "shutdown"}, {"jsonrpc": "2.0", "method": "exit"}]
+        got = self.lsp_replies(msgs)
         diags = [m["params"]["diagnostics"] for m in got if m.get("method") == "textDocument/publishDiagnostics"]
         self.assertEqual(len(diags), 2)
         self.assertEqual(diags[0][0]["range"]["start"]["line"], 1)

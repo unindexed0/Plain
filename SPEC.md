@@ -576,7 +576,8 @@ say dune.                                       → book (title: Dune, author: F
 
 - A kind is described with `a`, `an`, `every` or `each`, the kind's name and `has`. Fields are listed with commas and `and`; `some` before a field's name is dropped (`some notes` is the field `notes`).
 - The types of fields come from use, as for names. A type can be written in brackets after a field: `number`, `decimal`, `exact number`, `text`, `yes/no`, a kind's name, `a list of …`, `a table of …`. A field named like a kind (`a weather has … and a place`, when there is a kind `place`) has that kind. A written type is needed when a field is only read, for example from JSON.
-- `a new book` makes a thing whose fields are all the zero of their type. After `with` come the first values: `with title "Dune" and year 1965`.
+- Write `an order has an address (required text).` to require an explicit address in every `a new order` constructor, including constructors of derived kinds. Only omitted ordinary fields get defaults. This checks presence, not non-nullness; JSON decoding is unchanged. A valid existing type spelling takes precedence over the marker.
+- `a new book` makes a thing whose omitted ordinary fields start at the zero of their type. After `with` come the first values: `with title "Dune" and year 1965`.
 - `the title of dune` and `dune's title` are the same. If `X of Y` fits both a field and a table, it is an ambiguity error.
 - `is` for things compares whether they are the same thing. `nothing` is an empty reference: `if the next of node is nothing`. Reading a field of `nothing` is the runtime error `There is no node here: it is nothing.`
 - When printing, things inside things are shortened after three levels: `node (value: 1, next: node (...))`.
