@@ -28,6 +28,27 @@ class CpuProfile(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             return proc
 
+    def test_clock_failure_reports_unavailable_without_changing_program_result(self):
+        fixture = Path(__file__).with_name("cpu_profile_clock.c")
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "clock"
+            subprocess.run(["clang", "-O2", fixture, ROOT / "runtime/cpu_profile.c",
+                            "-Wl,--wrap=clock_gettime", "-o", output],
+                           check=True, timeout=20, capture_output=True)
+            for phase in ("control", "startup", "after-sample"):
+                with self.subTest(phase=phase):
+                    result = subprocess.run([output, phase], capture_output=True, text=True, timeout=5)
+                    self.assertEqual((result.returncode, result.stdout), (7, "Program result\n"))
+                    lines = result.stderr.splitlines()
+                    self.assertEqual(lines[0], "Program diagnostic")
+                    if phase == "control":
+                        self.assertTrue(lines[1].endswith("300 ns, 3 samples"), lines)
+                        self.assertTrue(any("task.eng:3 " in line for line in lines[2:]))
+                    else:
+                        self.assertEqual(lines[1:], [
+                            "CPU profile unavailable: main-thread clock could not be read."
+                        ])
+
     def test_compute_and_wait(self):
         for tool in TOOLS:
             durations = []
