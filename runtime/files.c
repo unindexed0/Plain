@@ -1,4 +1,4 @@
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__wasi__)
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -45,7 +45,7 @@ void pl_file_delete(const char *path) {
 /* Stage beside the destination. link never replaces an existing entry.
  * Close everything before pl_fail_kind can unwind to a Plain handler. */
 void pl_file_copy(const char *src, const char *dst, int64_t size, int64_t limit) {
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__wasi__)
     if (size > 0 && size <= 1048576 && limit >= 0) {
         FILE *in = fopen(nz(src), "rb");
         dst = nz(dst);
