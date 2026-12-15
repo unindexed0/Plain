@@ -2008,6 +2008,11 @@ class Parser:
                 span = self.authored_span(toks[:times + 1], origins)
                 if span is not None:
                     node.authored_repeat = span
+            elif origins is not None and isinstance(node, While) and toks[1].kind == "UNTIL":
+                cut = next(iter(top_positions(toks, ("COMMA",))), len(toks))
+                span = self.authored_span(toks[:cut], origins)
+                if span is not None:
+                    node.authored_until = span
             return node
         if k == "KEEP":
             stop = next((i for i, t in enumerate(toks) if t.kind in ("UNTIL", "WHILE")), None)

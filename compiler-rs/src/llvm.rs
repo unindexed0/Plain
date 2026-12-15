@@ -1843,6 +1843,7 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::While { cond, body } => {
+                self.cover_full_statement(s, TraceArm::Until);
                 let (c_l, b, done) = (self.label("while.cond"), self.label("while.body"), self.label("while.end"));
                 self.start(&c_l);
                 let c = self.expr(cond)?;
@@ -3120,6 +3121,7 @@ pub(crate) enum TraceArm {
     Fail,
     Repeat,
     ForEach,
+    Until,
 }
 
 #[derive(Clone, Copy)]
@@ -3145,6 +3147,7 @@ impl TraceArm {
             Self::Fail => "fail",
             Self::Repeat => "repeat",
             Self::ForEach => "for_each",
+            Self::Until => "until",
         }
     }
 }

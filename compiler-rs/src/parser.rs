@@ -3343,15 +3343,20 @@ impl<'a> Parser<'a> {
         }
         if k == "REPEAT" {
             let statement = self.repeat(toks)?;
-            // A counted loop is an authored entry at its header, not at the
-            // comma-separated body. PRINT lowering and UNTIL do not qualify.
-            if matches!(statement.k, St::Repeat { .. }) {
-                if let Some(span) = origins.and_then(|o| {
-                    let times = toks.iter().find(|token| token.kind == "TIMES")?;
-                    o.authored_span(toks.first()?, times)
-                }) {
-                    crate::core::return_sites::record(&statement, span);
-                }
+            // Use the selected explicit loop grammar, and stop at its header.
+            // WHILE and KEEP share the lowered While shape but not this role.
+            if let Some(span) = origins.and_then(|o| {
+                let end = match &statement.k {
+                    St::Repeat { .. } => toks.iter().find(|token| token.kind == "TIMES")?,
+                    St::While { .. } if toks.get(1).is_some_and(|token| token.kind == "UNTIL") => {
+                        let cut = top_positions(toks, &["COMMA"]).first().copied().unwrap_or(toks.len());
+                        toks.get(cut.checked_sub(1)?)?
+                    }
+                    _ => return None,
+                };
+                o.authored_span(toks.first()?, end)
+            }) {
+                crate::core::return_sites::record(&statement, span);
             }
             return Ok(Node::Stmt(statement));
         }

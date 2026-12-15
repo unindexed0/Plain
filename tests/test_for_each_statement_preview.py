@@ -1,4 +1,4 @@
-"""Direct FOR EACH headers, not UNTIL or comprehension-generated loops."""
+"""Direct FOR EACH headers, and UNTIL, not comprehension-generated loops."""
 import json
 import os
 from pathlib import Path
@@ -100,6 +100,7 @@ class ForEachStatementPreview(unittest.TestCase):
                     point([5, 5, 5, 19], "else", other),
                     point([5, 5, 5, 19], "then", then),
                     point([5, 21, 5, 46], "assign", then),
+                    point([7, 3, 7, 71], "until", True),
                     point([8, 5, 8, 30], "assign", until),
                     point([10, 3, 10, 18], "return", True),
                 ]

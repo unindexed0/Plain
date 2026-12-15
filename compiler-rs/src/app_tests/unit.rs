@@ -850,3 +850,69 @@ for every entry in "g", say entry.
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_until_preview_reports_header_without_lowered_or_generated_loops() {
+    use crate::core::{clone_body, return_sites, walk, AuthoredSpan, St};
+    use crate::syntax::split_sentences;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("until-preview");
+    let local = dir.join("local.eng");
+    let main = dir.join("main.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&local, r#"to find tally of a number
+  set count to the number.
+  do the following until count is at least 2
+    set count to count plus 1.
+  that's all.
+  give back count.
+that's all.
+"#).unwrap();
+    let source = r#"use "local.eng".
+test "Already done": expect tally of 2 to be 2.
+test "Must iterate": expect tally of 0 to be 2.
+"#;
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    return_sites::scoped(|| {
+        let probe = r#"set count to 0.
+say "α". do the following until count is 0, say "not visited".
+do the following while count is greater than 0, say "also not visited".
+keep doubling count until count is 0.
+do the following until count is 0, say "generated".
+"#;
+        let ordinary = crate::compile_source(probe, file).unwrap();
+        assert!(walk(&ordinary.prog).iter().all(|s| return_sites::lookup(s).is_none()));
+        let traced = crate::compile_with_authored_ifs(probe, file, crate::syntax::LEXICON_JSON, false, Some(4)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let loops = walk(&traced.prog).into_iter().filter(|s| matches!(s.k, St::While { .. })).collect::<Vec<_>>();
+        assert_eq!(loops.len(), 4);
+        for nodes in [&loops, &clone_body(&loops, "old", "new")] {
+            assert_eq!(return_sites::lookup(&nodes[0]), Some(AuthoredSpan { start: (2, 10), end: (2, 43) }));
+            assert!(nodes[1..].iter().all(|s| return_sites::lookup(s).is_none()));
+        }
+
+        for (cases, mode, entered) in [
+            (&cases[..1], llvm::CoveragePreview::Source, false),
+            (&cases[1..], llvm::CoveragePreview::Source, true),
+            (&cases[..1], llvm::CoveragePreview::Statement, false),
+            (&cases[..1], llvm::CoveragePreview::Return, false),
+        ] {
+            let mut capture = None;
+            assert!(run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), mode).unwrap());
+            let points = capture.unwrap();
+            let until = ("local.eng".into(), (3, 3), (3, 45), llvm::TraceArm::Until);
+            let body = ("local.eng".into(), (4, 5), (4, 30), llvm::TraceArm::Assign);
+            if matches!(mode, llvm::CoveragePreview::Return) {
+                assert!(points.keys().all(|(_, _, _, arm)| *arm == llvm::TraceArm::Return));
+            } else {
+                assert_eq!(points.get(&until), Some(&true));
+                assert_eq!(points.get(&body), Some(&entered));
+                assert_eq!(points.len(), 4); // two assignments, one UNTIL, one return; no synthetic IF arms
+            }
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -23,19 +23,19 @@ incomplete, discards partial points and causes a nonzero exit.
 This preview covers explicitly written returns in the entry file and its
 local modules, not generated statements, app tests, or other statements.
 
-To also report authored `say`/print statements, simple single-target
-`set NAME to VALUE` assignments, explicit list or table removals, direct
-`fail with` statements, counted `repeat N times` headers, and direct collection `for every` headers, use
-`--statement-coverage-preview` instead.
-It follows the same single-file and incomplete-run rules. Its format is
-`plain-statement-coverage-preview`, and its `statement` values are `print`,
-`assign`, `remove`, `fail`, `repeat`, `for_each`, and `return`. An authored
-loop of either supported kind is marked on header entry, even if its body
-runs zero times. A caught failure may count as
-a hit; an uncaught failure that stops a worker still makes the report
-incomplete. The return-only flag keeps its previous output. This does not
-cover numeric updates (such as `double`), special assignment forms, file
-removal, other loop headers or other statement types.
+Use `--statement-coverage-preview` to also report authored `say`/print,
+simple single-target `set NAME to VALUE`, explicit list or table removal,
+direct `fail with`, and headers of counted `repeat`, collection `for every`,
+and `repeat until`. A supported loop is marked on header entry even when
+its body runs zero times. A caught failure may count as a hit. An uncaught
+failure that stops a worker still makes the report incomplete.
+
+This option uses the same single-file and incomplete-run rules. Its format
+is `plain-statement-coverage-preview`. The `statement` values are `print`,
+`assign`, `remove`, `fail`, `repeat`, `for_each`, `until`, and `return`.
+Numeric updates (such as `double`), special assignment forms, file removal,
+other loop headers and other statement types are not covered. The return-only
+flag keeps its previous output.
 
 To see both explicitly authored `if` arms and the same selected statements
 in one screenless report, use `--source-coverage-preview`. Its version-2
