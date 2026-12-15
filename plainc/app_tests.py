@@ -302,6 +302,27 @@ def site_address(process):
     return ready, reader
 
 
+def literal_pair(source, cases, fixtures, update):
+    """Prove eligibility from every physical line, including all test bodies.
+
+    No imports, interpolation, expressions, handlers, storage, or snapshot state.
+    Fail closed even for harmless variations of this small source grammar.
+    """
+    if (os.getenv("PLAIN_LITERAL_SCREEN_WORKERS") != "2" or len(cases) < 2
+            or fixtures or update is not None):
+        return False
+    if any(step.kind not in ("open", "screen") for case in cases for step in case.steps):
+        return False
+    literal = r'"[A-Za-z0-9 _-]+"'
+    allowed = re.compile(
+        rf'on the {literal} screen|show a heading {literal}\.|test {literal}|'
+        rf'open the {literal} screen\.|expect the screen to show {literal}\.|'
+        r"that's all\."
+    )
+    return all(not line.strip(" \t") or allowed.fullmatch(line.strip(" \t"))
+               for line in source.split("\n"))
+
+
 def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *, mocks=None, app_trace=None):
     from .app import is_screen_header
 
@@ -346,17 +367,18 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
                "from plainc.app_tests import test_child; " + call, os.path.abspath(path), root]
     scope = nullcontext()
     authored_through = str(source.count("\n") + 1) if app_trace is not None else None
-    failed = 0
-    for i, case in enumerate(cases):
+
+    def execute(i, case):
         with (tempfile.TemporaryDirectory() if app_trace is not None else scope) as trace_dir, seeded(
                 "plain-test-", fixtures, path, case.line) as working, subprocess.Popen(
                 command if trace_dir is None else [*command, os.path.join(trace_dir, "trace.jsonl"), authored_through],
                 cwd=working, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 env=dict(os.environ, PORT="0", PLAIN_WEB_EXIT_AFTER="1000000", PLAIN_LOG_LEVEL="off"),
                 text=True) as proc:
-            ready, reader = site_address(proc)
+            reader = None
             completed = False
             try:
+                ready, reader = site_address(proc)
                 proc.stdin.write(executable)
                 proc.stdin.close()
                 try:
@@ -377,7 +399,8 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
                 if stopped_live:
                     proc.kill()
                 proc.wait()
-                reader.join()
+                if reader is not None:
+                    reader.join()
             if app_trace is not None:
                 from .app_coverage_trace import read_points
 
@@ -388,6 +411,30 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
                     except (OSError, ValueError, TypeError):
                         pass
                 app_trace(case.name, points)
+        return problem
+
+    def results():
+        if app_trace is not None or not literal_pair(source, cases, fixtures, update_snapshot):
+            for i, case in enumerate(cases):
+                yield case, execute(i, case)
+            return
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for start in range(0, len(cases), 2):
+                jobs = []
+                for i, case in enumerate(cases[start:start + 2], start):
+                    try:
+                        jobs.append((case, pool.submit(execute, i, case)))
+                    except (OSError, RuntimeError) as err:
+                        # Submission can enqueue before worker startup fails.
+                        # Leaving the pool waits for work that did start; never retry it.
+                        raise EngError(f"Could not submit a paired app test: {err}",
+                                       case.line, path) from err
+                for case, job in jobs:
+                    yield case, job.result()
+
+    failed = 0
+    for case, problem in results():
         print(f"{'FAIL' if problem else 'PASS'} {case.name}")
         if problem:
             print(f"  {problem}")

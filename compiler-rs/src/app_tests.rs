@@ -478,6 +478,21 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
     run_tests_with_trace(source, file, args, None)
 }
 
+// Keep the whole-source allowlist in lockstep with plainc.app_tests.literal_pair.
+fn literal_source(source: &str) -> bool {
+    source.replace("\r\n", "\n").replace('\r', "\n").split('\n').all(|line| {
+        let line = line.trim_matches([' ', '\t']);
+        if line.is_empty() || line == "that's all." { return true; }
+        let Some((prefix, rest)) = line.split_once('"') else { return false };
+        let Some((value, suffix)) = rest.split_once('"') else { return false };
+        !value.is_empty()
+            && value.bytes().all(|b| b.is_ascii_alphanumeric() || b" _-".contains(&b))
+            && matches!((prefix, suffix),
+                ("on the ", " screen") | ("show a heading ", ".") | ("test ", "")
+                | ("open the ", " screen.") | ("expect the screen to show ", "."))
+    })
+}
+
 fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Option<&mut AppTrace>) -> Result<bool, EngError> {
     if trace.is_some() && (!cfg!(target_os = "linux") || args.iter().any(|arg| matches!(arg.as_str(), "--property" | "--update-snapshot" | "--mock"))) {
         return Err(EngError::new("Internal app tracing needs Linux and does not support property runs, snapshot updates, or mocks.", 0, file));
@@ -531,6 +546,10 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
             return Err(EngError::new("Expected errors require a test without screens.", step.line, file));
         }
     }
+    let paired = trace.is_none() && std::env::var("PLAIN_LITERAL_SCREEN_WORKERS").as_deref() == Ok("2")
+            && cases.len() >= 2 && files.is_empty() && update.is_none()
+            && cases.iter().flat_map(|c| &c.steps).all(|s| matches!(s.action, Action::Open(_) | Action::Screen(_)))
+            && literal_source(source);
     let authored_through = trace.as_ref().map(|_| source.lines().count() as u32);
     let (source, locations) = executable_source(source, &cases);
     let mut program = if let Some(last_line) = authored_through {
@@ -563,7 +582,7 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
         let root = marker.as_ref().and_then(|_| std::fs::canonicalize(file).ok())
             .and_then(|file| file.parent().map(std::path::Path::to_path_buf));
         let mut failed = 0;
-        for (i, case) in cases.iter().enumerate() {
+        let execute = |i: usize, case: &Case, state: &mut snapshots::Snapshots<'_>, trace: Option<&mut AppTrace>| -> Result<_, EngError> {
             let working = dir.join(i.to_string());
             let io_error = |e: std::io::Error| EngError::new(e.to_string(), case.line, file);
             std::fs::create_dir(&working).map_err(io_error)?;
@@ -573,14 +592,20 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
             let stderr = child.stderr.take().unwrap();
             let (send, ready) = std::sync::mpsc::channel();
             let trace_marker = marker.clone();
-            let reader = std::thread::spawn(move || read_app_stderr(stderr, send, trace_marker));
+            let reader = std::thread::Builder::new()
+                .spawn(move || read_app_stderr(stderr, send, trace_marker))
+                .map_err(|err| {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    io_error(err)
+                })?;
             let startup = ready.recv_timeout(Duration::from_secs(15)).unwrap_or_default();
             let outcome = if let Some(port) = startup.trim().strip_prefix("The site is running at http://localhost:")
                 .and_then(|s| s.parse().ok())
             {
                 let mut visitor = Visitor { port, cookie: String::new(), token: String::new(), path: String::new(), page: String::new() };
                 visitor.open("/", None).map_err(|e| format!("line {}: {e}", case.line))
-                    .and_then(|_| perform(&mut visitor, case, i, &mut snapshots))
+                    .and_then(|_| perform(&mut visitor, case, i, state))
             } else {
                 Err(format!("line {}: I couldn't start the test app over HTTP.", case.line))
             };
@@ -588,7 +613,7 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
             let stopped = child.kill().is_ok();
             let status = child.wait();
             let hits = reader.join().ok().flatten();
-            if let Some(ref mut cases) = trace {
+            if let Some(cases) = trace {
                 let recorded = hits.filter(|hits| outcome.is_ok() && stopped_live && stopped
                     && controlled_app_stop(&status) && hits.iter().all(|&id| id < points.len()));
                 let covered = recorded.map(|hits| {
@@ -602,11 +627,43 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
                 });
                 cases.push((case.name.clone(), covered));
             }
+            Ok(outcome)
+        };
+        let mut report = |case: &Case, outcome: Result<(), String>| {
             if let Err(problem) = outcome {
                 failed += 1;
                 println!("FAIL {}\n  {problem}", case.name);
             } else {
                 println!("PASS {}", case.name);
+            }
+        };
+        let width = if paired { 2 } else { 1 };
+        for (batch, chunk) in cases.chunks(width).enumerate() {
+            let i = batch * width;
+            if let [first, second] = chunk {
+                let mut empty = snapshots::Snapshots::new(file, None, &[])
+                    .map_err(|e| EngError::new(e, 0, file))?;
+                std::thread::scope(|scope| -> Result<(), EngError> {
+                    let launched = std::thread::Builder::new()
+                        .spawn_scoped(scope, || execute(i + 1, second, &mut empty, None));
+                    match launched {
+                        Ok(other) => {
+                            let a = execute(i, first, &mut snapshots, None);
+                            let b = other.join().map_err(|_| {
+                                EngError::new("The paired app test worker panicked.", second.line, file)
+                            });
+                            report(first, a?);
+                            report(second, b??);
+                        }
+                        Err(_) => {
+                            report(first, execute(i, first, &mut snapshots, None)?);
+                            report(second, execute(i + 1, second, &mut snapshots, None)?);
+                        }
+                    }
+                    Ok(())
+                })?;
+            } else {
+                report(&chunk[0], execute(i, &chunk[0], &mut snapshots, trace.as_deref_mut())?);
             }
         }
         if failed == 0 {
@@ -680,4 +737,27 @@ mod durable_app_trace_tests {
             .unwrap();
     }
 
+}
+
+#[cfg(test)]
+mod literal_worker_tests {
+    use super::literal_source;
+
+    #[test]
+    fn literal_gate_checks_authored_tail() {
+        let source = "on the \"Home\" screen\n  show a heading \"Fresh\".\nthat's all.\n";
+        assert!(literal_source(source));
+        assert!(literal_source(&source.replace('\n', "\r\n")));
+        for tail in [
+            "# an ignored comment",
+            "use \"other.eng\".",
+            "  show a heading \"{secret}\".",
+            "  show a heading \"Fresh\". say \"side effect\".",
+            "when someone opens \"/api\"",
+            "set db to \"/tmp/shared.db\".",
+            "expect the screen to match snapshot \"fresh\".",
+        ] {
+            assert!(!literal_source(&format!("{source}{tail}\n")), "{tail}");
+        }
+    }
 }
