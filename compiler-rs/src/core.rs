@@ -1067,7 +1067,11 @@ fn clone_stmt(s: &S, old: &str, new: &str) -> S {
         St::Handler { cond, body } => St::Handler { cond: c(cond), body: cb(body) },
         St::FuncDef(sig) => St::FuncDef(sig.clone()),
     };
-    Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: s.authored_if.clone(), k })
+    let cloned = Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: s.authored_if.clone(), k });
+    if let Some(span) = return_sites::lookup(s) {
+        return_sites::record(&cloned, span);
+    }
+    cloned
 }
 
 /// Names of the variables used anywhere inside some statements (function bodies included).
@@ -1652,4 +1656,33 @@ pub fn rule_kinds(prog: &[S], temps: &[String]) -> Vec<i32> {
         }
     }
     out
+}
+
+/// Scoped to the return preview. Weak handles reserve addresses without retaining discarded ASTs.
+pub(crate) mod return_sites {
+    use super::*;
+    use std::{collections::HashMap, rc::Weak};
+    type Sites = HashMap<*const Stmt, (Weak<Stmt>, AuthoredSpan)>;
+    thread_local! { static ACTIVE: RefCell<Option<Sites>> = const { RefCell::new(None) }; }
+
+    pub fn scoped<T>(f: impl FnOnce() -> T) -> T {
+        struct Restore(Option<Sites>);
+        impl Drop for Restore {
+            fn drop(&mut self) { ACTIVE.set(self.0.take()); }
+        }
+        let _guard = Restore(ACTIVE.replace(Some(HashMap::new())));
+        f()
+    }
+
+    pub fn record(s: &S, span: AuthoredSpan) {
+        ACTIVE.with_borrow_mut(|active| {
+            if let Some(table) = active {
+                table.insert(Rc::as_ptr(s), (Rc::downgrade(s), span));
+            }
+        });
+    }
+
+    pub fn lookup(s: &S) -> Option<AuthoredSpan> {
+        ACTIVE.with_borrow(|active| Some(active.as_ref()?.get(&Rc::as_ptr(s))?.1))
+    }
 }

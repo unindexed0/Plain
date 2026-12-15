@@ -1873,14 +1873,19 @@ class Parser:
 
     # ── statements ──
 
+    @staticmethod
+    def authored_span(toks, origins):
+        offsets, physical = origins
+        start = offsets[toks[0].pos][0]
+        end = offsets[toks[-1].pos][1]
+        first, last = physical[start], physical[end - 1]
+        return (first, (last[0], last[1] + 1)) if first is not None and last is not None else None
+
     def authored_if(self, node, condition_toks, origins):
         if isinstance(node, If) and origins is not None:
-            offsets, physical = origins
-            start = offsets[condition_toks[0].pos][0]
-            end = offsets[condition_toks[-1].pos][1]
-            first, last = physical[start], physical[end - 1]
-            if first is not None and last is not None:
-                node.authored_if = (first, (last[0], last[1] + 1))
+            span = self.authored_span(condition_toks, origins)
+            if span is not None:
+                node.authored_if = span
         return self.at(node)
 
     def sentence(self, toks, origins=None):
@@ -1998,7 +2003,12 @@ class Parser:
         if k in ("BREAK", "CONTINUE", "EXIT") and len(toks) == 1:
             return self.at({"BREAK": Break, "CONTINUE": Continue, "EXIT": Exit}[k]())
         if k == "RETURN":
-            return self.at(Return(self.value(toks[1:]) if len(toks) > 1 else None))
+            node = self.at(Return(self.value(toks[1:]) if len(toks) > 1 else None))
+            if origins is not None:
+                span = self.authored_span(toks, origins)
+                if span is not None:
+                    node.authored_return = span
+            return node
         return self.simple(toks)
 
     def repeat(self, toks):

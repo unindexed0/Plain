@@ -125,7 +125,8 @@ struct Gen<'a> {
     cpu: bool,
     timer_enabled: bool,
     timers: IndexMap<String, i64>,
-    coverage: Option<(String, Vec<BranchPoint>)>,
+    coverage: Option<(String, Vec<TracePoint>)>,
+    return_coverage: bool,
 }
 
 impl<'a> Gen<'a> {
@@ -177,6 +178,7 @@ impl<'a> Gen<'a> {
                 && std::env::var("PLAIN_EXPERIMENTAL_TIMER").as_deref() == Ok("1"),
             timers: IndexMap::new(),
             coverage: None,
+            return_coverage: false,
         };
         g.main_locals = g.private_globals();
         g
@@ -1685,9 +1687,16 @@ impl<'a> Gen<'a> {
     }
 
     fn cover_branch(&mut self, s: &S, taken: bool) {
-        let (Some((prefix, points)), Some(span)) = (&mut self.coverage, s.authored_if.as_deref()) else { return };
+        if self.return_coverage { return; }
+        if let Some(span) = s.authored_if.as_deref() {
+            self.cover_point(s, span, if taken { TraceArm::Then } else { TraceArm::Else });
+        }
+    }
+
+    fn cover_point(&mut self, s: &S, span: &AuthoredSpan, arm: TraceArm) {
+        let Some((prefix, points)) = &mut self.coverage else { return };
         let id = points.len();
-        points.push((s.file.clone(), span.start, span.end, taken));
+        points.push((s.file.clone(), span.start, span.end, arm));
         let marker = format!("{prefix}coverage{id}");
         let format = self.string("%s\n");
         let marker = self.string(&marker);
@@ -1971,6 +1980,11 @@ impl<'a> Gen<'a> {
                 self.term("unreachable");
             }
             St::Return(e) => {
+                if self.return_coverage {
+                    if let Some(span) = crate::core::return_sites::lookup(s) {
+                        self.cover_point(s, &span, TraceArm::Return);
+                    }
+                }
                 let mut value = None;
                 let mut rt = None;
                 if let Some(e) = e {
@@ -3044,11 +3058,40 @@ pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profi
     build_native(prog, &ir, output, false, profile, cache)
 }
 
-pub(crate) type BranchPoint = (String, (u32, u32), (u32, u32), bool);
+// Declaration order preserves v1's else-before-then sorting.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum TraceArm {
+    Else,
+    Then,
+    Return,
+}
+
+impl TraceArm {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Else => "else",
+            Self::Then => "then",
+            Self::Return => "return",
+        }
+    }
+}
+
+pub(crate) type TracePoint = (String, (u32, u32), (u32, u32), TraceArm);
 
 pub(crate) fn build_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
-                             marker: &str) -> Res<Vec<BranchPoint>> {
+                             marker: &str) -> Res<Vec<TracePoint>> {
     let mut gen = Gen::new(prog, types, file);
+    gen.coverage = Some((marker.to_string(), Vec::new()));
+    gen.cdecls.insert("dprintf".into(), "declare i32 @dprintf(i32, ptr, ...)".into());
+    let ir = gen.module()?;
+    build_native(prog, &ir, output, false, None, None)?;
+    Ok(gen.coverage.take().unwrap().1)
+}
+
+pub(crate) fn build_return_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
+                             marker: &str) -> Res<Vec<TracePoint>> {
+    let mut gen = Gen::new(prog, types, file);
+    gen.return_coverage = true;
     gen.coverage = Some((marker.to_string(), Vec::new()));
     gen.cdecls.insert("dprintf".into(), "declare i32 @dprintf(i32, ptr, ...)".into());
     let ir = gen.module()?;

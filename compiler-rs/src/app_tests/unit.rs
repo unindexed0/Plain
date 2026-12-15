@@ -92,22 +92,29 @@ fn results(case: &Case, name: &str, output: std::fs::File) -> Result<(), String>
     Ok(())
 }
 
-pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files, mut outcomes: Option<&mut Vec<Result<(), String>>>, mocks: Option<&super::mocks::Mocks>) -> Result<bool, EngError> {
+pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files, outcomes: Option<&mut Vec<Result<(), String>>>, mocks: Option<&super::mocks::Mocks>) -> Result<bool, EngError> {
+    run_inner(source, file, cases, files, outcomes, mocks, None)
+}
+
+pub(super) fn run_inner(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files, mut outcomes: Option<&mut Vec<Result<(), String>>>, mocks: Option<&super::mocks::Mocks>,
+             returns: Option<&mut Option<BTreeMap<llvm::TracePoint, bool>>>) -> Result<bool, EngError> {
     // Property sampling captures outcomes and is not a normal screenless unit run.
     let coverage = outcomes.is_none().then(|| std::env::var_os("PLAIN_UNIT_COVERAGE"))
         .flatten().filter(|p| !p.is_empty());
-    if coverage.is_some() && !cfg!(target_os = "linux") {
+    let tracing = coverage.is_some();
+    let tracing = tracing || returns.is_some();
+    if tracing && !cfg!(target_os = "linux") {
         return Err(EngError::new("Native unit coverage needs Linux.", 0, file));
     }
     let rows = Mutex::new(BTreeMap::new());
     let incomplete = AtomicBool::new(false);
-    let project = coverage.as_ref().and_then(|_| std::fs::canonicalize(file).ok()).and_then(|file| file.parent().map(PathBuf::from));
+    let project = tracing.then(|| std::fs::canonicalize(file).ok()).flatten().and_then(|file| file.parent().map(PathBuf::from));
     let dir = llvm::temp_dir("units");
     let result = (|| {
         let mut failed = 0;
         let prepare = |i: usize, case: &Case| -> Result<_, EngError> {
             let mock = mocks.and_then(|cases| cases.get(&case.name)).map(|(name, body)| (name.as_str(), body.as_str()));
-            let (program, name) = compile_probe(source, case, file, coverage.is_some(), mock)?;
+            let (program, name) = compile_probe(source, case, file, tracing, mock)?;
             let binary = dir.join(format!("probe-{i}"));
             let log = dir.join(format!("output-{i}"));
             let working = dir.join(i.to_string());
@@ -115,18 +122,19 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
             std::fs::create_dir(&working).map_err(io_error)?;
             super::fixtures::seed(&working, files, case.line, file)?;
             let trace = dir.join(format!("coverage-{i}"));
-            let points = if coverage.is_some() {
-                llvm::build_coverage(&program.prog, &program.types, &program.file, &binary,
-                                     &name)?
+            let points = if tracing {
+                let build = if returns.is_some() { llvm::build_return_coverage } else { llvm::build_coverage };
+                build(&program.prog, &program.types, &program.file, &binary,
+                      &name)?
             } else {
                 llvm::build(&program.prog, &program.types, &program.file, &binary)?;
                 Vec::new()
             };
             Ok((binary, log, working, name, trace, points))
         };
-        let execute = |case: &Case, (binary, log, working, name, trace, points): (PathBuf, PathBuf, PathBuf, String, PathBuf, Vec<llvm::BranchPoint>)| -> Result<Result<(), String>, EngError> {
+        let execute = |case: &Case, (binary, log, working, name, trace, points): (PathBuf, PathBuf, PathBuf, String, PathBuf, Vec<llvm::TracePoint>)| -> Result<Result<(), String>, EngError> {
             let io_error = |e: std::io::Error| EngError::new(e.to_string(), case.line, file);
-            let stderr = if coverage.is_some() {
+            let stderr = if tracing {
                 Stdio::from(std::fs::File::create(&trace).map_err(io_error)?)
             } else { Stdio::null() };
             let mut child = Command::new(&binary).current_dir(&working).stdin(Stdio::null())
@@ -135,7 +143,7 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
             let start = Instant::now();
             let outcome = loop {
                 if let Some(status) = child.try_wait().map_err(io_error)? {
-                    if coverage.is_some() && !status.success() {
+                    if tracing && !status.success() {
                         incomplete.store(true, Ordering::Relaxed);
                     }
                     let output = std::fs::File::open(&log).map_err(io_error)?;
@@ -144,7 +152,7 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
                     });
                 }
                 if start.elapsed() >= Duration::from_secs(15) {
-                    if coverage.is_some() {
+                    if tracing {
                         incomplete.store(true, Ordering::Relaxed);
                     }
                     let _ = child.kill();
@@ -153,7 +161,7 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
                 }
                 std::thread::sleep(Duration::from_millis(10));
             };
-            if coverage.is_some() && !incomplete.load(Ordering::Relaxed) {
+            if tracing && !incomplete.load(Ordering::Relaxed) {
                 let prefix = format!("{name}coverage");
                 let mut seen = std::collections::HashSet::new();
                 let trace_file = std::fs::File::open(&trace).map_err(io_error)?;
@@ -226,6 +234,10 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
         if outcomes.is_none() {
             println!("{} tests, {} passed, {failed} failed.", cases.len(), cases.len() - failed);
         }
+        if let Some(capture) = returns {
+            *capture = (!incomplete.load(Ordering::Relaxed)).then(|| rows.into_inner().unwrap());
+            return Ok(failed == 0);
+        }
         if let Some(destination) = coverage {
             if incomplete.load(Ordering::Relaxed) {
                 println!("Coverage incomplete: a test worker did not finish.");
@@ -238,7 +250,7 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
             println!("Coverage: {}/{} branch points.", rows.values().filter(|&&hit| hit).count(), rows.len());
             let mut points = Vec::new();
             for ((file, (start_line, start_column), (end_line, end_column), taken), hit) in rows {
-                let arm = if taken { "then" } else { "else" };
+                let arm = taken.label();
                 if !hit { println!("  not covered: {file}:{start_line}:{start_column} ({arm})"); }
                 points.push(serde_json::json!({"file": file, "span": [start_line, start_column, end_line, end_column],
                                               "kind": "branch", "arm": arm, "hit": hit}));
@@ -286,4 +298,119 @@ mod coverage_precondition {
                    llvm::emit(&traced.prog, &traced.types, file).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[cfg(test)]
+mod return_sites_test {
+    use super::*;
+    use crate::core::{walk, St};
+    use crate::syntax::split_sentences;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn imported_return_sites_survive_clones() {
+        use crate::core::{return_sites, clone_body};
+        let dir = llvm::temp_dir("authored-return-tests");
+        let main = dir.join("main.eng");
+        let dependency = dir.join("local.eng");
+        std::fs::write(&main, "use \"local.eng\".\n\
+            test \"Seven\": expect score of 7 to be 1.\n\
+            test \"High\": expect score of 17 to be 2.\n\
+            test \"Low\": expect score of 1 to be 0.\n").unwrap();
+        std::fs::write(&dependency, "to find score of a number\n  give back 2 if the number is greater than 10. give back 1 if the number is greater than 5.\n  give back 0.\nthat's all.\n").unwrap();
+        let file = main.to_str().unwrap();
+        let source = std::fs::read_to_string(file).unwrap();
+        let (_, cases) = super::super::split_tests(split_sentences(&source, file).unwrap()).unwrap();
+        let (ordinary, _) = compile_probe(&source, &cases[0], file, false, None).unwrap();
+        assert!(walk(&ordinary.prog).iter().all(|s| return_sites::lookup(s).is_none()));
+
+        let high = ((2, 3), (2, 14));
+        let seven = ((2, 49), (2, 60));
+        let low = ((3, 3), (3, 14));
+        let expected_sites = BTreeSet::from([high, seven, low]);
+        let cloned = return_sites::scoped(|| {
+            let (program, _) = compile_probe(&source, &cases[0], file, true, None).unwrap();
+            let returns = walk(&program.prog).into_iter()
+                .filter(|s| matches!(s.k, St::Return(_))).collect::<Vec<_>>();
+            let cloned = clone_body(&returns, "a", "b");
+            for nodes in [&returns, &cloned] {
+                let sites = nodes.iter().filter_map(|s| {
+                    let span = return_sites::lookup(s)?;
+                    assert_eq!(PathBuf::from(&s.file), dependency);
+                    Some((span.start, span.end))
+                }).collect::<BTreeSet<_>>();
+                assert_eq!(sites, expected_sites);
+            }
+            cloned
+        });
+        assert!(cloned.iter().all(|s| return_sites::lookup(s).is_none()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod native_unit_returns {
+    use super::*;
+    use crate::syntax::split_sentences;
+
+    #[test]
+    fn imported_returns_are_per_case_and_exclude_generated_code() {
+        if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+        let dir = llvm::temp_dir("return-unit");
+        let main = dir.join("main.eng");
+        let file = main.to_str().unwrap();
+        std::fs::write(dir.join("local.eng"), r#"to find score of a number
+  give back "big" if the number is greater than 10. give back "yes" if the number is greater than 5.
+  give back "no".
+that's all.
+"#).unwrap();
+        let src = r#"use "local.eng".
+test "High": expect score of 11 to be "big".
+test "Mid": expect score of 7 to be "yes".
+test "Low": expect score of 0 to be "no".
+test "Mismatch": expect score of 0 to be "big".
+"#;
+        let check = |source: &str, i, passed, hits: Option<[bool; 3]>| {
+            std::fs::write(&main, source).unwrap();
+            let (_, cases) = super::super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+            let mut rows = Some(BTreeMap::new());
+            let ok = crate::core::return_sites::scoped(|| {
+                run_inner(source, file, std::slice::from_ref(&cases[i]), &vec![], None, None, Some(&mut rows))
+            }).unwrap();
+            assert_eq!(ok, passed);
+            let site = |l, s, e| ("local.eng".to_owned(), (l, s), (l, e), llvm::TraceArm::Return);
+            assert_eq!(rows, hits.map(|[a,b,c]| BTreeMap::from([
+                (site(2,3,18),a), (site(2,53,68),b), (site(3,3,17),c)
+            ])));
+        };
+        check(src, 0, true, Some([true,false,false]));
+        check(src, 1, true, Some([false,true,false]));
+        check(src, 2, true, Some([false,false,true]));
+        check(src, 3, false, Some([false,false,true]));
+        check(&src.replace("test \"High", "fail with (score of 11).\ntest \"High"), 0, false, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn private_unit_return_cross_backend() {
+    let Some(path) = std::env::var_os("PLAIN_PRIVATE_UNIT_RETURN_FIXTURE") else { return };
+    let path = PathBuf::from(path);
+    let file = path.to_str().unwrap();
+    let source = std::fs::read_to_string(file).unwrap();
+    let (_, cases) = super::split_tests(crate::syntax::split_sentences(&source, file).unwrap()).unwrap();
+    let mut captured = Vec::new();
+    for case in &cases {
+        let mut points = None;
+        let passed = crate::core::return_sites::scoped(|| {
+            run_inner(&source, file, std::slice::from_ref(case), &vec![], None, None, Some(&mut points))
+        }).unwrap();
+        let rows = points.map(|points| points.into_iter().map(|((file, start, end, arm), hit)| {
+            assert_eq!(arm, llvm::TraceArm::Return);
+            serde_json::json!([file, [start.0, start.1, end.0, end.1], "return", hit])
+        }).collect::<Vec<_>>());
+        captured.push(serde_json::json!([case.name, passed, rows]));
+    }
+    println!("UNIT_RETURN_PARITY:{}", serde_json::to_string(&captured).unwrap());
 }

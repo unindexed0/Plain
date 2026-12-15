@@ -4,30 +4,52 @@ from pathlib import Path
 from threading import Lock
 
 from .branch_coverage import Tracer
+from .core import Return, walk_stmts
 
 
 class AppTrace(Tracer):
-    def __init__(self, program, root, trace):
+    def __init__(self, program, root, trace, *, returns=False):
         super().__init__(program, root)
         self.by_statement = {s: p for s, p in self.by_statement.items() if not Path(p[0]).is_absolute()}
         self.points = {k: v for k, v in self.points.items() if not Path(k[0]).is_absolute()}
+        self.return_sites = {}
+        if returns:
+            # Separate inventory: never mix statement hits into v1 branch points.
+            self.points.clear()
+            self.by_statement.clear()
+            for statement in walk_stmts(program.prog):
+                span = getattr(statement, "authored_return", None)
+                if not isinstance(statement, Return) or span is None:
+                    continue
+                source = Path(statement.file).resolve()
+                if source.is_relative_to(root):
+                    key = (str(source.relative_to(root)), (*span[0], *span[1]), "return")
+                    self.return_sites[statement] = key
+                    self.points[key] = False
         self.trace = trace
         self.lock = Lock()
         self.trace.write(json.dumps(sorted(self.points)) + "\n")
         self.trace.flush()
 
     def stmt(self, statement):
+        if statement in self.return_sites:
+            # Record entry before evaluating the return expression.
+            self.record(self.return_sites[statement])
+            return super().stmt(statement)
         point = self.by_statement.get(statement)
         if point is None:
             return super().stmt(statement)
         taken = bool(self.ev(statement.cond))
         key = (*point, "then" if taken else "else")
+        self.record(key)
+        self.run_block(statement.then if taken else (statement.else_ or []))
+
+    def record(self, key):
         with self.lock:
             if not self.points[key]:
                 self.trace.write(json.dumps(key) + "\n")
                 self.trace.flush()
                 self.points[key] = True
-        self.run_block(statement.then if taken else (statement.else_ or []))
 
 
 def read_points(path):

@@ -42,6 +42,7 @@ Usage:
     plain test  FILE --fixtures JSON  run one test file with isolated fixtures
     plain test  FILE --update-snapshot NAME  refresh one named screen snapshot
     plain test  FILE --app-coverage         preview local app branch coverage (Linux)
+    plain test  FILE --return-coverage-preview  report authored screenless returns (Linux)
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
     plain check FILE [--strict] [--json]       only check the program, build nothing
     plain ir    FILE                print the LLVM IR
@@ -260,11 +261,14 @@ fn main() {
         if std::path::Path::new(path).is_dir() {
             if args.len() > 2 {
                 let option = args[2..].iter().map(String::as_str)
-                    .find(|arg| matches!(*arg, "--update-snapshot" | "--property" | "--mock" | "--app-coverage"))
+                    .find(|arg| matches!(*arg, "--update-snapshot" | "--property" | "--mock" | "--app-coverage" | "--return-coverage-preview"))
                     .unwrap_or("--fixtures");
                 report(EngError::new(format!("Project test accepts no file options. Use {option} with one file."), 0, path));
             }
             exit(if project_tests::run(std::path::Path::new(path)) { 0 } else { 1 });
+        }
+        if args[2..].iter().any(|arg| arg == "--return-coverage-preview") && (args[2..] != ["--return-coverage-preview"] || std::env::var_os("PLAIN_UNIT_COVERAGE").is_some_and(|p| !p.is_empty())) {
+            report(EngError::new("Use --return-coverage-preview by itself with one screenless test file and PLAIN_UNIT_COVERAGE unset.", 0, path));
         }
         if args[2..].iter().any(|arg| arg == "--app-coverage") && args[2..] != ["--app-coverage"] {
             report(EngError::new("Use --app-coverage by itself with one app test file.", 0, path));

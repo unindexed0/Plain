@@ -67,3 +67,30 @@ class NativeBranchParity(unittest.TestCase):
                     self.assertIn("Coverage: 6/6 branch points.", run())
                     self.assertEqual(json.loads(report.read_bytes()), expected(full=True))
                     report.unlink()
+
+    def test_native_return_preview_is_separate_from_branch_v1(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "local.eng").write_text(LOCAL, encoding="utf-8")
+            (root / "main.eng").write_text(MAIN, encoding="utf-8")
+            report = root / "branches.json"
+            env = dict(os.environ, PLAIN_UNIT_COVERAGE=str(report), PLAIN_NO_UPDATE_CHECK="1")
+
+            def run(*options):
+                return subprocess.run([str(RUST), "test", "main.eng", *options],
+                                      cwd=root, env=env, capture_output=True, text=True, timeout=50)
+
+            self.assertEqual(run().returncode, 0)
+            self.assertEqual(json.loads(report.read_bytes()), expected())
+            baseline = report.read_bytes()
+            flag = "--return-coverage-preview"
+            self.assertEqual(run(flag).returncode, 1)
+            del env["PLAIN_UNIT_COVERAGE"]
+            self.assertEqual(run(flag, "--app-coverage").returncode, 1)
+            result = run(flag)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            points = [dict(file="local.eng", span=span, kind="statement", statement="return", hit=hit)
+                      for span, hit in [([3, 5, 3, 16], False), ([3, 51, 3, 62], True), ([5, 3, 5, 14], False)]]
+            self.assertEqual(json.loads(result.stderr), dict(version=2, format="plain-return-coverage-preview",
+                                                             complete=True, points=points))
+            self.assertEqual(report.read_bytes(), baseline)

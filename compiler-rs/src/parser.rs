@@ -3351,7 +3351,11 @@ impl<'a> Parser<'a> {
         }
         if k == "RETURN" {
             let v = if n > 1 { Some(self.value(&toks[1..])?) } else { None };
-            return Ok(Node::Stmt(self.at(St::Return(v))));
+            let statement = self.at(St::Return(v));
+            if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
+                crate::core::return_sites::record(&statement, span);
+            }
+            return Ok(Node::Stmt(statement));
         }
         Ok(Node::Stmt(self.simple(toks)?))
     }

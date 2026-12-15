@@ -403,7 +403,7 @@ fn perform(visitor: &mut Visitor, case: &Case, index: usize, snapshots: &mut sna
     Ok(())
 }
 
-type AppTracePoints = BTreeMap<llvm::BranchPoint, bool>;
+type AppTracePoints = BTreeMap<llvm::TracePoint, bool>;
 type AppTrace = Vec<(String, Option<AppTracePoints>)>;
 
 // Preserve the readiness protocol. In opt-in mode the pipe is also a
@@ -458,6 +458,30 @@ fn controlled_app_stop(status: &std::io::Result<std::process::ExitStatus>) -> bo
 }
 
 pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngError> {
+    if args == ["--return-coverage-preview"] {
+        let (code, cases) = split_tests(split_sentences(source, file)?)?;
+        if cases.is_empty() || code.iter().any(|s| is_screen_header(&s.text)) {
+            return Err(EngError::new("Return coverage requires screenless tests.", 0, file));
+        }
+        let mut capture = None;
+        let passed = crate::core::return_sites::scoped(|| {
+            unit::run_inner(source, file, &cases, &vec![], None, None, Some(&mut capture))
+        })?;
+        let complete = capture.is_some();
+        let mut points = Vec::new();
+        if let Some(rows) = capture {
+            println!("Return coverage preview: {}/{} authored returns.", rows.values().filter(|&&hit| hit).count(), rows.len());
+            for ((file, (l1,c1), (l2,c2), arm), hit) in rows {
+                if !hit { println!("  not covered: {file}:{l1}:{c1} (return)"); }
+                points.push(serde_json::json!({"file": file, "span": [l1,c1,l2,c2],
+                    "kind": "statement", "statement": arm.label(), "hit": hit}));
+            }
+        } else {
+            println!("Return coverage preview incomplete: a test worker did not finish.");
+        }
+        eprintln!("{}", serde_json::json!({"version":2,"format":"plain-return-coverage-preview","complete":complete,"points":points}));
+        return Ok(passed && complete);
+    }
     if args == ["--app-coverage"] {
         if !cfg!(target_os = "linux") || std::env::var_os("PLAIN_UNIT_COVERAGE").is_some_and(|p| !p.is_empty()) {
             return Err(EngError::new("App coverage requires Linux with PLAIN_UNIT_COVERAGE unset.", 0, file));
@@ -468,7 +492,7 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
         let cases: Vec<_> = trace.into_iter().map(|(name, points)| {
             let points = points.map(|rows| rows.into_iter().map(|((file, (l1, c1), (l2, c2), arm), hit)| {
                 serde_json::json!({"file": file, "span": [l1, c1, l2, c2],
-                                  "arm": if arm { "then" } else { "else" }, "hit": hit})
+                                  "arm": arm.label(), "hit": hit})
             }).collect::<Vec<_>>());
             serde_json::json!({"name": name, "points": points})
         }).collect();
@@ -710,8 +734,8 @@ mod durable_app_trace_tests {
         let (passed, trace) = scenario(APP);
         assert!(passed);
         assert_eq!(trace, [
-            ("Never tapped".to_string(), Some(BTreeMap::from([(point(false), false), (point(true), false)]))),
-            ("Tapped".to_string(), Some(BTreeMap::from([(point(false), false), (point(true), true)]))),
+            ("Never tapped".to_string(), Some(BTreeMap::from([(point(llvm::TraceArm::Else), false), (point(llvm::TraceArm::Then), false)]))),
+            ("Tapped".to_string(), Some(BTreeMap::from([(point(llvm::TraceArm::Else), false), (point(llvm::TraceArm::Then), true)]))),
         ]);
     }
 
@@ -735,7 +759,7 @@ mod durable_app_trace_tests {
         let cases: Vec<_> = trace.into_iter().map(|(name, points)| {
             let points = points.map(|rows| rows.into_iter().map(|((file, (l1, c1), (l2, c2), arm), hit)| {
                 serde_json::json!({"file": file, "span": [l1, c1, l2, c2],
-                                  "arm": if arm { "then" } else { "else" }, "hit": hit})
+                                  "arm": arm.label(), "hit": hit})
             }).collect::<Vec<_>>());
             serde_json::json!({"name": name, "points": points})
         }).collect();

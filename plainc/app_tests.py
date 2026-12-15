@@ -265,7 +265,7 @@ def perform(visitor, case, index, snapshots):
     return ""
 
 
-def test_child(path, trace_path=None, authored_through=None):
+def test_child(path, trace_path=None, authored_through=None, mode="branch"):
     import engc
     from .core import Builtin, Eval
     source = sys.stdin.read()
@@ -281,7 +281,7 @@ def test_child(path, trace_path=None, authored_through=None):
         from .app_coverage_trace import AppTrace
 
         with open(trace_path, "x", encoding="utf-8") as trace:
-            AppTrace(program, Path(path).resolve().parent, trace).run()
+            AppTrace(program, Path(path).resolve().parent, trace, returns=mode == "return").run()
 
 
 def site_address(process):
@@ -325,9 +325,14 @@ def literal_pair(source, cases, fixtures, update):
                for line in source.split("\n"))
 
 
-def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *, mocks=None, app_trace=None):
+def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *, mocks=None, app_trace=None, return_trace=None, unit_return_trace=None):
     from .app import is_screen_header
 
+    mode = "branch"
+    if return_trace is not None:
+        if app_trace is not None:
+            raise ValueError("Select one internal app trace mode.")
+        mode, app_trace = "return", return_trace
     if app_trace is not None:
         if os.name != "posix":
             raise EngError("Internal app tracing requires POSIX process termination.", 0, path)
@@ -343,6 +348,8 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
     snapshots = Snapshots(path, update_snapshot, names)
     if app_trace is not None and (not cases or not any(is_screen_header(s.text) for s in code)):
         raise EngError("App coverage requires screens and tests.", 0, path)
+    if unit_return_trace is not None and (not cases or any(is_screen_header(s.text) for s in code)):
+        raise EngError("Return coverage requires screenless tests.", 0, path)
     if not cases:
         print("No tests found.")
         return 0
@@ -350,7 +357,7 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
         if names:
             raise EngError("Screen snapshots require an app with screens.", 0, path)
         from .unit_tests import run_units
-        return run_units(source, path, cases, compile_source, fixtures, mocks=mocks)
+        return run_units(source, path, cases, compile_source, fixtures, mocks=mocks, return_trace=unit_return_trace)
     for case in cases:
         for step in case.steps:
             if step.kind == "raise":
@@ -373,7 +380,7 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
     def execute(i, case):
         with (tempfile.TemporaryDirectory() if app_trace is not None else scope) as trace_dir, seeded(
                 "plain-test-", fixtures, path, case.line) as working, subprocess.Popen(
-                command if trace_dir is None else [*command, os.path.join(trace_dir, "trace.jsonl"), authored_through],
+                command if trace_dir is None else [*command, os.path.join(trace_dir, "trace.jsonl"), authored_through, mode],
                 cwd=working, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 env=dict(os.environ, PORT="0", PLAIN_WEB_EXIT_AFTER="1000000", PLAIN_LOG_LEVEL="off"),
                 text=True) as proc:

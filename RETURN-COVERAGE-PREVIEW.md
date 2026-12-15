@@ -1,0 +1,24 @@
+# Authored return coverage preview
+
+Run one screenless test file:
+
+```sh
+plain test FILE --return-coverage-preview
+python3 engc.py test FILE --return-coverage-preview
+```
+
+The native compiler supports this preview on Linux. The reference compiler
+uses its interpreter. Use the option by itself and leave
+`PLAIN_UNIT_COVERAGE` unset. Existing branch coverage reports are unchanged.
+
+Test results and missed source locations go to stdout. The separate JSON
+report on stderr has `version: 2` and `format: "plain-return-coverage-preview"`.
+Each point has a path relative to the entry directory, a start and
+end-exclusive source span, `kind: "statement"`, `statement: "return"` and
+a boolean `hit`. Line and column numbers are one-based. The report combines
+hits from all successful worker executions, including completed executions
+with failed assertions. A worker that exits early makes the report
+incomplete, discards partial points and causes a nonzero exit.
+
+This preview covers explicitly written returns in the entry file and its
+local modules, not generated statements, app tests, or other statements.
