@@ -3287,7 +3287,8 @@ impl<'a> Parser<'a> {
             if rest.is_empty() {
                 return Ok(Node::OnError(None));
             }
-            return Ok(Node::OnError(Some(self.inline(rest)?)));
+            let statements = origins.map(|source| SentenceOrigins { legacy: false, ..*source });
+            return Ok(Node::OnError(Some(self.inline_with_origins(rest, statements.as_ref())?)));
         }
         if k == "FAIL" {
             if toks.len() >= 4 && toks[1].kind == "STR" && toks[2].is_word(&["carrying"]) {

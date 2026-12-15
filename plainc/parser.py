@@ -1972,7 +1972,7 @@ class Parser:
                     self.err("A typed error handler needs a declared kind.")
                 binding = Assign(self.define(rest[2]), Builtin("catch_record", [Text(kind.name)]))
                 return ErrorMark(self.at(binding))
-            return ErrorMark(self.sentence(rest) if rest else None)
+            return ErrorMark(self.sentence(rest, origins, legacy_origins=False) if rest else None)
         if k == "FAIL":
             if len(toks) >= 4 and toks[1].kind == "STR" and is_word(toks[2], "carrying"):
                 value = self.one_expr(toks[3:], "the error payload")
