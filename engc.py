@@ -15,6 +15,7 @@ Usage:
     engc.py test  [FILE|DIR]        run app or function tests with fresh state for each case
     engc.py test  FILE --fixtures JSON  run one test file with isolated fixtures
     engc.py test  FILE --update-snapshot NAME  refresh one named screen snapshot
+    engc.py test  FILE --app-coverage         preview local app branch coverage (Linux)
     engc.py get   FILE                download the packages FILE uses; write plain.lock
     engc.py search WORD               find packages in the registry
     engc.py publish FILE --name N --version V --url U
@@ -199,10 +200,12 @@ def main(argv):
             if os.path.isdir(path):
                 if argv[2:]:
                     option = next((flag for flag in argv[2:]
-                                   if flag in ("--update-snapshot", "--property", "--mock")), "--fixtures")
+                                   if flag in ("--update-snapshot", "--property", "--mock", "--app-coverage")), "--fixtures")
                     raise EngError(f"Project test accepts no file options. Use {option} with one file.", 0, path)
                 from plainc.test_discovery import run_project
                 return run_project(path, compile_source)
+            if "--app-coverage" in argv[2:] and argv[2:] != ["--app-coverage"]:
+                raise EngError("Use --app-coverage by itself with one app test file.", 0, path)
             if argv[2:] == ["--app-coverage"]:
                 import json
                 if not sys.platform.startswith("linux") or os.environ.get("PLAIN_UNIT_COVERAGE"):

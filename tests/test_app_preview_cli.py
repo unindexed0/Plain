@@ -61,3 +61,21 @@ class AppPreview(unittest.TestCase):
                     for case in report["cases"]:
                         self.assertEqual([p["file"] for p in case["points"]], [target.name] * (2 if local else 0))
                 link.unlink()
+
+    def test_usage_rejects_directory_and_combined_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing = root / "missing.eng"
+            for cli in ([sys.executable, "engc.py"], [os.environ["PLAIN_APP_PREVIEW_BINARY"]]):
+                help_output = subprocess.run(cli, capture_output=True, text=True, timeout=10)
+                self.assertIn("FILE --app-coverage", help_output.stdout + help_output.stderr)
+                for path, flags, message in (
+                    (root, ["--app-coverage"], "Use --app-coverage with one file."),
+                    (missing, ["--mock", "[]", "--app-coverage"], "Use --app-coverage by itself"),
+                    (missing, ["--app-coverage", "--update-snapshot", "home"], "Use --app-coverage by itself"),
+                ):
+                    result = subprocess.run([*cli, "test", str(path), *flags],
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertIn(message, result.stderr)
+                    self.assertEqual(result.stdout, "")
