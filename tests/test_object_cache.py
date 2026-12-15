@@ -74,6 +74,32 @@ class ObjectCache(unittest.TestCase):
                 stage(s2, relink, 6)
                 stage(s2, relink, 6)
 
+    def test_publish_failure_keeps_completed_private_object(self):
+        data = b"BC\xc0\xde" + bytes(24)
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            ll = base / "app.ll"
+            ll.write_bytes(b"private LLVM IR")
+            cc = base / "clang"
+            cc.write_bytes(b"test compiler")
+            stage = ll.with_suffix(".o")
+
+            def compile_object(argv, *, check):
+                self.assertTrue(check)
+                self.assertEqual(argv[-1], stage)
+                stage.write_bytes(data)
+
+            with patch.object(object_cache, "private_root", return_value=base), \
+                    patch.object(object_cache.shutil, "which", return_value=str(cc)), \
+                    patch.object(object_cache.subprocess, "check_output", return_value=b"version"), \
+                    patch.object(object_cache.subprocess, "run", side_effect=compile_object) as compile_call, \
+                    patch.object(object_cache, "publish", side_effect=PermissionError("cache unavailable")) as publish:
+                result = object_cache.application_input(ll, ("source",), None, ([], [], []), [])
+            compile_call.assert_called_once()
+            publish.assert_called_once()
+            self.assertEqual(Path(result), stage)
+            self.assertEqual(stage.read_bytes(), data)
+
     def exercise(self, command):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

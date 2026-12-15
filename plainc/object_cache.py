@@ -96,7 +96,11 @@ def application_input(ll, sources, profile, flags, objs):
         else:
             print("application object cache: miss", file=sys.stderr)
             subprocess.run(["clang", *flags[0], "-Wno-override-module", "-c", ll, "-o", stage], check=True)
-            publish(entry, key, stage.read_bytes())
+            built = stage.read_bytes()
+            try:
+                publish(entry, key, built)
+            except OSError:
+                pass  # The private object is ready even when cache publication fails.
         return str(stage)
     except (OSError, RuntimeError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
         return ll  # Existing one-shot compilation is always a safe fallback.
