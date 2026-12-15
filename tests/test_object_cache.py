@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from plainc import object_cache
 
@@ -24,6 +25,54 @@ class ObjectCache(unittest.TestCase):
             entry.chmod(0o644)
             self.assertIsNone(object_cache.read_entry(entry, "one"))
             self.assertFalse(object_cache.object_bytes(b"\x7fELF" + bytes(12) + b"\x02\x00" + bytes(10)))
+
+    def test_key_inputs_control_codegen_and_staging(self):
+        # Isolate cache behavior from the availability of LLVM, Rust and libgc.
+        # This is not a native executable test; the objects are test sentinels.
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            cache = base / "cache"
+            cache.mkdir(mode=0o700)
+            clang = base / "clang"
+            clang.write_bytes(b"compiler binary v1")
+            runtime = base / "runtime.o"
+            runtime.write_bytes(b"runtime object v1")
+            compiled = []
+
+            def generate(argv, *, check):
+                self.assertTrue(check)
+                data = b"BC\xc0\xde" + bytes([len(compiled)]) * 24
+                argv[-1].write_bytes(data)
+                compiled.append(data)
+
+            def stage(sources, flags, expected_compiles):
+                with tempfile.TemporaryDirectory(dir=base) as build:
+                    ll = Path(build) / "out.ll"
+                    ll.write_bytes(b"identical LLVM IR")
+                    output = Path(object_cache.application_input(ll, sources, "debug", flags, [runtime]))
+                    self.assertEqual(output, ll.with_suffix(".o"))
+                    self.assertEqual(output.read_bytes(), compiled[-1])
+                    self.assertEqual(len(compiled), expected_compiles)
+
+            s1, s2 = ("source v1",), ("source v2",)
+            flags = (["-O0"], ["-O0"], [])
+            relink = (["-O0"], ["-O0"], ["-fuse-ld=lld"])
+            with patch.dict(os.environ, {"PLAIN_OBJECT_CACHE": str(cache)}), \
+                    patch.object(object_cache.shutil, "which", return_value=str(clang)), \
+                    patch.object(object_cache.subprocess, "check_output", return_value=b"version 1") as version, \
+                    patch.object(object_cache.subprocess, "run", side_effect=generate):
+                stage(s1, flags, 1)
+                stage(s1, flags, 1)
+                stage(s2, flags, 2)
+                stage(s2, relink, 3)
+                stage(s2, relink, 3)
+                runtime.write_bytes(b"runtime object v2")
+                stage(s2, relink, 4)
+                version.return_value = b"version 2"
+                stage(s2, relink, 5)
+                clang.write_bytes(b"compiler binary v2")
+                stage(s2, relink, 6)
+                stage(s2, relink, 6)
 
     def exercise(self, command):
         with tempfile.TemporaryDirectory() as tmp:
