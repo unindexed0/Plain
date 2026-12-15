@@ -1,0 +1,60 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+NATIVE = ROOT / "compiler-rs" / "target" / "release" / ("plain.exe" if os.name == "nt" else "plain")
+SOURCE = '''read the file "state.txt" into original.
+write "changed" to the file "state.txt".
+test "first": expect original to be "wrong".
+test "second": expect original to be "fresh".
+'''
+
+
+class FileFixtures(unittest.TestCase):
+    def check_cli(self, command):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "suite.eng"
+            source.write_text(SOURCE, encoding="utf-8")
+            scratch = root / "scratch"
+            scratch.mkdir()
+            sentinel = root / "state.txt"
+            sentinel.write_bytes(b"untouched")
+
+            def run(*args):
+                return subprocess.run([*command, "test", str(source), "--fixtures", *args],
+                                      env=dict(os.environ, TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch)),
+                                      cwd=root, capture_output=True, text=True, timeout=60)
+
+            valid = '[["state.txt","fresh"]]'
+            result = run(valid)
+            self.assertEqual(result.returncode, 1, result)
+            self.assertIn("FAIL first", result.stdout)
+            self.assertIn("PASS second", result.stdout)
+            self.assertEqual(list(scratch.iterdir()), [])
+            source.write_text(SOURCE.replace("wrong", "fresh"), encoding="utf-8")
+            result = run(valid)
+            self.assertEqual(result.returncode, 0, result)
+            self.assertIn("PASS first", result.stdout)
+            self.assertEqual(list(scratch.iterdir()), [])
+            self.assertEqual(sentinel.read_bytes(), b"untouched")
+
+            for args in [(), ("{",), ("{}",), ('[["a.txt",2]]',), ('[["../a.txt",""]]',),
+                         ('[["a.exe",""]]',), ('[["a.txt",""],["A.txt",""]]',),
+                         (json.dumps([["a.txt", "a"*4097]]),), (valid, "--fixtures", valid)]:
+                result = run(*args)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn("Expected --fixtures", result.stderr)
+                self.assertNotIn("PASS", result.stdout)
+
+    def test_reference(self):
+        self.check_cli([sys.executable, str(ROOT / "engc.py")])
+
+    @unittest.skipUnless(NATIVE.is_file(), "build the release compiler first")
+    def test_native(self):
+        self.check_cli([str(NATIVE)])

@@ -8,6 +8,7 @@ import tempfile
 
 from .app_tests import describe, equal_values
 from .errors import EngError
+from .fixtures import seeded
 
 
 def probe(source, case, path):
@@ -61,7 +62,7 @@ def results(case, name, output):
     return ""
 
 
-def run_units(source, path, cases, compile_source):
+def run_units(source, path, cases, compile_source, fixtures=()):
     root = str(Path(__file__).resolve().parents[1])
     child = [sys.executable, "-B", "-c",
              "import sys; sys.path.insert(0, sys.argv[2]); import engc; "
@@ -76,7 +77,7 @@ def run_units(source, path, cases, compile_source):
                 if issue.file == path:
                     issue.line = locations.get(issue.line, issue.line)
             raise
-        with tempfile.TemporaryDirectory(prefix="plain-unit-") as working, tempfile.TemporaryFile(
+        with seeded("plain-unit-", fixtures, path, case.line) as working, tempfile.TemporaryFile(
                 mode="w+", encoding="utf-8") as output:
             try:
                 proc = subprocess.run(child, cwd=working, input=executable, text=True, encoding="utf-8",

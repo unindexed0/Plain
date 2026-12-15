@@ -12,7 +12,7 @@ Usage:
     engc.py explain FILE              show how each sentence was read, with brackets
     engc.py fmt   FILE [--check]      lay the program out the one standard way (the words stay)
     engc.py check FILE [--strict] [--json]       only check the program
-    engc.py test  FILE                run app or function tests with fresh state for each case
+    engc.py test  FILE [--fixtures JSON]  run app or function tests with fresh state for each case
     engc.py get   FILE                download the packages FILE uses; write plain.lock
     engc.py search WORD               find packages in the registry
     engc.py publish FILE --name N --version V --url U
@@ -192,8 +192,9 @@ def main(argv):
     try:
         if cmd == "test":
             from plainc.app_tests import run_tests
+            from plainc.fixtures import parse as parse_fixtures
             with open(path, encoding="utf-8") as f:
-                return run_tests(f.read(), path, compile_source)
+                return run_tests(f.read(), path, compile_source, parse_fixtures(argv[2:], path))
         program = compile_file(path, lx, strict=strict)
         if cmd == "run":
             run(program, argv[2:])

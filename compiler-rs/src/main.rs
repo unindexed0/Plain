@@ -37,7 +37,7 @@ Usage:
     plain build FILE [-o OUT] [--profile debug|release | --target wasm|windows]
                                     compile to a native executable (LLVM + clang), or to WebAssembly
     plain deploy FILE user@host     install a site as a systemd service and check its health
-    plain test  FILE                run app or function tests with fresh state for each case
+    plain test  FILE [--fixtures JSON]  run app or function tests with fresh state for each case
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
     plain check FILE [--strict] [--json]       only check the program, build nothing
     plain ir    FILE                print the LLVM IR
@@ -234,7 +234,7 @@ fn main() {
     if cmd == "test" {
         let source = std::fs::read_to_string(path)
             .unwrap_or_else(|_| report(EngError::new(format!("I can't find the file {}.", path), 0, "")));
-        let passed = app_tests::run_tests(&source, path).unwrap_or_else(|e| report(e));
+        let passed = app_tests::run_tests(&source, path, &args[2..]).unwrap_or_else(|e| report(e));
         exit(if passed { 0 } else { 1 });
     }
     let program = compile(path, vocabulary, strict).unwrap_or_else(|e| report(e));

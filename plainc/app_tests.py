@@ -8,11 +8,11 @@ import queue
 import re
 import subprocess
 import sys
-import tempfile
 import threading
 from urllib.parse import urlencode
 
 from .errors import EngError
+from .fixtures import seeded
 from .syntax import split_sentences, tokenize
 
 
@@ -263,7 +263,7 @@ def site_address(process):
     return ready, reader
 
 
-def run_tests(source, path, compile_source):
+def run_tests(source, path, compile_source, fixtures=()):
     from .app import is_screen_header
 
     code, cases = split_tests(split_sentences(source, path))
@@ -272,7 +272,7 @@ def run_tests(source, path, compile_source):
         return 0
     if not any(is_screen_header(s.text) for s in code):
         from .unit_tests import run_units
-        return run_units(source, path, cases, compile_source)
+        return run_units(source, path, cases, compile_source, fixtures)
     for case in cases:
         for step in case.steps:
             if step.kind == "raise":
@@ -290,7 +290,7 @@ def run_tests(source, path, compile_source):
                "from plainc.app_tests import test_child; test_child(sys.argv[1])", os.path.abspath(path), root]
     failed = 0
     for i, case in enumerate(cases):
-        with tempfile.TemporaryDirectory(prefix="plain-test-") as working, subprocess.Popen(
+        with seeded("plain-test-", fixtures, path, case.line) as working, subprocess.Popen(
                 command, cwd=working, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 env=dict(os.environ, PORT="0", PLAIN_WEB_EXIT_AFTER="1000000", PLAIN_LOG_LEVEL="off"),
                 text=True) as proc:

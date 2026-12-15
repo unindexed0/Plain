@@ -577,6 +577,13 @@ For a function or library without screens, write `test "Square": expect the squa
 or `test "Zero": expect 1 divided by 0 to raise "Division by zero.".` Run `plain test FILE`.
 Each case starts in a fresh process and directory. Use test data, not real services.
 
+To seed every case before setup, use `plain test suite.eng --fixtures '[["state.txt","fresh"]]'`.
+Each case gets new copies in its temporary directory, even after a failed assertion.
+The JSON array holds up to 16 [filename, text] pairs (32768 UTF-8 bytes total).
+Use 1–60 ASCII letters, digits, underscores or hyphens followed by `.txt`.
+No paths, reserved device names, case-insensitive duplicates or NULs.
+Use synthetic data only, up to 4096 UTF-8 bytes per file.
+
 Run app scenarios with `plain test app.eng`. For example,
 `test "The empty entry is refused": tap "Save" with their entry "" and expect the popup "Write an entry.".`
 For a multiline test, use `open the "Home" screen`, `fill their entry with "milk"`, `tap "Save"`,

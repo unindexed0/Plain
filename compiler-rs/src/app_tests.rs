@@ -15,6 +15,7 @@ use crate::syntax::{split_sentences, tokenize, EngError, Sentence, Tok};
 use crate::{compile_source, llvm};
 
 mod unit;
+mod fixtures;
 
 enum Action {
     Open(String),
@@ -360,14 +361,15 @@ fn perform(visitor: &mut Visitor, case: &Case, index: usize) -> Result<(), Strin
     Ok(())
 }
 
-pub fn run_tests(source: &str, file: &str) -> Result<bool, EngError> {
+pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngError> {
+    let files = fixtures::parse(args, file)?;
     let (code, cases) = split_tests(split_sentences(source, file)?)?;
     if cases.is_empty() {
         println!("No tests found.");
         return Ok(true);
     }
     if !code.iter().any(|s| is_screen_header(&s.text)) {
-        return unit::run(source, file, &cases);
+        return unit::run(source, file, &cases, &files);
     }
     for step in cases.iter().flat_map(|case| &case.steps) {
         if matches!(step.action, Action::Raise(_, _)) {
@@ -392,6 +394,7 @@ pub fn run_tests(source: &str, file: &str) -> Result<bool, EngError> {
             let working = dir.join(i.to_string());
             let io_error = |e: std::io::Error| EngError::new(e.to_string(), case.line, file);
             std::fs::create_dir(&working).map_err(io_error)?;
+            fixtures::seed(&working, &files, case.line, file)?;
             let mut child = Command::new(&binary).current_dir(&working).stdout(Stdio::null()).stderr(Stdio::piped())
                 .env("PORT", "0").env("PLAIN_WEB_EXIT_AFTER", "1000000").env("PLAIN_LOG_LEVEL", "off").spawn().map_err(io_error)?;
             let stderr = child.stderr.take().unwrap();

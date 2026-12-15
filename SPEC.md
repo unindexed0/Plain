@@ -1806,6 +1806,13 @@ a case. The runner compares their results after the case finishes and reports th
 This is not a security sandbox: use only trusted code and avoid real services and absolute file paths.
 Test assertions do not run under `run` or `build`.
 
+To seed every case before setup, use `plain test suite.eng --fixtures '[["state.txt","fresh"]]'`.
+Each case gets new copies in its temporary directory, even after a failed assertion.
+The JSON array holds up to 16 [filename, text] pairs (32768 UTF-8 bytes total).
+Use 1–60 ASCII letters, digits, underscores or hyphens followed by `.txt`.
+No paths, reserved device names, case-insensitive duplicates or NULs.
+Use synthetic data only, up to 4096 UTF-8 bytes per file.
+
 #### Apps
 
 Write a group `test "A visitor can save"` with action and expectation sentences, followed by

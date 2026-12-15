@@ -70,7 +70,7 @@ fn results(case: &Case, name: &str, output: std::fs::File) -> Result<(), String>
     Ok(())
 }
 
-pub(super) fn run(source: &str, file: &str, cases: &[Case]) -> Result<bool, EngError> {
+pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files) -> Result<bool, EngError> {
     let dir = llvm::temp_dir("units");
     let result = (|| {
         let mut failed = 0;
@@ -88,6 +88,7 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case]) -> Result<bool, EngE
             let working = dir.join(i.to_string());
             let io_error = |e: std::io::Error| EngError::new(e.to_string(), case.line, file);
             std::fs::create_dir(&working).map_err(io_error)?;
+            super::fixtures::seed(&working, files, case.line, file)?;
             llvm::build(&program.prog, &program.types, &program.file, &binary)?;
             let mut child = Command::new(&binary).current_dir(&working).stdin(Stdio::null())
                 .stdout(std::fs::File::create(&log).map_err(io_error)?)
