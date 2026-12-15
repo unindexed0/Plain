@@ -64,10 +64,11 @@ class WriteFilePreview(unittest.TestCase):
                 writes = [point([2, 3, 2, 28], "write_file", True),
                           point([2, 30, 2, 55], "write_file", covered)]
                 branches = [point([2, 56, 2, 74], "else", True), point([2, 56, 2, 74], "then", covered)]
+                appends = [point([3, 3, 3, 28], "append_file", True)]
                 reads = [point([4, 3, 4, 39], "read_file", True)]
                 returns = [point([5, 3, 5, 20], "return", True)]
-                for mode, rows in [("statement", writes + reads + returns),
-                                   ("source", writes + branches + reads + returns), ("return", returns)]:
+                for mode, rows in [("statement", writes + appends + reads + returns),
+                                   ("source", writes + branches + appends + reads + returns), ("return", returns)]:
                     report = json.loads(run(f"--{mode}-coverage-preview").stderr)
                     self.assertEqual(report, dict(version=2, format=f"plain-{mode}-coverage-preview",
                                                   complete=True, points=rows))

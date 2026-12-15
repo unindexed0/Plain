@@ -3417,6 +3417,8 @@ impl<'a> Parser<'a> {
         // A direct write has the PRINT production but a distinct executable
         // effect. ADD-to-file append and any synthetic writes are not this role.
         let authored_write = k == "PRINT" && matches!(statement.k, St::WriteFile { append: false, .. });
+        // ADD also supports in-memory mutations; only the selected file append is this role.
+        let authored_append = k == "ADD" && matches!(statement.k, St::WriteFile { append: true, .. });
         let authored_set = k == "SET" && n >= 4 && toks[1].kind == "WORD" && toks[2].kind == "TO"
             && matches!(statement.k, St::Assign { .. });
         // The explicit SET ... TO grammar has already chosen the typed lvalue shape.
@@ -3441,7 +3443,7 @@ impl<'a> Parser<'a> {
                 && matches!(&expr.k, Ex::Bin(op, _, amount) if op == "*" && matches!(&amount.k, Ex::Num(2))));
         let authored_sort = k == "SORT" && matches!(statement.k, St::Sort { .. });
         let authored_reverse = k == "REVERSE" && matches!(statement.k, St::Reverse(_));
-        if authored_print || authored_write || authored_set || authored_remove || authored_read || authored_add || authored_double || authored_sort || authored_reverse || authored_field_set {
+        if authored_print || authored_write || authored_append || authored_set || authored_remove || authored_read || authored_add || authored_double || authored_sort || authored_reverse || authored_field_set {
             if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
                 use crate::core::return_sites::{record, record_add_candidate, record_double, record_field_set, record_read_file};
                 if authored_read { record_read_file(&statement, span); }

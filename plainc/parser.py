@@ -2056,6 +2056,8 @@ class Parser:
                 kind = "print"
             elif k == "PRINT" and isinstance(node, WriteFile) and not node.append:
                 kind = "write_file"
+            elif k == "ADD" and isinstance(node, WriteFile) and node.append:
+                kind = "append_file"
             elif (k == "READ" and len(toks) > 1 and is_word(toks[1], "file")
                   and isinstance(node, Assign) and isinstance(node.expr, Builtin)
                   and node.expr.name == "file_text"):

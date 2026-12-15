@@ -1804,9 +1804,8 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_out_print", "");
             }
             St::WriteFile { path, parts, append } => {
-                if !*append {
-                    self.cover_full_statement(s, TraceArm::WriteFile);
-                }
+                let arm = if *append { TraceArm::AppendFile } else { TraceArm::WriteFile };
+                self.cover_full_statement(s, arm);
                 let p = self.expr(path)?;
                 let text = self.glued(parts)?;
                 self.call("void", "pl_file_write", &format!("ptr {}, ptr {}, i32 {}", p, text, *append as i32));
@@ -3162,6 +3161,7 @@ pub(crate) enum TraceArm {
     Reverse,
     Try,
     FieldSet,
+    AppendFile,
 }
 
 #[derive(Clone, Copy)]
@@ -3200,6 +3200,7 @@ impl TraceArm {
             Self::Reverse => "reverse",
             Self::Try => "try",
             Self::FieldSet => "set_field",
+            Self::AppendFile => "append_file",
         }
     }
 }

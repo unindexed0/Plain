@@ -70,7 +70,9 @@ class AddPreview(unittest.TestCase):
                 (root / "main.eng").write_text(MAIN + extra, encoding="utf-8")
                 self.assertIn("PASS Small", run().stdout)
                 sets = [point(span, "assign", True) for span in ([2, 3, 2, 28], [3, 3, 3, 17], [3, 19, 3, 34])]
-                adds = [point([4, 3, 4, 20], "add", True), point([6, 3, 6, 20], "add", covered)]
+                adds = [point([4, 3, 4, 20], "add", True),
+                        point([5, 3, 5, 36], "append_file", True),
+                        point([6, 3, 6, 20], "add", covered)]
                 branches = [point([6, 21, 6, 39], "else", True), point([6, 21, 6, 39], "then", covered)]
                 returns = [point([7, 3, 7, 53], "return", True)]
                 for mode, rows in [("statement", sets + adds + returns), ("source", sets + adds + branches + returns),

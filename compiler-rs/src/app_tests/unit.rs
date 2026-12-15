@@ -1031,14 +1031,14 @@ test "Second": expect stored of 2 to be "β\n!\n".
                    llvm::emit(&traced.prog, &traced.types, file).unwrap());
         let writes = walk(&traced.prog).into_iter().filter(|s| matches!(s.k, St::WriteFile { .. })).collect::<Vec<_>>();
         assert!(writes.iter().any(|s| s.line == 3 && s.file == file && return_sites::lookup(s).is_none()));
-        assert!(writes.iter().any(|s| matches!(s.k, St::WriteFile { append: true, .. }) && return_sites::lookup(s).is_none()));
+        assert!(writes.iter().any(|s| matches!(s.k, St::WriteFile { append: true, .. }) && return_sites::lookup(s).is_some()));
         for nodes in [&writes, &clone_body(&writes, "old", "new")] {
             let spans = nodes.iter().filter_map(|s| {
                 let span = return_sites::lookup(s)?;
                 assert_eq!(s.file, local.to_str().unwrap());
                 Some((span.start, span.end))
             }).collect::<BTreeSet<_>>();
-            assert_eq!(spans, BTreeSet::from([((2, 3), (2, 28)), ((2, 30), (2, 55))]));
+            assert_eq!(spans, BTreeSet::from([((2, 3), (2, 28)), ((2, 30), (2, 55)), ((3, 3), (3, 28))]));
         }
 
         for (cases, mode, second) in [
@@ -1191,7 +1191,8 @@ add "tail" to generated.
                    llvm::emit(&traced.prog, &traced.types, file).unwrap());
         assert!(walk(&ordinary.prog).iter().all(|s| !return_sites::is_authored_list_add(s)));
         let nodes = walk(&traced.prog);
-        assert!(nodes.iter().any(|s| matches!(s.k, St::WriteFile { append: true, .. }) && return_sites::lookup(s).is_none()));
+        assert!(nodes.iter().any(|s| matches!(s.k, St::WriteFile { append: true, .. })
+            && return_sites::lookup(s).is_some() && !return_sites::is_authored_list_add(s)));
         assert!(nodes.iter().any(|s| s.line == 4 && s.file == file
             && matches!(&s.k, St::AddTo { kind, .. } if kind.borrow().as_str() == "list")
             && !return_sites::is_authored_list_add(s)));
@@ -1710,5 +1711,49 @@ say score of 0.
             assert_eq!(spans, BTreeSet::from([((6, 12), (6, 37)), ((6, 39), (6, 64)), ((8, 25), (8, 82))]));
         }
         assert_eq!(nodes.iter().filter(|s| matches!(&s.k, St::Assign { target, .. } if matches!(&target.k, Ex::Field { .. }))).count(), 6);
+    });
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_explicit_file_append_preserves_only_authored_append_origins() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use std::collections::BTreeSet;
+    let authored = r#"to find stored of a number
+  set fspath to "out.txt".
+  say "base" to file fspath.
+  say "α". add "α" to file "out.txt". add "β" to file fspath if the number is 2.
+  read the file fspath into content.
+  give back content.
+that's all.
+set xs to 1 and 2.
+set total to 3.
+add 4 to xs.
+add 1 to total.
+say stored of 1.
+"#;
+    let source = format!("{}add \"generated\" to file \"tail.txt\".\n", authored);
+    let file = "file-append.eng";
+    return_sites::scoped(|| {
+        let ordinary = crate::compile_source(&source, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(&source, file, crate::syntax::LEXICON_JSON, false, Some(authored.lines().count() as u32)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let is_append = |s: &crate::core::S| matches!(&s.k, St::WriteFile { append: true, .. });
+        assert!(walk(&ordinary.prog).iter().filter(|s| is_append(s)).all(|s| return_sites::lookup(s).is_none()));
+        let nodes = walk(&traced.prog);
+        let appends = nodes.into_iter().filter(is_append).collect::<Vec<_>>();
+        assert_eq!(appends.len(), 3);
+        assert!(appends.iter().any(|s| s.line == authored.lines().count() as u32 + 1
+            && return_sites::lookup(s).is_none()));
+        for nodes in [&appends, &clone_body(&appends, "old", "new")] {
+            let spans = nodes.iter().filter_map(|s| {
+                let span = return_sites::lookup(s)?;
+                assert!(!return_sites::is_authored_list_add(s));
+                assert_eq!(s.file, file);
+                Some((span.start, span.end))
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((4, 12), (4, 37)), ((4, 39), (4, 61))]));
+        }
     });
 }
