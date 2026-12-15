@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -81,6 +82,58 @@ else:
             edited = report["scenarios"][-1]["entries"][0]
             self.assertEqual(edited["entry"], report["edit"]["entry"])
             self.assertEqual(edited["sha256"], report["edit"]["sha256"])
+
+    def test_failed_clean_build_preserves_cli_artifact(self):
+        # Tiny local fixture with the weekly artifact basename; the hosted
+        # configuration and the 204k native run are not part of this test.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake = root / "plain"
+            fake.write_text("""#!/bin/sh
+if [ "$1" = --version ]; then
+    echo 'plain 0.3.0 (edition 2026)'
+elif [ "$1" = build ] && [ "${PWD##*/}" = entry-0001 ]; then
+    exit 17
+fi
+""", encoding="utf-8")
+            fake.chmod(0o700)
+            output = root / "compile-apps-200k.json"
+            env = dict(os.environ, ImageOS="ubuntu24", ImageVersion="fixture.1")
+            run = subprocess.run([
+                sys.executable, measure_apps.__file__, "--plain", str(fake),
+                "--profile", "debug", "--apps", "2", "--parts-per-app", "2",
+                "--seed", "2026", "--invocation-timeout", "5", "--overall-timeout", "10",
+                "--output", output.name,
+            ], cwd=root, env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            payload = output.read_text(encoding="utf-8")
+            self.assertNotIn(temp, payload)
+            report = json.loads(payload)
+            self.assertFalse(report["complete"])
+            self.assertEqual(report["stopped"], "compiler_failure")
+            self.assertEqual(report["original_manifest_sha256"],
+                             "eb314b42f195e86e57989cd30d6e0f53af1cf55320ea420dfbfb20c9008b39e3")
+            self.assertEqual(report["edited_manifest_sha256"],
+                             "ba777cb6e93cadabbd246b9ad46b36f971aa7118701db65001e83f57410c711d")
+            self.assertEqual(report["machine"]["cpu_count"], len(os.sched_getaffinity(0)))
+            self.assertEqual(report["machine"]["hosted_image_os"], "ubuntu24")
+            self.assertEqual(report["machine"]["hosted_image_version"], "fixture.1")
+            self.assertGreaterEqual(report["wall_seconds"], 0)
+            check, clean = report["scenarios"]
+            self.assertEqual((check["name"], clean["name"]), ("check_all", "clean_build_all"))
+            self.assertTrue(check["complete"])
+            self.assertFalse(clean["complete"])
+            self.assertEqual([row["exit_code"] for row in check["entries"]], [0, 0])
+            self.assertEqual([row["exit_code"] for row in clean["entries"]], [0, 17])
+            self.assertFalse(any(row["timed_out"] for row in clean["entries"]))
+            for stage in (check, clean):
+                self.assertEqual(stage["planned_lines"], 138)
+                self.assertEqual(stage["planned_bytes"], 6398)
+                self.assertGreater(stage["seconds"], 0)
+                self.assertGreater(stage["peak_rss_kib"], 0)
+                self.assertEqual(stage["peak_rss_kib"], max(row["peak_rss_kib"] for row in stage["entries"]))
+                self.assertEqual([row["sha256"] for row in stage["entries"]],
+                                 [row["sha256"] for row in report["entries"]])
 
     def test_timeout_preserves_partial_report(self):
         with tempfile.TemporaryDirectory() as temp:
