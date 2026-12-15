@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,22 @@ import measure
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux wait4 and RSS units")
 class CompileBenchmark(unittest.TestCase):
+    def test_cli_rejects_taken_report_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "missing.json"
+            link = Path(tmp) / "report.json"
+            link.symlink_to(target)
+            existing = Path(tmp) / "existing.json"
+            existing.write_text("prior")
+            for path in (existing, link):
+                result = subprocess.run(
+                    [sys.executable, measure.__file__, "--plain", "/bin/false",
+                     "--parts", "1", "--output", path], capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b"choose a new report file", result.stderr)
+            self.assertFalse(target.exists())
+            self.assertEqual(existing.read_text(), "prior")
+
     def test_reproducible_large_input(self):
         src, edit, line = measure.inputs(3000, 2026)
         self.assertEqual(src.count(b"\n"), 102001)

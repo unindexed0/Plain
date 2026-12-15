@@ -142,7 +142,7 @@ def main():
         parser.error("Linux is required for wait4 RSS in KiB")
     if not 1 <= args.parts <= 10000 or not 1 <= args.timeout <= 3600:
         parser.error("use 1..10000 parts and 1..3600 seconds")
-    if args.output.exists():
+    if args.output.exists() or args.output.is_symlink():
         parser.error("choose a new report file")
     return benchmark(args.plain, args.parts, args.seed, args.timeout, args.output,
                      args.profile, args.application_cache)
