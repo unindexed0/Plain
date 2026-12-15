@@ -39,6 +39,15 @@ class BlockCopy(unittest.TestCase):
             self.dst.unlink()
         self.assertEqual(list(self.dir.iterdir()), [self.src])
 
+    def test_existing_dangling_symlink_is_not_replaced(self):
+        target = self.dir/'missing'
+        self.dst.symlink_to(target)
+        with self.assertRaises(FileExistsError):
+            copy_file_blocks(self.src, self.dst, 1024, 1)
+        self.assertEqual(self.dst.readlink(), target)
+        self.assertFalse(target.exists())
+        self.assertFalse(list(self.dir.glob('.plain-copy-*')))
+
     @unittest.skipUnless(sys.platform == 'linux' and shutil.which('gcc'), 'Linux and GCC required')
     def test_native_runtime(self):
         stub = self.dir/'stub.c'
@@ -71,6 +80,13 @@ int main(int argc, char **argv) {
         self.assertEqual(run('30000','fault'), 7)
         self.assertFalse(self.dst.exists())
         self.assertFalse(list(self.dir.glob('.plain-copy-*')))
+        target = self.dir/'missing'
+        self.dst.symlink_to(target)
+        self.assertEqual(run('1'), 7)
+        self.assertEqual(self.dst.readlink(), target)
+        self.assertFalse(target.exists())
+        self.assertFalse(list(self.dir.glob('.plain-copy-*')))
+        self.dst.unlink()
         for n in (0, 1025, 30000):
             self.assertEqual(run(str(n)), 0)
             self.assertEqual(run('1'), 7)
