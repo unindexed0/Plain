@@ -240,11 +240,9 @@ fn main() {
     if cmd == "test" {
         if std::path::Path::new(path).is_dir() {
             if args.len() > 2 {
-                let option = if args[2..].iter().any(|arg| arg == "--update-snapshot") {
-                    "--update-snapshot"
-                } else {
-                    "--fixtures"
-                };
+                let option = args[2..].iter().map(String::as_str)
+                    .find(|arg| matches!(*arg, "--update-snapshot" | "--property"))
+                    .unwrap_or("--fixtures");
                 report(EngError::new(format!("Project test accepts no file options. Use {option} with one file."), 0, path));
             }
             exit(if project_tests::run(std::path::Path::new(path)) { 0 } else { 1 });

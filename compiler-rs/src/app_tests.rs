@@ -17,6 +17,7 @@ use crate::{compile_source, llvm};
 mod unit;
 mod fixtures;
 mod snapshots;
+mod properties;
 
 enum Action {
     Open(String),
@@ -402,6 +403,9 @@ fn perform(visitor: &mut Visitor, case: &Case, index: usize, snapshots: &mut sna
 }
 
 pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngError> {
+    if args.first().map(String::as_str) == Some("--property") {
+        return properties::run(source, file, &args[1..]);
+    }
     let (flags, update) = if args.len() >= 2 && args[args.len() - 2] == "--update-snapshot" {
         (&args[..args.len() - 2], args.last().map(String::as_str))
     } else {
@@ -423,7 +427,7 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
         if !names.is_empty() {
             return Err(EngError::new("Screen snapshots require an app with screens.", 0, file));
         }
-        return unit::run(source, file, &cases, &files);
+        return unit::run(source, file, &cases, &files, None);
     }
     for step in cases.iter().flat_map(|case| &case.steps) {
         if matches!(step.action, Action::Raise(_, _)) {

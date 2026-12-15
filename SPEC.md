@@ -1798,6 +1798,23 @@ Set `PLAIN_TEST_WORKERS` to 1–64 to run isolated screenless test cases concurr
 The default and invalid values use one worker. Results remain in source order.
 App tests still run serially. Cases that deliberately share external resources should use one worker.
 
+#### Integer-list properties
+
+Use `plain test examples/property_tests/reverse.eng.in --property --seed 42 --cases 20`
+(or replace `plain` with `python3 engc.py`). A template has exactly one `{{sample}}`
+placeholder for a list of numbers and one screenless test with one equality expectation.
+It runs each sample in the ordinary isolated screenless test runner. This option is for
+a single explicit template, not project discovery or fixtures.
+
+Samples start with the empty list and `[1, 2]` and then use a reproducible seed
+(unsigned 32-bit, default 0). There are 2–100 cases (default 20), with up to 12
+integer elements in −99..99. At the first failed expectation the runner tries deleting
+one element, then simplifying values toward zero. It reports the seed, original sample,
+and a locally reduced counterexample with a POSIX-shell replay command. `--replay '[0, 1]'`
+checks only that list without further shrinking. A malformed template, compile failure,
+or test process failure is reported as a runner error instead of a counterexample.
+The intentionally wrong `reverse_once.eng.in` example reports `[0, 1]`.
+
 #### Functions and libraries
 
 A file without screens can test local functions or call functions from a library brought in with `use`.

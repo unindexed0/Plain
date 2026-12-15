@@ -62,7 +62,7 @@ def results(case, name, output):
     return ""
 
 
-def run_units(source, path, cases, compile_source, fixtures=()):
+def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None):
     root = str(Path(__file__).resolve().parents[1])
     child = [sys.executable, "-B", "-c",
              "import sys; sys.path.insert(0, sys.argv[2]); import engc; "
@@ -101,6 +101,10 @@ def run_units(source, path, cases, compile_source, fixtures=()):
 
     def report(case, problem):
         nonlocal failed
+        if outcomes is not None:
+            outcomes.append(problem)
+            failed += bool(problem)
+            return
         print(f"{'FAIL' if problem else 'PASS'} {case.name}")
         if problem:
             failed += 1
@@ -126,5 +130,6 @@ def run_units(source, path, cases, compile_source, fixtures=()):
                     report(case, problem)
                 if issue is not None:
                     raise issue
-    print(f"{len(cases)} tests, {len(cases) - failed} passed, {failed} failed.")
+    if outcomes is None:
+        print(f"{len(cases)} tests, {len(cases) - failed} passed, {failed} failed.")
     return int(failed > 0)

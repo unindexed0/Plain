@@ -70,7 +70,7 @@ fn results(case: &Case, name: &str, output: std::fs::File) -> Result<(), String>
     Ok(())
 }
 
-pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files) -> Result<bool, EngError> {
+pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files, mut outcomes: Option<&mut Vec<Result<(), String>>>) -> Result<bool, EngError> {
     let dir = llvm::temp_dir("units");
     let result = (|| {
         let mut failed = 0;
@@ -115,6 +115,11 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
             Ok(outcome)
         };
         let mut report = |case: &Case, outcome: Result<(), String>| {
+            if let Some(ref mut captures) = outcomes {
+                failed += usize::from(outcome.is_err());
+                captures.push(outcome);
+                return;
+            }
             if let Err(problem) = outcome {
                 failed += 1;
                 println!("FAIL {}\n  {problem}", case.name);
@@ -157,7 +162,9 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
                 }
             }
         }
-        println!("{} tests, {} passed, {failed} failed.", cases.len(), cases.len() - failed);
+        if outcomes.is_none() {
+            println!("{} tests, {} passed, {failed} failed.", cases.len(), cases.len() - failed);
+        }
         Ok(failed == 0)
     })();
     let _ = std::fs::remove_dir_all(dir);

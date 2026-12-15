@@ -1,0 +1,8 @@
+to find the restored version of some numbers
+  set copy to the numbers.
+  reverse the copy.
+  reverse the copy.
+  give back the copy.
+that's all.
+set sample to {{sample}}.
+test "Property": expect the restored version of sample to be sample.

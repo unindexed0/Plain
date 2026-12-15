@@ -198,10 +198,14 @@ def main(argv):
             from plainc.app_tests import run_tests
             if os.path.isdir(path):
                 if argv[2:]:
-                    option = "--update-snapshot" if "--update-snapshot" in argv[2:] else "--fixtures"
+                    option = next((flag for flag in argv[2:]
+                                   if flag in ("--update-snapshot", "--property")), "--fixtures")
                     raise EngError(f"Project test accepts no file options. Use {option} with one file.", 0, path)
                 from plainc.test_discovery import run_project
                 return run_project(path, compile_source)
+            if argv[2:3] == ["--property"]:
+                from plainc.properties import run_property
+                return run_property(path, argv[3:], compile_source)
             from plainc.fixtures import parse as parse_fixtures
             with open(path, encoding="utf-8") as f:
                 flags = argv[2:]
