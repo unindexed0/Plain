@@ -1907,3 +1907,62 @@ say score of 0.
         }
     });
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_direct_command_call_origins_exclude_values_and_generated_dispatch() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use std::collections::BTreeSet;
+    let authored = r#"set tally to 0.
+to record a number
+  say "Entered command".
+  set tally to the number.
+that's all.
+to find score of a number
+  try the following
+    say "α". record (2 divided by the number).
+    record 7 if the number is 2.
+  if something goes wrong
+    give back 9.
+  that's all.
+  give back tally.
+that's all.
+say score of 1.
+"#;
+    let source = format!("{}record 42.\n", authored);
+    let file = "command-call.eng";
+    return_sites::scoped(|| {
+        let ordinary = crate::compile_source(&source, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(&source, file, crate::syntax::LEXICON_JSON, false, Some(authored.lines().count() as u32)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let is_call = |s: &crate::core::S| matches!(&s.k, St::CallStmt(_));
+        assert!(walk(&ordinary.prog).iter().filter(|s| is_call(s)).all(|s| return_sites::lookup(s).is_none()));
+        let calls = walk(&traced.prog).into_iter().filter(is_call).collect::<Vec<_>>();
+        assert_eq!(calls.len(), 3);
+        assert!(calls.iter().any(|s| s.line == authored.lines().count() as u32 + 1
+            && return_sites::lookup(s).is_none()));
+        for nodes in [&calls, &clone_body(&calls, "old", "new")] {
+            let spans = nodes.iter().filter_map(|s| {
+                let span = return_sites::lookup(s)?;
+                assert_eq!(s.file, file);
+                Some((span.start, span.end))
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((8, 14), (8, 46)), ((9, 5), (9, 13))]));
+        }
+
+        let dispatch = r#"an animal has a name.
+a dog is a kind of animal.
+to describe an animal, say the name of the animal.
+to describe a dog, say the name of the dog.
+set pet to a new dog with name "Rex".
+describe pet.
+"#;
+        let compiled = crate::compile_with_authored_ifs(dispatch, "dispatch.eng", crate::syntax::LEXICON_JSON, false,
+            Some(dispatch.lines().count() as u32)).unwrap();
+        let calls = walk(&compiled.prog).into_iter().filter(is_call).collect::<Vec<_>>();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls.iter().filter_map(|s| return_sites::lookup(s))
+            .map(|span| (span.start, span.end)).collect::<Vec<_>>(), [((6, 1), (6, 13))]);
+    });
+}

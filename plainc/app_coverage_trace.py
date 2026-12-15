@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import Lock
 
 from .branch_coverage import Tracer
-from .core import AddTo, Assign, Break, Continue, CopyFile, DeleteFile, Fail, ForEach, ForRange, Print, RemoveAt, RemoveKey, RemoveValue, Repeat, Return, Reverse, Sort, Try, Var, While, WriteFile, walk_stmts
+from .core import AddTo, Assign, Break, CallStmt, Continue, CopyFile, DeleteFile, Fail, ForEach, ForRange, Print, RemoveAt, RemoveKey, RemoveValue, Repeat, Return, Reverse, Sort, Try, Var, While, WriteFile, walk_stmts
 
 
 class AppTrace(Tracer):
@@ -49,6 +49,8 @@ class AppTrace(Tracer):
                     arm = "sort"
                 elif statements and isinstance(statement, Reverse):
                     arm = "reverse"
+                elif statements and isinstance(statement, CallStmt):
+                    arm = "call"
                 elif statements and isinstance(statement, Try):
                     arm = "try"
                 elif statements and isinstance(statement, Repeat):

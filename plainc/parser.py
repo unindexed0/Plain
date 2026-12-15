@@ -2084,6 +2084,9 @@ class Parser:
                   and isinstance(node.target, Var) and isinstance(node.expr, Bin)
                   and node.expr.op == "*" and isinstance(node.expr.right, Num) and node.expr.right.value == 2):
                 kind = "double"
+            elif isinstance(node, CallStmt):
+                # Command matching selected a whole statement, not a value call.
+                kind = "call"
             elif k == "ADD" and isinstance(node, AddTo):
                 # Typed coverage distinguishes list and scalar numeric AddTo.
                 kind = "add_candidate"

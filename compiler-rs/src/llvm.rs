@@ -2114,6 +2114,7 @@ impl<'a> Gen<'a> {
                 self.write_target(target, r, &t)?;
             }
             St::CallStmt(c) => {
+                self.cover_full_statement(s, TraceArm::Call);
                 self.call_fn(c)?;
             }
             St::FuncDef(_) | St::Handler { .. } | St::Persist(_) => {}
@@ -3171,6 +3172,7 @@ pub(crate) enum TraceArm {
     CopyFile,
     DeleteFile,
     AddNumber,
+    Call,
 }
 
 #[derive(Clone, Copy)]
@@ -3213,6 +3215,7 @@ impl TraceArm {
             Self::CopyFile => "copy_file",
             Self::DeleteFile => "delete_file",
             Self::AddNumber => "add_number",
+            Self::Call => "call",
         }
     }
 }
