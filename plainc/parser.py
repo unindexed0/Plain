@@ -1096,6 +1096,14 @@ class Parser:
         if known:
             res.append((self.make_var(t.value), i + 1))
         nxt = toks[i + 1] if i + 1 < len(toks) else None
+        # Keep ordinary words and existing definitions ahead of these opt-in phrases.
+        if t.value == "unicode" and not res:
+            for tail, op in ((("nfc", "of"), "unicode_nfc"), (("lowercase", "of"), "unicode_lower"),
+                             (("uppercase", "of"), "unicode_upper"), (("grapheme", "count", "of"), "unicode_grapheme_count")):
+                end = i + 1 + len(tail)
+                if end <= len(toks) and all(is_word(tok, w) for tok, w in zip(toks[i + 1:end], tail)):
+                    res += [(Builtin(op, [x]), j) for x, j in self.tight(toks, end)]
+                    break
         if t.value == "new" and nxt is not None and nxt.kind == "WORD" and nxt.value in self.kinds.by_name:
             res += self.new_object(self.kinds.by_name[nxt.value], toks, i + 2)
         elif t.value == "new" and is_word(nxt, "id"):
@@ -2057,6 +2065,13 @@ class Parser:
                 return self.at(Eval(Builtin("web_status", [Num(toks[2].value)])))
             return self.reply_stmt(toks)
         if k == "SET":
+            if (n >= 7 and toks[1].kind == "LP" and is_word(toks[2], "copy") and toks[3].kind == "RP"
+                    and toks[4].kind == "WORD" and toks[5].kind == "TO"):
+                name = toks[4].value
+                if "." in name or name.startswith(USER) or self.scope_of(name) is not None:
+                    self.err("A copy needs a new name.")
+                source = self.value(toks[6:])
+                return self.at(Assign(self.define(toks[4]), Builtin("graph_copy", [source])))
             if (n >= 7 and toks[1].kind == "LP" and is_word(toks[2], "constant") and toks[3].kind == "RP"
                     and toks[4].kind == "WORD" and toks[5].kind == "TO"):
                 name = toks[4].value

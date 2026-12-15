@@ -1873,6 +1873,7 @@ impl Checker {
             Rc::new(move |c| format!("\"{}\" needs text, but \"{}\" is {}.", en(&e), sub, c.words(&a0, false)))
         };
         match n {
+            "graph_copy" => Ok(a0),
             "length" => {
                 let sub = sub.clone();
                 self.when_known(
@@ -2057,6 +2058,10 @@ impl Checker {
                 let msg: Msg = Rc::new(move |c| format!("A chart shows numbers, and \"{}\" is {}.", sub3, c.words(&a03, false)));
                 self.numeric_or_money(a0, msg, true)?;
                 Ok(text_t())
+            }
+            "unicode_nfc" | "unicode_lower" | "unicode_upper" | "unicode_grapheme_count" => {
+                self.eq(&a0, &text_t(), needs_text())?;
+                Ok(if n == "unicode_grapheme_count" { int() } else { text_t() })
             }
             "upper" | "lower" | "trim" | "path_part" => {
                 self.eq(&a0, &text_t(), needs_text())?;
@@ -3246,6 +3251,37 @@ fn find_generic(funcs: &Funcs) -> HashSet<String> {
     generic
 }
 
+fn check_graph_copies(prog: &[S], c: &Checker) -> Res<()> {
+    fn safe(t: &Ty, c: &Checker, seen: &mut HashSet<String>) -> bool {
+        let n = t.name();
+        if matches!(n, "Int" | "Float" | "Bool" | "Text" | "Ratio") || n.starts_with("Money:") || n.starts_with("Exact:") {
+            return true;
+        }
+        if matches!(n, "List" | "Map" | "Maybe") {
+            return t.c().args.iter().all(|a| safe(a, c, seen));
+        }
+        let Some(name) = n.strip_prefix("Kind:") else { return false };
+        safe_kind(name, c, seen)
+    }
+    fn safe_kind(name: &str, c: &Checker, seen: &mut HashSet<String>) -> bool {
+        if !seen.insert(name.to_string()) {
+            return true;
+        }
+        c.kind_fields[name].values().all(|x| safe(&c.deep(x), c, seen))
+            && c.parent.iter().all(|(child, parent)| parent != name || safe_kind(child, c, seen))
+    }
+    let mut all = vec![];
+    walk_stmts(prog, true, &mut all);
+    for s in all {
+        if let St::Assign { expr, .. } = &s.k {
+            if matches!(&expr.k, Ex::Builtin(n, _) if n == "graph_copy") && !safe(&c.deep(&c.ty(expr)), c, &mut HashSet::new()) {
+                return Err(EngError::new("A copy can only contain data, not functions, jobs or handles.", s.line, &s.file));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_constants(c: &Checker, prog: &[S], constants: &IndexMap<String, S>) -> Res<()> {
     if constants.is_empty() {
         return Ok(());
@@ -3324,6 +3360,7 @@ pub fn check(prog: &mut Vec<S>, funcs: &Funcs) -> Res<Types> {
     for i in &c.instances {
         prog.push(Rc::new(Stmt { line: 0, file: String::new(), k: St::FuncDef(i.clone()) }));
     }
+    check_graph_copies(prog, &c)?;
     let mut types = Types { c, api_schema: String::new(), settings };
     types.api_schema = crate::api::openapi(prog, &types)?;
     Ok(types)

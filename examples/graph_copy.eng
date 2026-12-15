@@ -1,0 +1,8 @@
+a pair has a left (a list of numbers) and a right (a list of numbers).
+set numbers to 1 and 2.
+set original to a new pair with left numbers and right numbers.
+set (copy) draft to original.
+set other to the left of draft.
+add 3 to other.
+say the right of draft.
+say the left of original.

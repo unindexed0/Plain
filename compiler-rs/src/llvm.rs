@@ -14,7 +14,7 @@ use crate::types::{float, ratio_t, text_t, Ty, Types};
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 23] = [
+pub const RUNTIME: [(&str, &str); 25] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
     ("wasm/sjlj.c", include_str!("../../runtime/wasm/sjlj.c")),
@@ -26,6 +26,8 @@ pub const RUNTIME: [(&str, &str); 23] = [
     ("core.c", include_str!("../../runtime/core.c")),
     ("debug.c", include_str!("../../runtime/debug.c")),
     ("text.c", include_str!("../../runtime/text.c")),
+    ("unicode16.h", include_str!("../../runtime/unicode16.h")),
+    ("unicode16_data.h", include_str!("../../runtime/unicode16_data.h")),
     ("pattern.c", include_str!("../../runtime/pattern.c")),
     ("time.c", include_str!("../../runtime/time.c")),
     ("jsonpath.c", include_str!("../../runtime/jsonpath.c")),
@@ -1031,6 +1033,12 @@ impl<'a> Gen<'a> {
         let fl = float();
         let n = if n == "chart_value" { "thousands" } else { n }; // a chart's value is written with thousands separators
         Ok(match n {
+            "graph_copy" => {
+                let slot = self.to_slot(a, t);
+                let desc = self.desc(t);
+                let result = self.call("i64", "pl_graph_copy", &format!("i64 {}, ptr {}", slot, desc));
+                self.from_slot(result, t)
+            }
             "sum" | "average" if t.name() == "Ratio" => self.call("ptr", &format!("pl_ratio_{}", n), &format!("ptr {}", a)),
             "to_exact" => match atn.as_str() {
                 "Ratio" => a,
@@ -1135,6 +1143,9 @@ impl<'a> Gen<'a> {
                 let kind = ["ui_heading", "ui_paragraph", "ui_button", "ui_field", "ui_password", "ui_link"].iter().position(|x| *x == n).unwrap();
                 let second = if vs.len() > 1 { vs[1].clone() } else { "null".into() };
                 self.call("ptr", "pl_ui_part", &format!("i32 {}, ptr {}, ptr {}", kind, a, second))
+            }
+            "unicode_nfc" | "unicode_lower" | "unicode_upper" | "unicode_grapheme_count" => {
+                self.call(if n == "unicode_grapheme_count" { "i64" } else { "ptr" }, &format!("pl_{n}"), &format!("ptr {}", a))
             }
             "upper" | "lower" | "trim" | "words" | "lines" | "letters" | "path_part" => self.call("ptr", &format!("pl_{}", n), &format!("ptr {}", a)),
             "moment_now" => self.call("ptr", "pl_moment_now", ""),

@@ -90,6 +90,10 @@ int pl_map_text_keys(Map *m);
 int64_t pl_map_value_at(Map *m, int64_t key);
 
 char *pl_lower(const char *s);
+char *pl_unicode_lower(const char *s);
+char *pl_unicode_upper(const char *s);
+char *pl_unicode_nfc(const char *s);
+int64_t pl_unicode_grapheme_count(const char *s);
 char *pl_path_part(const char *s);
 
 /* kinds of things declared in the program ("a book has a title and a year") */

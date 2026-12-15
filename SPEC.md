@@ -211,6 +211,9 @@ an item has a cost (exact number).
 | Written | Result |
 |---|---|
 | `x in uppercase`, `x in lowercase` | the case changed, for supported Latin and Cyrillic characters |
+| `unicode nfc of x` | text in Unicode Normalization Form C (NFC) |
+| `unicode uppercase of x`, `unicode lowercase of x` | Unicode 16 default case conversion, independent of locale |
+| `unicode grapheme count of x` | the number of extended grapheme clusters in the text |
 | `x trimmed` | without spaces, tabs and line breaks at the ends |
 | `x with "a" replaced by "b"` | every occurrence replaced |
 | `the words of x` | a list of words (split at spaces, tabs and line breaks) |
@@ -225,6 +228,13 @@ an item has a cost (exact number).
 | `x padded to 10`, `x padded on the left to 10` | the text with spaces added on the right or left up to 10 letters |
 | `x repeated 3 times` | the text three times in a row |
 | `the code of "A"`, `the letter with code 1046` | the code of a letter (65) and the letter of a code (Ж) |
+
+Ordinary text length and letter positions count Unicode code points. One visible character
+can contain several code points: `👨‍👩‍👧‍👦` has length 7, but `unicode grapheme count of "👨‍👩‍👧‍👦"`
+is 1. NFC combines `e` and a following combining acute accent into `é`.
+`unicode lowercase of "ΟΣ"` gives `ος`. The four Unicode phrases require text;
+`unicode nfc of 42` is a type error. Existing names and matching user definitions
+take precedence. Ordinary case conversion, equality and search do not change.
 
 Parts of text are glued with `and then` or `followed by` (section 5.1), also in the value of a name: `set greeting to "Hi" and then name and then "!"`. `add "!" to greeting` glues text onto a name without a space.
 
@@ -294,6 +304,8 @@ set ready to age is 18.                  a name can hold yes or no
 The form `X is …` sets only when the name starts the sentence. After `if`, `until` and `when`, `is` compares.
 
 Use `set (constant) limit to 10.` for a new single-word name at the top level. It can hold a whole number, decimal, yes/no or text. The compiler rejects later writes, including changes inside a function and reuse as a loop variable. Assigning its value to another name does not make that name constant. Lists, tables and objects cannot use this form. The word `constant` remains an ordinary name outside this marker.
+
+Use `set (copy) draft to original.` to give a new single-word name an independent, mutable copy. The source is evaluated once. All reachable lists, tables and objects are copied. Shared references stay shared within the copy, and cycles stay cycles. Functions, jobs, secrets and foreign handles are not copyable, even in nested fields or possible derived kinds. Ordinary assignment still shares references; neither graph is frozen.
 
 ### 4.3 Changing values
 

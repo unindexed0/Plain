@@ -547,6 +547,9 @@ class Interpreter:
         n = e.name
         args = [self.ev(a) for a in e.args]
         a = args[0] if args else None
+        if n == "graph_copy":
+            from copy import deepcopy
+            return deepcopy(a)
         if n == "length":
             return len(a)
         if n == "sum" and self.T(e).name == "Ratio":
@@ -622,6 +625,11 @@ class Interpreter:
             if at.name.startswith("Money:"):           # 1,234,567.50 dollars
                 return group_digits(fmt(a, at))
             return number_format(a, at.name == "Int", "thousands" if n == "chart_value" else n)
+        if n in ("unicode_nfc", "unicode_lower", "unicode_upper", "unicode_grapheme_count"):
+            from . import unicode16
+            if n == "unicode_grapheme_count":
+                return len(unicode16.graphemes(a))
+            return {"unicode_nfc": unicode16.nfc, "unicode_lower": unicode16.lower, "unicode_upper": unicode16.upper}[n](a)
         if n == "upper":
             return upper(a)
         if n == "path_part":                 # a value in an address: every byte but letters, digits and -._~ as %XX

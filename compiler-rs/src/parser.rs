@@ -1789,6 +1789,23 @@ impl<'a> Parser<'a> {
             res.push((self.make_var(&t.value), i + 1));
         }
         let nxt = toks.get(i + 1);
+        // Existing definitions and names take precedence over these opt-in phrases.
+        if t.value == "unicode" && res.is_empty() {
+            for (tail, op) in [
+                (&["nfc", "of"][..], "unicode_nfc"),
+                (&["lowercase", "of"][..], "unicode_lower"),
+                (&["uppercase", "of"][..], "unicode_upper"),
+                (&["grapheme", "count", "of"][..], "unicode_grapheme_count"),
+            ] {
+                let end = i + 1 + tail.len();
+                if end <= toks.len() && toks[i + 1..end].iter().zip(tail).all(|(t, w)| t.is_word(&[*w])) {
+                    for (x, j) in self.tight(toks, end)? {
+                        res.push((builtin(op, vec![x]), j));
+                    }
+                    break;
+                }
+            }
+        }
         if t.value == "new" {
             if let Some(n) = nxt {
                 if n.kind == "WORD" {
@@ -3398,6 +3415,16 @@ impl<'a> Parser<'a> {
                     return Ok(self.at(St::Eval(builtin("web_status", vec![num(code)]))));
                 }
                 return self.reply_stmt(toks);
+            }
+            "SET" if n >= 7 && toks[1].kind == "LP" && toks[2].is_word(&["copy"]) && toks[3].kind == "RP"
+                && toks[4].kind == "WORD" && toks[5].kind == "TO" => {
+                let name = &toks[4].value;
+                if name.contains('.') || name.starts_with(USER) || self.scope_of(name).is_some() {
+                    return self.err("A copy needs a new name.");
+                }
+                let source = self.value(&toks[6..])?;
+                let target = self.define(&toks[4]);
+                return Ok(self.at(St::Assign { target, expr: builtin("graph_copy", vec![source]) }));
             }
             "SET" if n >= 7 && toks[1].kind == "LP" && toks[2].is_word(&["constant"]) && toks[3].kind == "RP"
                 && toks[4].kind == "WORD" && toks[5].kind == "TO" => {

@@ -941,20 +941,37 @@ int64_t pl_job_wait(void *job, const char *what) {
 typedef struct {
     int64_t *from, *to;
     int64_t n, cap;
+    int containers;  /* explicit copies preserve shared containers; background capture is unchanged */
 } Seen;
 
+static void remember_copy(Seen *seen, int64_t v, void *c) {
+    if (seen->n == seen->cap) {
+        seen->cap = seen->cap ? seen->cap * 2 : 16;
+        int64_t *f = GC_MALLOC(seen->cap * sizeof(int64_t)), *t = GC_MALLOC(seen->cap * sizeof(int64_t));
+        if (seen->n) memcpy(f, seen->from, seen->n * sizeof(int64_t)), memcpy(t, seen->to, seen->n * sizeof(int64_t));
+        seen->from = f, seen->to = t;
+    }
+    seen->from[seen->n] = v;
+    seen->to[seen->n++] = (int64_t)(intptr_t)c;
+}
+
 static int64_t deep(int64_t v, const char *d, Seen *seen) {
+    if (seen->containers && v && (*d == 'L' || *d == 'M'))
+        for (int64_t i = 0; i < seen->n; i++)
+            if (seen->from[i] == v) return seen->to[i];
     switch (*d) {
     case '?': return !v || pl_desc_boxed(d + 1) ? v : deep(v, d + 1, seen);   /* a box never changes */
     case 's': return (int64_t)(intptr_t)pl_strdup((const char *)(intptr_t)v);
     case 'L': {
         List *l = (List *)(intptr_t)v, *c = pl_list_of(d + 1);
+        if (seen->containers && v) remember_copy(seen, v, c);
         for (int64_t i = 0; l && i < l->len; i++) pl_list_add(c, deep(l->items[i], d + 1, seen));
         return (int64_t)(intptr_t)c;
     }
     case 'M': {
         Map *m = (Map *)(intptr_t)v;
         Map *c = pl_map_new(d[1] == 's');
+        if (seen->containers && v) remember_copy(seen, v, c);
         const char *vd = pl_skip_desc(d + 1);
         List *keys = pl_map_keys(m);
         for (int64_t i = 0; i < keys->len; i++) {
@@ -971,19 +988,17 @@ static int64_t deep(int64_t v, const char *d, Seen *seen) {
         const Kind *k = &kinds[o[0]];
         int64_t *c = pl_alloc((k->nfields + 1) * sizeof(int64_t));
         c[0] = o[0];
-        if (seen->n == seen->cap) {
-            seen->cap = seen->cap ? seen->cap * 2 : 16;
-            int64_t *f = GC_MALLOC(seen->cap * sizeof(int64_t)), *t = GC_MALLOC(seen->cap * sizeof(int64_t));
-            if (seen->n) memcpy(f, seen->from, seen->n * sizeof(int64_t)), memcpy(t, seen->to, seen->n * sizeof(int64_t));
-            seen->from = f, seen->to = t;
-        }
-        seen->from[seen->n] = v;
-        seen->to[seen->n++] = (int64_t)(intptr_t)c;
+        remember_copy(seen, v, c);
         for (int i = 0; i < k->nfields; i++) c[i + 1] = deep(o[i + 1], k->descs[i], seen);
         return (int64_t)(intptr_t)c;
     }
     default: return v;   /* numbers, yes/no, money, functions: nothing in them can change */
     }
+}
+
+int64_t pl_graph_copy(int64_t v, const char *desc) {
+    Seen seen = {.containers = 1};
+    return deep(v, desc, &seen);
 }
 
 int64_t pl_deep_copy(int64_t v, const char *desc) {

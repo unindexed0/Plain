@@ -38,6 +38,8 @@ static void encode(Buf *b, uint32_t cp) {
             buf_putc(b, (char)(0x80 | (cp >> 6 & 63))), buf_putc(b, (char)(0x80 | (cp & 63)));
 }
 
+#include "unicode16.h"
+
 /* Upper -> lower pairs beyond the regular ranges: extended Cyrillic pairs. Same table as plainc/values.py. */
 static const uint32_t extended_case_pairs[][2] = {{0x492, 0x493}, {0x49A, 0x49B}, {0x4A2, 0x4A3}, {0x4AE, 0x4AF},
                                      {0x4B0, 0x4B1}, {0x4BA, 0x4BB}, {0x4D8, 0x4D9}, {0x4E8, 0x4E9}};

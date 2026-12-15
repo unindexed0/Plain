@@ -1025,6 +1025,8 @@ class Checker:
         a0 = ts[0] if ts else None
         sub = english(args[0], False) if args else ""
         num_msg = lambda: f'"{english(e)}" needs a number, but "{sub}" is {words(a0)}.'
+        if n == "graph_copy":
+            return a0
         if n == "length":
             def decide(c):
                 if c.name not in ("Text", "List", "Map"):
@@ -1114,6 +1116,9 @@ class Checker:
             if not step(False):
                 self.defer(step)
             return TEXT
+        if n in ("unicode_nfc", "unicode_lower", "unicode_upper", "unicode_grapheme_count"):
+            self.eq(a0, TEXT, lambda: f'"{english(e)}" needs text, but "{sub}" is {words(a0)}.')
+            return INT if n == "unicode_grapheme_count" else TEXT
         if n in ("upper", "lower", "trim", "path_part"):
             self.eq(a0, TEXT, lambda: f'"{english(e)}" needs text, but "{sub}" is {words(a0)}.')
             return TEXT
@@ -1782,6 +1787,27 @@ def find_generic(funcs):
     return generic
 
 
+def check_graph_copies(prog, checker):
+    def safe(t, seen):
+        if t.name in ("Int", "Float", "Bool", "Text", "Ratio") or is_money(t):
+            return True
+        if t.name in ("List", "Map", "Maybe"):
+            return all(safe(a, seen) for a in t.args)
+        if not t.name.startswith("Kind:"):
+            return False
+        name = t.name[5:]
+        if name in seen:
+            return True
+        seen.add(name)
+        return (all(safe(deep(x), seen) for x in checker.kind_fields[name].values()) and
+                all(safe(Con("Kind:" + child), seen) for child, parent in PARENT.items() if parent == name))
+
+    for s in walk_stmts(prog):
+        if isinstance(s, Assign) and isinstance(s.expr, Builtin) and s.expr.name == "graph_copy":
+            if not safe(deep(s.expr.ty), set()):
+                raise EngError("A copy can only contain data, not functions, jobs or handles.", s.line, s.file)
+
+
 def check_constants(prog, constants):
     if not constants:
         return
@@ -1827,6 +1853,7 @@ def check(prog, funcs):
     # backends see one function per generic use, with known types
     prog[:] = [s for s in prog if not (isinstance(s, FuncDef) and s.sig.name in generic)] + \
         [FuncDef(i) for i in c.instances]
+    check_graph_copies(prog, c)
     from .api import openapi
     types = Types(c)
     types.settings = names

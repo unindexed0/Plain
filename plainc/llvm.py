@@ -627,6 +627,10 @@ class Gen:
         ts = [self.T(a) for a in e.args]
         vs = [self.expr(a, n != "length") for a in e.args]
         a, at = (vs[0], ts[0]) if vs else (None, None)
+        if n == "graph_copy":
+            slot = self.to_slot(a, at)
+            result = self.call("i64", "pl_graph_copy", f"i64 {slot}, ptr {self.desc(at)}")
+            return self.from_slot(result, at)
         if n == "length":
             fn = {"Text": "pl_text_len", "List": "pl_list_len", "Map": "pl_map_len"}[at.name]
             return self.call("i64", fn, f"ptr {a}")
@@ -705,6 +709,8 @@ class Gen:
             return self.call("ptr", "pl_format_number", f"double {self.conv(a, at, FLOAT) if not whole else '0.0'}, "
                                                         f"i64 {a if whole else 0}, i32 {int(whole)}, "
                                                         f"i32 {NUMBER_FORMATS.index(n)}")
+        if n in ("unicode_nfc", "unicode_lower", "unicode_upper", "unicode_grapheme_count"):
+            return self.call("i64" if n == "unicode_grapheme_count" else "ptr", f"pl_{n}", f"ptr {a}")
         if n in ("upper", "lower", "trim", "words", "lines", "letters", "path_part"):
             return self.call("ptr", f"pl_{n}", f"ptr {a}")
         if n == "or_else":           # the phone of ana defaulting to "none"
@@ -1711,7 +1717,7 @@ def build_for(ir, target, output):
     if target == "windows":
         return build_windows(ir, output)
     h = hashlib.sha256()
-    for name in WASM_SOURCES + ["plain_rt.h", "json.h", "wasm/gc.h", "wasm/pthread.h", "wasm/setjmp.h"]:
+    for name in WASM_SOURCES + ["plain_rt.h", "json.h", "unicode16.h", "unicode16_data.h", "wasm/gc.h", "wasm/pthread.h", "wasm/setjmp.h"]:
         with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
             h.update(name.encode() + f.read())
     cache = os.path.join(tempfile.gettempdir(), f"plain-runtime-{target}-{h.hexdigest()[:16]}")
@@ -1736,7 +1742,7 @@ def build_for(ir, target, output):
 def build_windows(ir, output):
     flags, gc = windows_flags()
     h = hashlib.sha256((gc + " ".join(flags)).encode())     # the objects are built with these flags
-    for name in WINDOWS_SOURCES + ["plain_rt.h", "json.h"]:
+    for name in WINDOWS_SOURCES + ["plain_rt.h", "json.h", "unicode16.h", "unicode16_data.h"]:
         with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
             h.update(name.encode() + f.read())
     cache = os.path.join(tempfile.gettempdir(), f"plain-runtime-windows-{h.hexdigest()[:16]}")
