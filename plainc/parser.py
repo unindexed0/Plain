@@ -1888,7 +1888,7 @@ class Parser:
                 node.authored_if = span
         return self.at(node)
 
-    def sentence(self, toks, origins=None):
+    def sentence(self, toks, origins=None, *, legacy_origins=True):
         """Parse one sentence. Returns a statement, a block header, End or ElseMark."""
         self.memo = {}
         if not toks:
@@ -1989,9 +1989,10 @@ class Parser:
         if k in ("IF", "WHILE"):
             cut = next(iter(top_positions(toks, ("COMMA", "THEN"))), None)
             cond = self.one_cond(toks[1:cut])
-            body = [] if cut is None else [self.sentence(strip_commas(toks[cut + 1:]), origins)]
+            body = [] if cut is None else [self.sentence(strip_commas(toks[cut + 1:]), origins,
+                                                         legacy_origins=legacy_origins)]
             if k == "IF":
-                return self.authored_if(If(cond, body), toks[:cut], origins)
+                return self.authored_if(If(cond, body), toks[:cut], origins if legacy_origins else None)
             node = self.at(While(cond, body))
             if origins is not None:
                 span = self.authored_span(toks[:cut], origins)
@@ -2011,10 +2012,11 @@ class Parser:
             return node
         guard = next((i for i, t in enumerate(toks) if t.kind == "IF" and i > 0), None)
         if guard is not None:
-            body = self.sentence(strip_commas(toks[:guard]), origins)
-            return self.authored_if(If(self.one_cond(toks[guard + 1:]), [body]), toks[guard:], origins)
+            body = self.sentence(strip_commas(toks[:guard]), origins, legacy_origins=legacy_origins)
+            return self.authored_if(If(self.one_cond(toks[guard + 1:]), [body]), toks[guard:],
+                                    origins if legacy_origins else None)
         if k == "REPEAT":
-            node = self.repeat(toks)
+            node = self.repeat(toks, origins)
             if origins is not None and isinstance(node, Repeat):
                 times = next(i for i, tok in enumerate(toks) if tok.kind == "TIMES")
                 span = self.authored_span(toks[:times + 1], origins)
@@ -2044,7 +2046,7 @@ class Parser:
             return node
         if k == "RETURN":
             node = self.at(Return(self.value(toks[1:]) if len(toks) > 1 else None))
-            if origins is not None:
+            if origins is not None and legacy_origins:
                 span = self.authored_span(toks, origins)
                 if span is not None:
                     node.authored_return = span
@@ -2099,7 +2101,7 @@ class Parser:
                     setattr(node, f"authored_{kind}", span)
         return node
 
-    def repeat(self, toks):
+    def repeat(self, toks, origins=None):
         if len(toks) == 4 and is_word(toks[1], "as") and toks[2].kind == "NUM" and toks[2].value == 1 and \
                 is_word(toks[3], "change", "changes"):
             # do the following as one change: if anything in it fails, every change it made is undone
@@ -2117,7 +2119,9 @@ class Parser:
             self.err('Say how many times, for example: repeat 3 times, or: do the following until x is 10.')
         count = self.one_expr(toks[1:t], "how many times to repeat")
         rest = strip_commas(toks[t + 1:])
-        return self.at(Repeat(count, [self.sentence(rest)] if rest else []))
+        # These body tokens retain offsets into the original physical sentence.
+        # Statement preview can use them; don't add legacy IF or RETURN rows.
+        return self.at(Repeat(count, [self.sentence(rest, origins, legacy_origins=False)] if rest else []))
 
     def for_each(self, toks):
         if any(t.kind == "PARALLEL" for t in toks):

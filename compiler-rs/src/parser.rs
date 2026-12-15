@@ -1342,9 +1342,11 @@ struct Parser<'a> {
     adjectives: IndexMap<String, Vec<Sig>>, // "even" -> the functions that decide it
 }
 
+#[derive(Clone, Copy)]
 struct SentenceOrigins<'a> {
     offsets: &'a [std::ops::Range<usize>],
     physical: &'a [SourceOrigin],
+    legacy: bool,
 }
 
 impl SentenceOrigins<'_> {
@@ -3146,7 +3148,8 @@ impl<'a> Parser<'a> {
 
     fn authored_if(&self, cond: E, statements: Vec<S>, window: &[Tok],
                    origins: Option<&SentenceOrigins<'_>>) -> S {
-        let authored_if = origins.and_then(|source| source.authored_span(window.first()?, window.last()?));
+        let authored_if = origins.filter(|source| source.legacy)
+            .and_then(|source| source.authored_span(window.first()?, window.last()?));
         Rc::new(Stmt { line: self.line, file: self.file.clone(), authored_if: authored_if.map(Box::new),
                        k: St::If { cond, then: body(statements), else_: RefCell::new(None) } })
     }
@@ -3352,7 +3355,7 @@ impl<'a> Parser<'a> {
             return Ok(Node::Stmt(self.authored_if(cond, vec![b], &toks[guard..], origins)));
         }
         if k == "REPEAT" {
-            let statement = self.repeat(toks)?;
+            let statement = self.repeat(toks, origins)?;
             // Use the selected explicit loop grammar, and stop at its header.
             // WHILE and KEEP share the lowered While shape but not this role.
             if let Some(span) = origins.and_then(|o| {
@@ -3405,7 +3408,7 @@ impl<'a> Parser<'a> {
         if k == "RETURN" {
             let v = if n > 1 { Some(self.value(&toks[1..])?) } else { None };
             let statement = self.at(St::Return(v));
-            if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
+            if let Some(span) = origins.filter(|o| o.legacy).and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
                 crate::core::return_sites::record(&statement, span);
             }
             return Ok(Node::Stmt(statement));
@@ -3466,7 +3469,7 @@ impl<'a> Parser<'a> {
         Ok(Node::Stmt(statement))
     }
 
-    fn repeat(&mut self, toks: &[Tok]) -> Res<S> {
+    fn repeat(&mut self, toks: &[Tok], origins: Option<&SentenceOrigins<'_>>) -> Res<S> {
         if toks.len() == 4
             && toks[1].is_word(&["as"])
             && toks[2].kind == "NUM"
@@ -3497,7 +3500,10 @@ impl<'a> Parser<'a> {
         };
         let count = self.one_expr(sl(toks, 1, t), "how many times to repeat")?;
         let rest = strip_commas(&toks[t + 1..]);
-        let b = if rest.is_empty() { vec![] } else { vec![self.inline(rest)?] };
+        // The suffix retains the original physical token offsets. Do not add
+        // new legacy branch or RETURN points while recording authored bodies.
+        let statement_origins = origins.map(|source| SentenceOrigins { legacy: false, ..*source });
+        let b = if rest.is_empty() { vec![] } else { vec![self.inline_with_origins(rest, statement_origins.as_ref())?] };
         Ok(self.at(St::Repeat { count, body: body(b) }))
     }
 
@@ -4840,7 +4846,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
                 p.raw_text = item.text.clone();
                 let node = match item.origins.as_deref().zip(offsets.as_deref()) {
                     Some((physical, offsets)) =>
-                        p.sentence_with_origins(&toks, Some(&SentenceOrigins { physical, offsets }))?,
+                        p.sentence_with_origins(&toks, Some(&SentenceOrigins { physical, offsets, legacy: true }))?,
                     None => p.sentence(&toks)?,
                 };
                 if let Node::Stmt(s) = &node {
@@ -7971,7 +7977,7 @@ mod authored_if_tests {
             let (tokens, offsets): (Vec<_>, Vec<_>) =
                 canonical_with_offsets(&sentence.text, sentence.line, &sentence.file, &lx)
                 .unwrap().into_iter().unzip();
-            let origins = SentenceOrigins { offsets: &offsets, physical: &physical };
+            let origins = SentenceOrigins { offsets: &offsets, physical: &physical, legacy: true };
             let Node::Stmt(stmt) = parser.sentence_with_origins(&tokens, Some(&origins)).unwrap() else { panic!("expected If") };
             assert_eq!(stmt.file, "branch.eng");
             assert_eq!(stmt.authored_if.as_deref(), Some(&expected));

@@ -60,8 +60,11 @@ class RepeatPreview(unittest.TestCase):
             for extra, covered in (("", False), (SECOND, True)):
                 early = [point([2, 3, 2, 17], "assign", True),
                          point([3, 3, 3, 17], "repeat", True),
-                         point([3, 37, 3, 51], "repeat", True)]
+                         point([3, 19, 3, 35], "assign", False),
+                         point([3, 37, 3, 51], "repeat", True),
+                         point([3, 53, 3, 76], "add_number", True)]
                 late = [point([5, 23, 5, 37], "repeat", covered),
+                        point([5, 39, 5, 51], "print", covered),
                         point([6, 3, 6, 18], "return", True)]
                 branches = [point([5, 3, 5, 21], "else", True),
                             point([5, 3, 5, 21], "then", covered)]
