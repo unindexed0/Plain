@@ -373,7 +373,7 @@ body.sharp { --radius-s: 4px; --radius-m: 6px; --radius-l: 8px }
 .compact h2 { margin: 20px 0 8px }
 .compact .card, .compact .stat { padding: 10px max(0px, var(--space-4) - 2px); margin-bottom: 8px }
 .compact .ring, .compact .chart { padding: var(--space-3) var(--space-4) }
-.compact .table th, .compact .table td { padding: 8px 12px }
+.compact .table th, .compact .table td { padding: 8px max(0px, var(--space-4) - 4px) }
 .compact input, .compact select { padding: 9px 12px }
 .compact label { margin-bottom: 10px }
 .compact button { padding-top: 10px; padding-bottom: 10px }
@@ -381,7 +381,7 @@ body.sharp { --radius-s: 4px; --radius-m: 6px; --radius-l: 8px }
 .spacious h2 { margin: 40px 0 14px }
 .spacious .card, .spacious .stat { padding: 20px max(0px, var(--space-4) + 6px); margin-bottom: 14px }
 .spacious .chart { padding: var(--space-6) }
-.spacious .table th, .spacious .table td { padding: 16px 20px }
+.spacious .table th, .spacious .table td { padding: 16px max(0px, var(--space-4) + 4px) }
 .spacious .row, .spacious .cols { gap: var(--space-6) }
 
 /* side by side: as many as fit, at least 150px each; in N columns: one on a phone, two on a tablet, N on a computer */
