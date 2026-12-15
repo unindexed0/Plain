@@ -2003,7 +2003,7 @@ class Parser:
                     node.authored_while = span
             return node
         if k == "FOREACH":
-            node = self.for_each(toks)
+            node = self.for_each(toks, origins)
             if origins is not None and isinstance(node, (ForEach, ForRange)):
                 cut = next(iter(top_positions(toks, ("COMMA",))), len(toks))
                 span = self.authored_span(toks[:cut], origins)
@@ -2138,7 +2138,7 @@ class Parser:
         # Statement preview can use them; don't add legacy IF or RETURN rows.
         return self.at(Repeat(count, [self.sentence(rest, origins, legacy_origins=False)] if rest else []))
 
-    def for_each(self, toks):
+    def for_each(self, toks, origins=None):
         if any(t.kind == "PARALLEL" for t in toks):
             self.err("Only a value can be worked out at the same time, not a group of commands. Write it like: "
                      "set pages to the page at link for every link in links, at the same time.")
@@ -2168,7 +2168,10 @@ class Parser:
         node.var = self.define(head[1])
         self.at(node)
         if cut is not None:
-            node.body = [self.sentence(strip_commas(toks[cut + 1:]))]
+            # The unmodified suffix keeps physical offsets. Record only
+            # statement children of the selected direct collection loop.
+            body_origins = origins if isinstance(node, ForEach) else None
+            node.body = [self.sentence(strip_commas(toks[cut + 1:]), body_origins, legacy_origins=False)]
         return node
 
     def http_options(self, toks):

@@ -3340,7 +3340,7 @@ impl<'a> Parser<'a> {
             }));
         }
         if k == "FOREACH" {
-            let statement = self.for_each(toks)?;
+            let statement = self.for_each(toks, origins)?;
             // Use the selected authored collection/range header. The same
             // top-level comma as in for_each separates any inline body.
             if matches!(statement.k, St::ForEach { .. } | St::ForRange { .. }) {
@@ -3524,7 +3524,7 @@ impl<'a> Parser<'a> {
         Ok(self.at(St::Repeat { count, body: body(b) }))
     }
 
-    fn for_each(&mut self, toks: &[Tok]) -> Res<S> {
+    fn for_each(&mut self, toks: &[Tok], origins: Option<&SentenceOrigins<'_>>) -> Res<S> {
         if toks.iter().any(|t| t.kind == "PARALLEL") {
             return self.err(
                 "Only a value can be worked out at the same time, not a group of commands. Write it like: set pages to the page at link for every link in links, at the same time.",
@@ -3576,8 +3576,12 @@ impl<'a> Parser<'a> {
             return self.err(usage);
         };
         let var = self.define(&head[1]);
+        // The unmodified suffix keeps physical offsets. Record only
+        // statement children of the selected direct collection loop.
+        let statements = origins.filter(|_| matches!(&kind, K::Each(_)))
+            .map(|source| SentenceOrigins { legacy: false, ..*source });
         let b = match cut {
-            Some(c) => vec![self.inline(strip_commas(&toks[c + 1..]))?],
+            Some(c) => vec![self.inline_with_origins(strip_commas(&toks[c + 1..]), statements.as_ref())?],
             None => vec![],
         };
         Ok(match kind {
