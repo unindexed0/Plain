@@ -61,6 +61,34 @@ that's all.
 """
         self.check_program(source, "42\n42\n", 1)
 
+    def test_compiled_program_respects_worker_cap_and_memoizes_results(self):
+        root = Path(__file__).resolve().parents[1]
+        source = ['set probe to the C function "poolprobe" taking a number and giving back a number.']
+        source += [f"set work{i} to probe applied to {i}, in the background." for i in range(100)]
+        source.append("say probe applied to -1.")
+        for i in reversed(range(100)):
+            source += [f"say the result of work{i}."] * 2
+        source.append("say probe applied to -2.")
+        expected = "-1\n" + "".join(f"{i + 1000}\n" * 2 for i in reversed(range(100))) + "4\n"
+        env = dict(os.environ, PLAIN_WORKERS="4", PLAIN_QUEUE_LIMIT="0", PLAIN_NO_UPDATE_CHECK="1")
+        compilers = [[sys.executable, str(root / "engc.py")]]
+        native = os.environ.get("PLAIN_TRANSPORT_BIN")
+        if native:
+            compilers.append([native])
+        helper = Path(__file__).with_name("worker_pool_cli.c")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "pool.eng"
+            path.write_text("\n".join(source) + "\n", encoding="utf-8")
+            ir, exe = path.with_suffix(".ll"), path.with_suffix("")
+            for compiler in compilers:
+                with self.subTest(compiler=compiler):
+                    ir.write_bytes(subprocess.check_output([*compiler, "ir", path], env=env, timeout=15))
+                    subprocess.run(["clang", "-O2", *llvm.LTO, "-Wno-override-module", ir, helper,
+                                    *llvm.runtime_objects(False), "-lgc", "-lm", "-o", exe],
+                                   check=True, timeout=30)
+                    result = subprocess.run([exe], env=env, check=True, capture_output=True, text=True, timeout=10)
+                    self.assertEqual((result.stdout, result.stderr), (expected, ""))
+
     def test_limits_and_ignored_work(self):
         source = Path(__file__).with_name("worker_pool.c")
         objects = [obj for obj in llvm.runtime_objects(False) if Path(obj).name != "core.o"]
