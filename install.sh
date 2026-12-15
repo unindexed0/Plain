@@ -68,6 +68,7 @@ mkdir -p "$(dirname "$HOME_DIR")"
 work=$(mktemp -d "$(dirname "$HOME_DIR")/.plain-stage.XXXXXXXX")
 lock="$HOME_DIR.update-lock"
 locked=no
+legacy_stage=
 cleanup() {
   if [ -d "$work/previous" ] && [ ! -e "$HOME_DIR" ]; then
     if ! mv "$work/previous" "$HOME_DIR"; then
@@ -76,6 +77,7 @@ cleanup() {
     fi
   fi
   rm -rf "$work"
+  if [ -n "$legacy_stage" ]; then rm -f "$legacy_stage"; fi
   if [ "$locked" = yes ]; then rmdir "$lock"; fi
 }
 trap cleanup EXIT
@@ -149,9 +151,19 @@ if [ -x "$work/$name/bin/plain" ]; then
   own_compiler=yes
 else
   # releases before v0.3.0 hold only the plain command
-  rm -f "$BIN/plain"
-  cp "$work/$name/plain" "$BIN/plain"
-  chmod +x "$BIN/plain"
+  if [ ! -f "$work/$name/plain" ]; then
+    echo "The release does not contain a Plain executable." >&2
+    exit 1
+  fi
+  if [ -d "$BIN/plain" ]; then
+    echo "The Plain command path is a directory: $BIN/plain" >&2
+    exit 1
+  fi
+  legacy_stage=$(mktemp "$BIN/.plain-install.XXXXXXXX")
+  cp "$work/$name/plain" "$legacy_stage"
+  chmod a+rx "$legacy_stage"
+  mv -f "$legacy_stage" "$BIN/plain"
+  legacy_stage=
   own_compiler=no
 fi
 echo "Installed $("$BIN/plain" --version) in $BIN"
