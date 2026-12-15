@@ -259,12 +259,21 @@ def _tokenize(s, line, file, offsets):
     return toks
 
 
+def _inherit_offsets(token, first, last=None):
+    """Copy one authored range or the hull of a transformed token group."""
+    start = getattr(first, "_source_offsets", None)
+    if start is not None:
+        end = start if last is None else last._source_offsets
+        token._source_offsets = (start[0], end[1])
+    return token
+
+
 def normalize(toks, lx):
     """Contractions, number words, possessives, articles and filler. Pure and deterministic."""
     out = []
     for t in toks:
         if t.kind == "WORD" and t.value in lx.contractions:
-            out += [Tok("WORD", w, w) for w in lx.contractions[t.value].split()]
+            out += [_inherit_offsets(Tok("WORD", w, w), t) for w in lx.contractions[t.value].split()]
         else:
             out.append(t)
     toks = out
@@ -274,7 +283,8 @@ def normalize(toks, lx):
     while i < len(toks):
         t = toks[i]
         if t.kind == "WORD" and t.value in lx.repeat_words:
-            out += [Tok("NUM", lx.repeat_words[t.value], t.text), Tok("WORD", "times", "times")]
+            out += [_inherit_offsets(Tok("NUM", lx.repeat_words[t.value], t.text), t),
+                    _inherit_offsets(Tok("WORD", "times", "times"), t)]
             i += 1
             continue
         parts = []
@@ -303,7 +313,7 @@ def normalize(toks, lx):
                     cur = 0
                 else:
                     cur += n
-            out.append(Tok("NUM", total + cur, " ".join(x.text for x in toks[i:j])))
+            out.append(_inherit_offsets(Tok("NUM", total + cur, " ".join(x.text for x in toks[i:j])), t, toks[j - 1]))
             i = j
         else:
             out.append(t)
@@ -316,7 +326,7 @@ def normalize(toks, lx):
         t = toks[i]
         if t.kind == "WORD" and t.value.endswith("'s") and i + 1 < len(toks) and toks[i + 1].kind == "WORD":
             base, fld = t.value[:-2], toks[i + 1]
-            out.append(Tok("WORD", f"{base}.{fld.value}", f"{t.text} {fld.text}"))
+            out.append(_inherit_offsets(Tok("WORD", f"{base}.{fld.value}", f"{t.text} {fld.text}"), t, fld))
             i += 2
         else:
             out.append(t)
@@ -348,7 +358,7 @@ def apply_lexicon(toks, lx):
     while i < len(toks):
         t = toks[i]
         if t.kind == "SYM":
-            out.append(Tok(lx.symbols[t.value], t.value, t.text, sym=True))
+            out.append(_inherit_offsets(Tok(lx.symbols[t.value], t.value, t.text, sym=True), t))
             i += 1
             continue
         if t.kind == "WORD":
@@ -361,7 +371,8 @@ def apply_lexicon(toks, lx):
                     of_next = i + n < len(toks) and toks[i + n].kind == "WORD" and toks[i + n].value == "of"
                     if key in lx.phrases and not (n == 2 and key[0] in lx.protected and key[1] == "of") and \
                             not (lx.phrases[key] in ("ISNUMBER", "ISNOTNUMBER") and of_next):
-                        out.append(Tok(lx.phrases[key], " ".join(key), " ".join(w.text for w in window)))
+                        out.append(_inherit_offsets(Tok(lx.phrases[key], " ".join(key), " ".join(w.text for w in window)),
+                                                    window[0], window[-1]))
                         i += n
                         matched = True
                         break
@@ -375,7 +386,8 @@ def apply_lexicon(toks, lx):
     while i < len(out):
         t = out[i]
         if t.kind == "WORD" and t.value == "their" and i + 1 < len(out) and out[i + 1].kind == "WORD":
-            merged.append(Tok("WORD", USER + out[i + 1].value, f"{t.text} {out[i + 1].text}"))
+            other = out[i + 1]
+            merged.append(_inherit_offsets(Tok("WORD", USER + other.value, f"{t.text} {other.text}"), t, other))
             i += 2
         else:
             merged.append(t)
@@ -391,3 +403,17 @@ def canonical(text, line, file, lx):
 
 def show(toks):
     return " ".join(t.text or str(t.value) for t in toks)
+
+
+
+def canonical_with_offsets(text, line, file, lx):
+    """Match canonical() token-for-token, with input scalar [start, end) ranges."""
+    tokens = []
+    for token, offsets in tokenize_with_offsets(text, line, file):
+        token._source_offsets = offsets
+        tokens.append(token)
+    out = []
+    for token in apply_lexicon(normalize(tokens, lx), lx):
+        out.append((token, token._source_offsets))
+        del token._source_offsets
+    return out
