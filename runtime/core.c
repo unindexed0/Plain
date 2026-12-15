@@ -973,6 +973,9 @@ void pl_job_queue_metrics(Buf *out) {
 }
 
 static void run_job(BgJob *j) {
+    /* Debug mode runs jobs in the caller's error cell. Expose failures only at wait. */
+    Caught saved_error = caught;
+    const char *saved_kind = error_kind;
     int line = pl_line;
     const char *file = pl_file;
     Trap t;
@@ -989,6 +992,8 @@ static void run_job(BgJob *j) {
         j->err_line = pl_line;
         j->err_file = pl_file;
     }
+    caught = saved_error;
+    error_kind = saved_kind;
     traps = t.prev;
     pl_line = line;
     pl_file = file;

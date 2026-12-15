@@ -64,7 +64,10 @@ static void quit(int failed) {
 }
 
 static int current_depth(void) { return depth; }
-static void unwind(int saved) { depth = saved; }
+static void unwind(int saved) {
+    if (depth > saved) current_reading = frames[saved].reading;
+    depth = saved;
+}
 
 void pl_debug_enter(const char *display, const Name *locals, int count) {
     if (depth == capacity) {
