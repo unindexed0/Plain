@@ -1794,6 +1794,10 @@ skipping hidden directories, `plain-packages`, `node_modules`, `target`, `__pyca
 and symlink entries. Files without tests do not run. The command reports all test
 files even when one fails, and exits nonzero if any test file fails.
 
+Set `PLAIN_TEST_WORKERS` to 1–64 to run isolated screenless test cases concurrently.
+The default and invalid values use one worker. Results remain in source order.
+App tests still run serially. Cases that deliberately share external resources should use one worker.
+
 #### Functions and libraries
 
 A file without screens can test local functions or call functions from a library brought in with `use`.

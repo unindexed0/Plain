@@ -13,6 +13,8 @@ SOURCE = '''read the file "state.txt" into original.
 write "changed" to the file "state.txt".
 test "first": expect original to be "wrong".
 test "second": expect original to be "fresh".
+test "third": expect original to be "fresh".
+test "fourth": expect original to be "fresh".
 '''
 
 
@@ -27,9 +29,9 @@ class FileFixtures(unittest.TestCase):
             sentinel = root / "state.txt"
             sentinel.write_bytes(b"untouched")
 
-            def run(*args):
+            def run(*args, workers="1"):
                 return subprocess.run([*command, "test", str(source), "--fixtures", *args],
-                                      env=dict(os.environ, TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch)),
+                                      env=dict(os.environ, PLAIN_TEST_WORKERS=workers, TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch)),
                                       cwd=root, capture_output=True, text=True, timeout=60)
 
             def assert_clean():
@@ -45,6 +47,10 @@ class FileFixtures(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result)
             self.assertIn("FAIL first", result.stdout)
             self.assertIn("PASS second", result.stdout)
+            assert_clean()
+            parallel = run(valid, workers="4")
+            self.assertEqual((parallel.returncode, parallel.stdout, parallel.stderr),
+                             (result.returncode, result.stdout, result.stderr))
             assert_clean()
             source.write_text(SOURCE.replace("wrong", "fresh"), encoding="utf-8")
             result = run(valid)

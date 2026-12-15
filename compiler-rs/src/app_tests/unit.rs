@@ -74,7 +74,7 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
     let dir = llvm::temp_dir("units");
     let result = (|| {
         let mut failed = 0;
-        for (i, case) in cases.iter().enumerate() {
+        let prepare = |i: usize, case: &Case| -> Result<_, EngError> {
             let (src, name, locations) = probe(source, case, file)?;
             let program = compile_source(&src, file).map_err(|mut e| {
                 if e.file == file { e.line = *locations.get(&e.line).unwrap_or(&e.line); }
@@ -90,6 +90,10 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
             std::fs::create_dir(&working).map_err(io_error)?;
             super::fixtures::seed(&working, files, case.line, file)?;
             llvm::build(&program.prog, &program.types, &program.file, &binary)?;
+            Ok((binary, log, working, name))
+        };
+        let execute = |case: &Case, (binary, log, working, name): (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf, String)| -> Result<Result<(), String>, EngError> {
+            let io_error = |e: std::io::Error| EngError::new(e.to_string(), case.line, file);
             let mut child = Command::new(&binary).current_dir(&working).stdin(Stdio::null())
                 .stdout(std::fs::File::create(&log).map_err(io_error)?)
                 .stderr(Stdio::null()).spawn().map_err(io_error)?;
@@ -108,11 +112,49 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
                 }
                 std::thread::sleep(Duration::from_millis(10));
             };
+            Ok(outcome)
+        };
+        let mut report = |case: &Case, outcome: Result<(), String>| {
             if let Err(problem) = outcome {
                 failed += 1;
                 println!("FAIL {}\n  {problem}", case.name);
             } else {
                 println!("PASS {}", case.name);
+            }
+        };
+        let workers = std::env::var("PLAIN_TEST_WORKERS").ok()
+            .filter(|s| s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<usize>().ok()).filter(|n| (1..=64).contains(n)).unwrap_or(1);
+        if workers == 1 {
+            for (i, case) in cases.iter().enumerate() {
+                report(case, execute(case, prepare(i, case)?)?);
+            }
+        } else {
+            for (batch, chunk) in cases.chunks(workers).enumerate() {
+                let mut ready = Vec::new();
+                let mut issue = None;
+                for (i, case) in chunk.iter().enumerate() {
+                    match prepare(batch * workers + i, case) {
+                        Ok(job) => ready.push(job),
+                        Err(error) => {
+                            issue = Some(error);
+                            break;
+                        }
+                    }
+                }
+                std::thread::scope(|scope| -> Result<(), EngError> {
+                    let handles = chunk.iter().zip(ready).map(|(case, job)| {
+                        (case, scope.spawn(move || execute(case, job)))
+                    }).collect::<Vec<_>>();
+                    for (case, handle) in handles {
+                        let result = handle.join().map_err(|_| EngError::new("The test worker failed.", case.line, file))?;
+                        report(case, result?);
+                    }
+                    Ok(())
+                })?;
+                if let Some(error) = issue {
+                    return Err(error);
+                }
             }
         }
         println!("{} tests, {} passed, {failed} failed.", cases.len(), cases.len() - failed);

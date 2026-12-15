@@ -582,6 +582,9 @@ or `test "Zero": expect 1 divided by 0 to raise "Division by zero.".` Run `plain
 Each case starts in a fresh process and directory. Use test data, not real services.
 From the project root, run `plain test` to find tests in its nested directories.
 
+Set `PLAIN_TEST_WORKERS` to 1–64 to run independent screenless cases concurrently.
+Reports stay in source order; app tests stay serial.
+
 To seed every case before setup, use `plain test suite.eng --fixtures '[["state.txt","fresh"]]'`.
 Each case gets new copies in its temporary directory, even after a failed assertion.
 The JSON array holds up to 16 [filename, text] pairs (32768 UTF-8 bytes total).

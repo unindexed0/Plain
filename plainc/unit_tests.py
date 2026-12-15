@@ -67,8 +67,7 @@ def run_units(source, path, cases, compile_source, fixtures=()):
     child = [sys.executable, "-B", "-c",
              "import sys; sys.path.insert(0, sys.argv[2]); import engc; "
              "engc.run(engc.compile_source(sys.stdin.read(), sys.argv[1]))", os.path.abspath(path), root]
-    failed = 0
-    for case in cases:
+    def prepare(case):
         executable, name, locations = probe(source, case, path)
         try:
             compile_source(executable, path)
@@ -77,6 +76,10 @@ def run_units(source, path, cases, compile_source, fixtures=()):
                 if issue.file == path:
                     issue.line = locations.get(issue.line, issue.line)
             raise
+        return case, executable, name
+
+    def execute(task):
+        case, executable, name = task
         with seeded("plain-unit-", fixtures, path, case.line) as working, tempfile.TemporaryFile(
                 mode="w+", encoding="utf-8") as output:
             try:
@@ -89,9 +92,39 @@ def run_units(source, path, cases, compile_source, fixtures=()):
                     problem = f"line {case.line}: The test process failed."
             except subprocess.TimeoutExpired:
                 problem = f"line {case.line}: The test timed out."
+        return problem
+
+    setting = os.getenv("PLAIN_TEST_WORKERS", "")
+    workers = int(setting) if setting.isascii() and setting.isdigit() and len(setting) <= 2 else 1
+    workers = workers if 1 <= workers <= 64 else 1
+    failed = 0
+
+    def report(case, problem):
+        nonlocal failed
         print(f"{'FAIL' if problem else 'PASS'} {case.name}")
         if problem:
             failed += 1
             print(f"  {problem}")
+
+    if workers == 1:
+        for case in cases:
+            report(case, execute(prepare(case)))
+    else:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for offset in range(0, len(cases), workers):
+                batch = cases[offset:offset + workers]
+                tasks = []
+                issue = None
+                for case in batch:
+                    try:
+                        tasks.append(prepare(case))
+                    except EngError as error:
+                        issue = error
+                        break
+                for case, problem in zip(batch, pool.map(execute, tasks)):
+                    report(case, problem)
+                if issue is not None:
+                    raise issue
     print(f"{len(cases)} tests, {len(cases) - failed} passed, {failed} failed.")
     return int(failed > 0)
