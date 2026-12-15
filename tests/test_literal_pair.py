@@ -30,6 +30,38 @@ that's all.
 
 @patch.dict(os.environ, PLAIN_LITERAL_SCREEN_WORKERS="2")
 class LiteralPair(unittest.TestCase):
+    def test_one_spawn_error_preserves_other_result(self):
+        from contextlib import contextmanager
+        seeded, popen = runner.seeded, runner.subprocess.Popen
+        lines, children = {}, []
+
+        @contextmanager
+        def remember_line(prefix, fixtures, path, line):
+            with seeded(prefix, fixtures, path, line) as working:
+                lines[working] = line
+                yield working
+
+        def spawn(*args, **kwargs):
+            if lines[kwargs["cwd"]] == failed_line:
+                raise OSError("spawn denied")
+            child = popen(*args, **kwargs)
+            children.append(child)
+            return child
+
+        source = SOURCE.replace("Missing", "Fresh")
+        for failed_line, expected in (
+                (7, "FAIL First\n  line 7: spawn denied\nPASS Second"),
+                (10, "PASS First\nFAIL Second\n  line 10: spawn denied")):
+            lines.clear()
+            children.clear()
+            with self.subTest(line=failed_line), patch.object(runner, "seeded", remember_line), \
+                    patch.object(runner.subprocess, "Popen", spawn), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(runner.run_tests(source, "demo.eng", engc.compile_source), 1)
+                self.assertEqual(output.getvalue(), expected + "\n2 tests, 1 passed, 1 failed.\n")
+                self.assertEqual(len(children), 1)
+                self.assertIsNotNone(children[0].returncode)
+                self.assertTrue(all(not os.path.exists(path) for path in lines))
+
     def test_live_pair(self):
         barrier = threading.Barrier(2, timeout=10)
         visitors = []

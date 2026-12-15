@@ -431,7 +431,12 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
                         raise EngError(f"Could not submit a paired app test: {err}",
                                        case.line, path) from err
                 for case, job in jobs:
-                    yield case, job.result()
+                    try:
+                        result = job.result()
+                    except OSError as err:
+                        # Child launch precedes the per-process HTTP error handler.
+                        result = f"line {case.line}: {err}"
+                    yield case, result
 
     failed = 0
     for case, problem in results():

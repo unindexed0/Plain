@@ -587,8 +587,12 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
             let io_error = |e: std::io::Error| EngError::new(e.to_string(), case.line, file);
             std::fs::create_dir(&working).map_err(io_error)?;
             fixtures::seed(&working, &files, case.line, file)?;
-            let mut child = Command::new(&binary).current_dir(&working).stdout(Stdio::null()).stderr(Stdio::piped())
-                .env("PORT", "0").env("PLAIN_WEB_EXIT_AFTER", "1000000").env("PLAIN_LOG_LEVEL", "off").spawn().map_err(io_error)?;
+            let mut child = match Command::new(&binary).current_dir(&working).stdout(Stdio::null()).stderr(Stdio::piped())
+                .env("PORT", "0").env("PLAIN_WEB_EXIT_AFTER", "1000000").env("PLAIN_LOG_LEVEL", "off").spawn() {
+                    Ok(child) => child,
+                    Err(err) if paired => return Ok(Err(format!("line {}: {err}", case.line))),
+                    Err(err) => return Err(io_error(err)),
+                };
             let stderr = child.stderr.take().unwrap();
             let (send, ready) = std::sync::mpsc::channel();
             let trace_marker = marker.clone();
