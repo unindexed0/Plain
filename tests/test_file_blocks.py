@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from plainc.interpreter import copy_file_blocks
 
@@ -40,6 +41,43 @@ class BlockCopy(unittest.TestCase):
             self.assertEqual(self.dst.read_bytes(), self.data[:n])
             self.dst.unlink()
         self.assertEqual(list(self.dir.iterdir()), [self.src])
+
+    def test_short_raw_writes_complete_the_block(self):
+        named_temp = tempfile.NamedTemporaryFile
+
+        stop = None
+
+        class ShortWriter:
+            def __init__(self, *args, **kwargs):
+                self.file = named_temp(*args, **kwargs)
+                self.name = self.file.name
+                self.writes = 0
+
+            def __enter__(self):
+                self.file.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self.file.__exit__(*args)
+
+            def write(self, data):
+                self.writes += 1
+                if self.writes > 1 and isinstance(stop, OSError):
+                    raise stop
+                if self.writes > 1 and stop == 0:
+                    return 0
+                return self.file.write(data[:17])
+
+        for stop in (0, OSError("write failed")):
+            with self.subTest(stop=stop), patch("tempfile.NamedTemporaryFile", ShortWriter):
+                with self.assertRaises(OSError):
+                    copy_file_blocks(self.src, self.dst, 64, 141)
+                self.assertEqual({p.name for p in self.dir.iterdir()}, {"in"})
+        stop = None
+        with patch("tempfile.NamedTemporaryFile", ShortWriter):
+            copy_file_blocks(self.src, self.dst, 64, 141)
+        self.assertEqual(self.dst.read_bytes(), self.data[:141])
+        self.assertEqual({p.name for p in self.dir.iterdir()}, {"in", "out"})
 
     def test_existing_dangling_symlink_is_not_replaced(self):
         target = self.dir/'missing'

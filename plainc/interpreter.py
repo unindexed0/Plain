@@ -55,8 +55,15 @@ def copy_file_blocks(src, dst, size, limit=2**63-1):
                     n = reader.readinto(buf[:limit])
                     if n == 0:
                         break
-                    if not n or writer.write(buf[:n]) != n:
+                    if n is None:
                         raise OSError("Incomplete transfer")
+                    # Raw FileIO.write may legally consume only part of the block.
+                    offset = 0
+                    while offset < n:
+                        wrote = writer.write(buf[offset:n])
+                        if not wrote:
+                            raise OSError("Incomplete transfer")
+                        offset += wrote
                     limit -= n
         os.link(temp, dst)
     finally:
