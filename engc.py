@@ -4,6 +4,7 @@
 Usage:
     engc.py --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
     engc.py profile FILE [ARGS...]   native Linux CPU estimates (partial, main thread only)
+    engc.py profile --physical FILE [ARGS...]  preview native Linux CPU stacks
     engc.py run   FILE [ARGS...]      run the program right away
     engc.py build FILE [-o OUT] [--profile debug|release | --target wasm|windows]
                                       compile to a native executable (LLVM + clang), or to WebAssembly
@@ -128,6 +129,12 @@ def main(argv):
     if "--edition" in (argv[:2] if argv[:1] in (["run"], ["debug"], ["profile"]) else argv):
         print("Write --edition before the command.", file=sys.stderr)
         return 2
+    physical_profile = argv[:2] == ["profile", "--physical"]
+    if physical_profile:
+        if len(argv) < 3:
+            print("Write: profile --physical FILE [ARG ...].", file=sys.stderr)
+            return 2
+        argv = [argv[0], *argv[2:]]
     profile = None
     options = argv[:2] if argv[:1] in (["run"], ["debug"], ["profile"]) else argv
     selectors = [i for i, a in enumerate(options) if a == "--profile" or a.startswith("--profile=")]
@@ -262,7 +269,7 @@ def main(argv):
             import tempfile
             with tempfile.TemporaryDirectory(prefix="plain-cpu-") as d:
                 exe = os.path.join(d, "program")
-                build(program, exe, profile="cpu")
+                build(program, exe, profile="cpu-physical" if physical_profile else "cpu")
                 return subprocess.run([exe, *argv[2:]]).returncode
         elif cmd == "debug":
             from plainc.debug import debug

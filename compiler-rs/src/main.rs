@@ -34,6 +34,7 @@ Usage:
     plain --version                 the version and the edition of the vocabulary
     plain update                    install the latest verified release
     plain profile FILE [ARGS...]   native Linux CPU estimates (partial, main thread only)
+    plain profile --physical FILE [ARGS...]  preview native Linux CPU stacks
     plain run   FILE [ARGS...]      build the program and run it right away
     plain build FILE [-o OUT] [--profile debug|release | --target wasm|windows]
                                     compile to a native executable (LLVM + clang), or to WebAssembly
@@ -124,6 +125,15 @@ fn main() {
             eprintln!("Use --edition before check, run, build, ir, core or explain.");
             exit(2);
         }
+    }
+    let physical_profile = args.first().is_some_and(|a| a == "profile")
+        && args.get(1).is_some_and(|a| a == "--physical");
+    if physical_profile {
+        if args.len() < 3 {
+            eprintln!("Write: profile --physical FILE [ARG ...].");
+            exit(2);
+        }
+        args.remove(1);
     }
     let options = match args.first().map(String::as_str) {
         Some("run" | "debug" | "profile") => &args[..args.len().min(2)],
@@ -357,7 +367,7 @@ fn main() {
             let name = pyfmt::basename(path.strip_suffix(".eng").unwrap_or(path));
             let exe = if cfg!(windows) { dir.join(format!("{name}.exe")) } else { dir.join(name) };
             let built = if cmd == "profile" {
-                llvm::build_profile(&program.prog, &program.types, &program.file, &exe, Some("cpu"), None)
+                llvm::build_profile(&program.prog, &program.types, &program.file, &exe, Some(if physical_profile { "cpu-physical" } else { "cpu" }), None)
             } else if cmd == "debug" {
                 let source = std::fs::read_to_string(path)
                     .map_err(|_| EngError::new(format!("I can't find the file {}.", path), 0, ""));

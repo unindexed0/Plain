@@ -123,6 +123,7 @@ struct Gen<'a> {
     debug: Option<Vec<(String, String)>>,
     imported_readings: HashMap<(String, u32), String>,
     cpu: bool,
+    cpu_physical_probe: bool,
     timer_enabled: bool,
     timers: IndexMap<String, i64>,
     coverage: Option<(String, Vec<TracePoint>)>,
@@ -174,6 +175,7 @@ impl<'a> Gen<'a> {
             debug: None,
             imported_readings: HashMap::new(),
             cpu: false,
+            cpu_physical_probe: false,
             timer_enabled: cfg!(target_os = "linux") && !web && !is_bot(prog)
                 && std::env::var("PLAIN_EXPERIMENTAL_TIMER").as_deref() == Ok("1"),
             timers: IndexMap::new(),
@@ -1437,7 +1439,8 @@ impl<'a> Gen<'a> {
                     _ => 1.0,
                 };
                 self.emit(format!("{} = fmul double {}, {}", ms, amount, fconst(scale)));
-                self.call("void", "pl_wait", &format!("double {}", ms));
+                let wait_fn = if self.cpu_physical_probe { "pl_probe_wait" } else { "pl_wait" };
+                self.call("void", wait_fn, &format!("double {}", ms));
                 "0".into()
             }
             _ => return Err(EngError::new(format!("internal: no code for {}", n), 0, "")),
@@ -2502,6 +2505,10 @@ impl<'a> Gen<'a> {
     }
 
     fn module(&mut self) -> Res<String> {
+        if self.cpu_physical_probe {
+            assert!(self.cpu, "physical probe requires CPU hooks");
+            self.cdecls.insert("pl_probe_wait".into(), "declare void @pl_probe_wait(double)".into());
+        }
         if self.timer_enabled && self.debug.is_none() && !self.cpu
             && self.profile_line.is_none() && self.coverage.is_none() {
             for lam in background_lambdas(&self.prog) {
@@ -2574,6 +2581,25 @@ impl<'a> Gen<'a> {
             out.push("declare void @pl_cpu_start()".into());
             out.push("declare void @pl_cpu_at(ptr, i32, ptr, i32)".into());
         }
+        let main = if self.cpu_physical_probe {
+            let mut main = main;
+            let mut addrs = Vec::new();
+            let mut labels = Vec::new();
+            for (i, body) in fns.iter_mut().chain(std::iter::once(&mut main)).enumerate() {
+                let (header, rest) = body.split_once(" {").expect("generated function header");
+                let name = header.split_once('@').unwrap().1.split_once('(').unwrap().0;
+                let label = format!("@pl.probe.name.{i}");
+                out.push(format!("{label} = private constant [{} x i8] c\"{name}\\00\"", name.len()+1));
+                addrs.push(format!("ptr @{name}"));
+                labels.push(format!("ptr {label}"));
+                *body = format!(r#"{header} noinline optnone uwtable "disable-tail-calls"="true" {{{rest}"#);
+            }
+            let n = addrs.len();
+            out.push(format!("@pl_probe_count = constant i64 {n}"));
+            out.push(format!("@pl_probe_addrs = constant [{n} x ptr] [{}]", addrs.join(", ")));
+            out.push(format!("@pl_probe_names = constant [{n} x ptr] [{}]", labels.join(", ")));
+            main
+        } else { main };
         out.push(String::new());
         if !self.timers.is_empty() {
             out.push("declare ptr @pl_job_start_timer(ptr, ptr, ptr, i64)".into());
@@ -2784,6 +2810,9 @@ fn native_flags(tc: &Toolchain, profile: Option<&str>) -> NativeFlags {
     if profile == Some("debug") {
         return NativeFlags { app: vec!["-O0", "-g"], runtime: vec!["-O0", "-g"], link: vec![] };
     }
+    if profile == Some("cpu-physical") {
+        return NativeFlags { app: vec!["-O2"], runtime: vec!["-O2"], link: vec![] };
+    }
     let mut flags = NativeFlags { app: vec!["-O3"], runtime: vec!["-O2"], link: vec![] };
     if tc.gc.is_none() && which("ld.lld") {
         flags.app.push("-flto");
@@ -2798,6 +2827,8 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     let mut runtime = RUNTIME.to_vec();
     if profile == Some("cpu") {
         runtime.push(("cpu_profile.c", include_str!("../../runtime/cpu_profile.c")));
+    } else if profile == Some("cpu-physical") {
+        runtime.push(("cpu_physical.c", include_str!("../../runtime/cpu_physical.c")));
     }
     let mut parts: Vec<&str> = runtime.iter().flat_map(|(n, s)| [*n, *s]).collect();
     parts.push(profile.unwrap_or("default"));
@@ -2818,6 +2849,8 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     let mut sources: Vec<&str> = CORE_SOURCES.to_vec();
     if profile == Some("cpu") {
         sources.push("cpu_profile.c");
+    } else if profile == Some("cpu-physical") {
+        sources.push("cpu_physical.c");
     }
     if net || bot || web {
         sources.push("net.c");
@@ -3047,7 +3080,7 @@ pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profi
     if profile == Some("debug") {
         gen.timer_enabled = false;
     }
-    if profile == Some("cpu") {
+    if matches!(profile, Some("cpu" | "cpu-physical")) {
         if !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog) {
             return Err(EngError::new("CPU profiling requires a native Linux console program.", 0, file));
         }
@@ -3055,6 +3088,7 @@ pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profi
             return Err(EngError::new("Use only one profiler at a time.", 0, file));
         }
         gen.cpu = true;
+        gen.cpu_physical_probe = profile == Some("cpu-physical");
     }
     if let Ok(point) = std::env::var("PLAIN_LIST_PROFILE_LINE") {
         if !point.is_empty() {
@@ -3200,7 +3234,7 @@ fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Optio
         }
     }
     let r = run(&mut cmd);
-    if let Some(name) = profile.filter(|name| *name != "cpu" && !debug && r.is_ok()) {
+    if let Some(name) = profile.filter(|name| !matches!(*name, "cpu" | "cpu-physical") && !debug && r.is_ok()) {
         let link = if flags.link.is_empty() { "default".to_owned() } else { flags.link.join(" ") };
         eprintln!("profile {name}: app {}; runtime {}; link {link}", flags.app.join(" "), flags.runtime.join(" "));
     }
@@ -3266,5 +3300,21 @@ mod timer_shape {
         }
         assert_eq!(probe("1 second", "the number + 1", "seed"), None);
         assert_eq!(probe("1 second", "the number", "10"), None);
+    }
+}
+
+
+#[cfg(test)]
+#[test]
+fn private_physical_cpu_emit() {
+    let Some(dir) = std::env::var_os("PLAIN_PRIVATE_PROBE_TEST_DIR") else { return; };
+    let dir = std::path::PathBuf::from(dir);
+    let src = std::fs::read_to_string(dir.join("case.eng")).unwrap();
+    let p = crate::compile_source(&src, "case.eng").unwrap();
+    for (name, cpu, physical) in [("ordinary", false, false), ("profile", true, false), ("physical", true, true)] {
+        let mut gen = Gen::new(&p.prog, &p.types, "case.eng");
+        gen.cpu = cpu;
+        gen.cpu_physical_probe = physical;
+        std::fs::write(dir.join(format!("{name}-rust.ll")), gen.module().unwrap()).unwrap();
     }
 }

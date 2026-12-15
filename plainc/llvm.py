@@ -147,6 +147,7 @@ class Gen:
     def __init__(self, prog, funcs, types, file):
         self.profile_line = None
         self.cpu = False
+        self.cpu_physical_probe = False
         self.prog = prog
         self.funcs = funcs
         self.types = types
@@ -970,7 +971,8 @@ class Gen:
             amount = self.conv(a, at, FLOAT)
             ms = f.t()
             f.emit(f"{ms} = fmul double {amount}, {fconst(float(e.args[1].value))}")
-            self.call("void", "pl_wait", f"double {ms}")
+            wait_fn = "pl_probe_wait" if self.cpu_physical_probe else "pl_wait"
+            self.call("void", wait_fn, f"double {ms}")
             return "0"
         raise EngError(f"internal: no code for {n}")
 
@@ -1629,6 +1631,10 @@ class Gen:
         f.start(stop)
 
     def module(self):
+        if self.cpu_physical_probe:
+            if not self.cpu:
+                raise ValueError("Physical probe requires statement instrumentation")
+            self.cdecls["pl_probe_wait"] = "declare void @pl_probe_wait(double)"
         if self.timer_enabled and not self.cpu and not self.profile_line:
             for lam in background_lambdas(self.prog):
                 ms = _timer_delay(lam, self.types)
@@ -1665,6 +1671,24 @@ class Gen:
         out += self.extra
         if self.cpu:
             out += ["declare void @pl_cpu_start()", "declare void @pl_cpu_at(ptr, i32, ptr, i32)"]
+        if self.cpu_physical_probe:
+            bodies, labels = [], []
+            for body in [*fns, main]:
+                header, rest = body.split(" {", 1)
+                name = header.split("@", 1)[1].split("(", 1)[0]
+                labels.append(name)
+                bodies.append(header + ' noinline optnone uwtable "disable-tail-calls"="true" {' + rest)
+            fns, main = bodies[:-1], bodies[-1]
+            n = len(labels)
+            addr, names = [], []
+            for i, name in enumerate(labels):
+                label = f"@pl.probe.name.{i}"
+                out.append(f'{label} = private constant [{len(name)+1} x i8] c"{name}\\00"')
+                addr.append(f"ptr @{name}")
+                names.append(f"ptr {label}")
+            out += [f"@pl_probe_count = constant i64 {n}",
+                    f"@pl_probe_addrs = constant [{n} x ptr] [{', '.join(addr)}]",
+                    f"@pl_probe_names = constant [{n} x ptr] [{', '.join(names)}]"]
         out += ["", DECLS] + list(self.cdecls.values()) + [""] + fns + [main, "",
                                                                      "!0 = !{!\"branch_weights\", i32 2000, i32 1}", ""]
         return "\n".join(out)
@@ -1733,6 +1757,8 @@ def native_flags(profile=None):
     """Ordered application, runtime and extra link flags. Keep the legacy release defaults."""
     if profile == "debug":
         return ["-O0", "-g"], ["-O0", "-g"], []
+    if profile == "cpu-physical":
+        return ["-O2"], ["-O2"], []  # no LTO across the native probe/runtime boundary
     if profile not in (None, "release", "cpu"):
         raise ValueError("Unknown build profile")
     return ["-O3", *LTO[:1]], ["-O2", *LTO[:1]], LTO[1:]
@@ -1745,9 +1771,12 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None)
         (DB_SOURCES if db else []) + (["python.c"] if py else [])
     if profile == "cpu":
         sources.append("cpu_profile.c")
+    if profile == "cpu-physical":
+        sources.append("cpu_physical.c")
     h = hashlib.sha256()
     for name in sorted(os.listdir(RUNTIME_DIR)):
-        if name == "cpu_profile.c" and profile != "cpu":
+        if ((name == "cpu_profile.c" and profile != "cpu") or
+            (name == "cpu_physical.c" and profile != "cpu-physical")):
             continue
         if name.endswith((".c", ".h")):
             with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
@@ -1865,18 +1894,20 @@ def build_windows(ir, output):
 
 
 def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli=False):
-    if profile and profile != "cpu" and (target or sys.platform == "win32"):
+    cpu_profile = profile in ("cpu", "cpu-physical")
+    if profile and not cpu_profile and (target or sys.platform == "win32"):
         raise EngError("Profiles need a native build on a non-Windows host.", 0, file)
     gen = Gen(prog, funcs, types, file)
-    if profile in ("debug", "cpu") or target:
+    if profile == "debug" or cpu_profile or target:
         gen.timer_enabled = False
     point = os.environ.get("PLAIN_LIST_PROFILE_LINE")
-    if profile == "cpu":
+    if cpu_profile:
         if not sys.platform.startswith("linux") or target or is_web(prog) or is_bot(prog):
             raise EngError("CPU profiling requires a native Linux console program.", 0, file)
         if point:
             raise EngError("Use only one profiler at a time.", 0, file)
         gen.cpu = True
+        gen.cpu_physical_probe = profile == "cpu-physical"
     if point and not target:
         if not sys.platform.startswith("linux") or not point.isascii() or not point.isdigit() or len(point) > 9 or not int(point):
             raise EngError("List profiling needs a positive Linux source line (1 to 999999999).")
@@ -1906,6 +1937,6 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
             ll = application_input(ll, funcs.modules.cache_sources, profile, (app_flags, runtime_flags, link_flags), objs)
         subprocess.run(["clang", *app_flags, *link_flags, "-Wno-override-module", ll] +
                        objs + ["-o", output] + libs, check=True)
-        if profile and profile != "cpu":
+        if profile and not cpu_profile:
             print(f"profile {profile}: app {' '.join(app_flags)}; runtime {' '.join(runtime_flags)}; "
                   f"link {' '.join(link_flags) or 'default'}", file=sys.stderr)
