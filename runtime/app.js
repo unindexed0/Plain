@@ -37,6 +37,7 @@
         th.setAttribute("aria-sort", dir == 1 ? "ascending" : "descending");
         rows.sort(function (a, b) {
           var x = value(a, i), y = value(b, i);
+          if (typeof x != typeof y) return typeof x == "number" ? -dir : dir;
           return (x < y ? -1 : x > y ? 1 : 0) * dir;
         });
         rows.forEach(function (r) { body.appendChild(r); });
