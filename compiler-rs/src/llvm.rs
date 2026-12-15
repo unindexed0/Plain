@@ -1728,12 +1728,20 @@ impl<'a> Gen<'a> {
         match &s.k {
             St::Assign { target, expr } => {
                 if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source)) {
-                    use crate::core::return_sites::{is_double, is_field_set, is_read_file};
-                    let arm = if is_read_file(s) { TraceArm::ReadFile }
-                        else if is_double(s) { TraceArm::Double }
-                        else if matches!(&target.k, Ex::Field { .. }) && is_field_set(s) { TraceArm::FieldSet }
-                        else { TraceArm::Assign };
-                    self.cover_full_statement(s, arm);
+                    use crate::core::return_sites::{is_double, is_field_set, is_halve, is_read_file};
+                    let arm = if is_read_file(s) { Some(TraceArm::ReadFile) }
+                        else if is_double(s) { Some(TraceArm::Double) }
+                        else if is_halve(s) {
+                            let ty = self.ty(target);
+                            let name = ty.name();
+                            (matches!(&target.k, Ex::Var(_))
+                                && (matches!(name, "Int" | "Float" | "Ratio")
+                                    || name.starts_with("Money:") || name.starts_with("Exact:")))
+                                .then_some(TraceArm::Halve)
+                        }
+                        else if matches!(&target.k, Ex::Field { .. }) && is_field_set(s) { Some(TraceArm::FieldSet) }
+                        else { Some(TraceArm::Assign) };
+                    if let Some(arm) = arm { self.cover_full_statement(s, arm); }
                 }
                 let v = self.expr(expr)?;
                 let et = self.ty(expr);
@@ -3177,6 +3185,7 @@ pub(crate) enum TraceArm {
     AddNumber,
     Call,
     Wait,
+    Halve,
 }
 
 #[derive(Clone, Copy)]
@@ -3221,6 +3230,7 @@ impl TraceArm {
             Self::AddNumber => "add_number",
             Self::Call => "call",
             Self::Wait => "wait",
+            Self::Halve => "halve",
         }
     }
 }

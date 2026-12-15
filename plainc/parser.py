@@ -2089,6 +2089,11 @@ class Parser:
                   and isinstance(node.target, Var) and isinstance(node.expr, Bin)
                   and node.expr.op == "*" and isinstance(node.expr.right, Num) and node.expr.right.value == 2):
                 kind = "double"
+            elif (k == "HALVE" and len(toks) == 2 and toks[1].kind == "WORD"
+                  and isinstance(node, Assign) and isinstance(node.target, Var)
+                  and isinstance(node.expr, Bin) and node.expr.op == "/"
+                  and isinstance(node.expr.right, Num) and node.expr.right.value == 2):
+                kind = "halve"
             elif (k == "WAIT" and isinstance(node, Eval) and isinstance(node.expr, Builtin)
                   and node.expr.name == "wait"):
                 kind = "wait"

@@ -69,7 +69,7 @@ double generated.
                 statements = [point(span, tag, hit) for span, tag, hit in [
                     ([2, 3, 2, 26], "assign", True), ([3, 3, 3, 17], "assign", True),
                     ([4, 3, 4, 10], "print", True), ([4, 12, 4, 24], "double", True),
-                    ([4, 39, 4, 65], "assign", True), ([5, 3, 5, 15], "double", covered),
+                    ([4, 26, 4, 37], "halve", True), ([4, 39, 4, 65], "assign", True), ([5, 3, 5, 15], "double", covered),
                 ]]
                 branches = [point([5, 16, 5, 34], "else", True), point([5, 16, 5, 34], "then", covered)]
                 returns = [point([6, 3, 6, 29], "return", True)]

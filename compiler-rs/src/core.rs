@@ -1674,6 +1674,7 @@ pub(crate) mod return_sites {
         Loop(LoopRole),
         ReadFile,
         FieldSet,
+        Halve,
     }
 
     #[derive(Clone, Copy)]
@@ -1731,6 +1732,14 @@ pub(crate) mod return_sites {
 
     pub fn is_double(s: &S) -> bool {
         matches!(site(s).map(|site| site.role), Some(SiteRole::Double))
+    }
+
+    pub fn record_halve(s: &S, span: AuthoredSpan) {
+        bind(s, Site { span, role: SiteRole::Halve });
+    }
+
+    pub fn is_halve(s: &S) -> bool {
+        matches!(site(s).map(|site| site.role), Some(SiteRole::Halve))
     }
 
     pub fn record_read_file(s: &S, span: AuthoredSpan) {

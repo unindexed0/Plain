@@ -2018,3 +2018,54 @@ say score of 0.
         }
     });
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_direct_halve_only_marks_explicit_scalar_and_not_caught_skip() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use crate::syntax::split_sentences;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("halve-preview");
+    let main = dir.join("main.eng");
+    let file = main.to_str().unwrap();
+    let authored = r#"a counter has a tally (number).
+set box to a new counter with tally 8.
+halve the tally of box.
+to find score of a number
+  set total to 8.
+  try the following
+    if the number is 0, fail with "before halve".
+    halve total. set total to total divided by 1.
+  if something goes wrong
+    give back total.
+  that's all.
+  give back total.
+that's all.
+"#;
+    let probe = format!("{}say score of 1.\nset tail to 8.\nhalve tail.\n", authored);
+    return_sites::scoped(|| {
+        let ordinary = crate::compile_source(&probe, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(&probe, file, crate::syntax::LEXICON_JSON, false,
+            Some(authored.lines().count() as u32 + 1)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(), llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let nodes = walk(&traced.prog).into_iter().filter(|s| matches!(s.k, St::Assign { .. })).collect::<Vec<_>>();
+        for nodes in [&nodes, &clone_body(&nodes, "old", "new")] {
+            assert_eq!(nodes.iter().filter(|s| return_sites::is_halve(s)).map(|s| {
+                let span = return_sites::lookup(s).unwrap();
+                (span.start, span.end)
+            }).collect::<Vec<_>>(), [((8, 5), (8, 16))]);
+        }
+    });
+    let source = format!("{}test \"Caught\": expect score of 0 to be 8.\ntest \"Run\": expect score of 1 to be 4.\n", authored);
+    std::fs::write(&main, &source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(&source, file).unwrap()).unwrap();
+    for (cases, hit) in [(&cases[..1], false), (&cases[..], true)] {
+        let mut capture = None;
+        assert!(return_sites::scoped(|| run_statement_preview(&source, file, cases, &vec![], None, None,
+            Some(&mut capture), llvm::CoveragePreview::Source)).unwrap());
+        let points = capture.unwrap();
+        assert_eq!(points.get(&("main.eng".into(), (8, 5), (8, 16), llvm::TraceArm::Halve)), Some(&hit));
+        assert_eq!(points.keys().filter(|(_, _, _, arm)| *arm == llvm::TraceArm::Halve).count(), 1);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
