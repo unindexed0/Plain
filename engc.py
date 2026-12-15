@@ -203,6 +203,24 @@ def main(argv):
                     raise EngError(f"Project test accepts no file options. Use {option} with one file.", 0, path)
                 from plainc.test_discovery import run_project
                 return run_project(path, compile_source)
+            if argv[2:] == ["--app-coverage"]:
+                import json
+                if not sys.platform.startswith("linux") or os.environ.get("PLAIN_UNIT_COVERAGE"):
+                    raise EngError("App coverage requires Linux with PLAIN_UNIT_COVERAGE unset.", 0, path)
+                cases = []
+
+                def record(name, points):
+                    if points is not None:
+                        points = [dict(file=file, span=list(span), arm=arm, hit=hit)
+                                  for (file, span, arm), hit in sorted(points.items())]
+                    cases.append(dict(name=name, points=points))
+
+                with open(path, encoding="utf-8") as f:
+                    status = run_tests(f.read(), path, compile_source, app_trace=record)
+                complete = all(case["points"] is not None for case in cases)
+                print(json.dumps(dict(format="plain-app-branches-preview", complete=complete,
+                                      cases=cases)), file=sys.stderr)
+                return status or int(not complete)
             if argv[2:3] == ["--property"]:
                 from plainc.properties import run_property
                 return run_property(path, argv[3:], compile_source)

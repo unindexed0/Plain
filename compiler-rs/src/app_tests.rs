@@ -403,7 +403,85 @@ fn perform(visitor: &mut Visitor, case: &Case, index: usize, snapshots: &mut sna
     Ok(())
 }
 
+type AppTracePoints = BTreeMap<llvm::BranchPoint, bool>;
+type AppTrace = Vec<(String, Option<AppTracePoints>)>;
+
+// Preserve the readiness protocol. In opt-in mode the pipe is also a
+// process-independent transport: after stopping the child, drain it through EOF.
+fn read_app_stderr(
+    stderr: impl Read,
+    ready: std::sync::mpsc::Sender<String>,
+    marker: Option<String>,
+) -> Option<std::collections::BTreeSet<usize>> {
+    let mut stderr = BufReader::new(stderr);
+    let mut line = String::new();
+    if marker.is_none() {
+        loop {
+            line.clear();
+            let Ok(n) = stderr.read_line(&mut line) else { break };
+            if n == 0 || line.starts_with("The site is running at ") { break; }
+        }
+        let _ = ready.send(line);
+        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+        return None;
+    }
+
+    let prefix = format!("{}coverage", marker.unwrap());
+    let mut ready = Some(ready);
+    let mut hits = std::collections::BTreeSet::new();
+    loop {
+        line.clear();
+        let n = stderr.read_line(&mut line).ok()?;
+        if n == 0 { break }
+        if line.starts_with("The site is running at ") {
+            if let Some(send) = ready.take() { let _ = send.send(line.clone()); }
+        } else if let Some(id) = line.strip_prefix(&prefix) {
+            let id = id.strip_suffix('\n')?.parse().ok()?;
+            if !hits.insert(id) { return None }
+        }
+    }
+    if let Some(send) = ready.take() { let _ = send.send(String::new()); }
+    Some(hits)
+}
+
+fn controlled_app_stop(status: &std::io::Result<std::process::ExitStatus>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.as_ref().is_ok_and(|status| status.signal() == Some(9))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = status;
+        false
+    }
+}
+
 pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngError> {
+    if args == ["--app-coverage"] {
+        if !cfg!(target_os = "linux") || std::env::var_os("PLAIN_UNIT_COVERAGE").is_some_and(|p| !p.is_empty()) {
+            return Err(EngError::new("App coverage requires Linux with PLAIN_UNIT_COVERAGE unset.", 0, file));
+        }
+        let mut trace = Vec::new();
+        let passed = run_tests_with_trace(source, file, &[], Some(&mut trace))?;
+        let complete = trace.iter().all(|(_, rows)| rows.is_some());
+        let cases: Vec<_> = trace.into_iter().map(|(name, points)| {
+            let points = points.map(|rows| rows.into_iter().map(|((file, (l1, c1), (l2, c2), arm), hit)| {
+                serde_json::json!({"file": file, "span": [l1, c1, l2, c2],
+                                  "arm": if arm { "then" } else { "else" }, "hit": hit})
+            }).collect::<Vec<_>>());
+            serde_json::json!({"name": name, "points": points})
+        }).collect();
+        eprintln!("{}", serde_json::json!({"format":"plain-app-branches-preview","complete":complete,"cases":cases}));
+        return Ok(passed && complete);
+    }
+    run_tests_with_trace(source, file, args, None)
+}
+
+fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Option<&mut AppTrace>) -> Result<bool, EngError> {
+    if trace.is_some() && (!cfg!(target_os = "linux") || args.iter().any(|arg| matches!(arg.as_str(), "--property" | "--update-snapshot" | "--mock"))) {
+        return Err(EngError::new("Internal app tracing needs Linux and does not support property runs, snapshot updates, or mocks.", 0, file));
+    }
     if args.first().map(String::as_str) == Some("--property") {
         return properties::run(source, file, &args[1..]);
     }
@@ -435,6 +513,9 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
     }).collect();
     let mut snapshots = snapshots::Snapshots::new(file, update, &names)
         .map_err(|e| EngError::new(e, 0, file))?;
+    if trace.is_some() && (cases.is_empty() || !code.iter().any(|s| is_screen_header(&s.text))) {
+        return Err(EngError::new("App coverage requires screens and tests.", 0, file));
+    }
     if cases.is_empty() {
         println!("No tests found.");
         return Ok(true);
@@ -450,8 +531,13 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
             return Err(EngError::new("Expected errors require a test without screens.", step.line, file));
         }
     }
+    let authored_through = trace.as_ref().map(|_| source.lines().count() as u32);
     let (source, locations) = executable_source(source, &cases);
-    let mut program = compile_source(&source, file).map_err(|mut e| {
+    let mut program = if let Some(last_line) = authored_through {
+        crate::compile_with_authored_ifs(&source, file, crate::syntax::LEXICON_JSON, false, Some(last_line))
+    } else {
+        compile_source(&source, file)
+    }.map_err(|mut e| {
         if e.file == file { e.line = *locations.get(&e.line).unwrap_or(&e.line); }
         for issue in &mut e.more {
             if issue.file == file { issue.line = *locations.get(&issue.line).unwrap_or(&issue.line); }
@@ -462,7 +548,20 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
     let dir = llvm::temp_dir("tests");
     let binary = dir.join("test-app");
     let result = (|| {
-        llvm::build(&program.prog, &program.types, &program.file, &binary)?;
+        let marker = trace.as_ref().map(|_| {
+            let mut name = String::from("plainapptrace");
+            let lower = source.to_lowercase();
+            while lower.contains(&name) { name.push('z'); }
+            name
+        });
+        let points = if let Some(marker) = &marker {
+            llvm::build_coverage(&program.prog, &program.types, &program.file, &binary, marker)?
+        } else {
+            llvm::build(&program.prog, &program.types, &program.file, &binary)?;
+            Vec::new()
+        };
+        let root = marker.as_ref().and_then(|_| std::fs::canonicalize(file).ok())
+            .and_then(|file| file.parent().map(std::path::Path::to_path_buf));
         let mut failed = 0;
         for (i, case) in cases.iter().enumerate() {
             let working = dir.join(i.to_string());
@@ -473,17 +572,8 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
                 .env("PORT", "0").env("PLAIN_WEB_EXIT_AFTER", "1000000").env("PLAIN_LOG_LEVEL", "off").spawn().map_err(io_error)?;
             let stderr = child.stderr.take().unwrap();
             let (send, ready) = std::sync::mpsc::channel();
-            let reader = std::thread::spawn(move || {
-                let mut stderr = BufReader::new(stderr);
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    let Ok(n) = stderr.read_line(&mut line) else { break };
-                    if n == 0 || line.starts_with("The site is running at ") { break; }
-                }
-                let _ = send.send(line);
-                let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-            });
+            let trace_marker = marker.clone();
+            let reader = std::thread::spawn(move || read_app_stderr(stderr, send, trace_marker));
             let startup = ready.recv_timeout(Duration::from_secs(15)).unwrap_or_default();
             let outcome = if let Some(port) = startup.trim().strip_prefix("The site is running at http://localhost:")
                 .and_then(|s| s.parse().ok())
@@ -494,9 +584,24 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
             } else {
                 Err(format!("line {}: I couldn't start the test app over HTTP.", case.line))
             };
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = reader.join();
+            let stopped_live = trace.is_some() && matches!(child.try_wait(), Ok(None));
+            let stopped = child.kill().is_ok();
+            let status = child.wait();
+            let hits = reader.join().ok().flatten();
+            if let Some(ref mut cases) = trace {
+                let recorded = hits.filter(|hits| outcome.is_ok() && stopped_live && stopped
+                    && controlled_app_stop(&status) && hits.iter().all(|&id| id < points.len()));
+                let covered = recorded.map(|hits| {
+                    let mut rows = AppTracePoints::new();
+                    for (i, (path, start, end, arm)) in points.iter().enumerate() {
+                        let Ok(physical) = std::fs::canonicalize(path) else { continue };
+                        let Some(relative) = root.as_ref().and_then(|root| physical.strip_prefix(root).ok()) else { continue };
+                        *rows.entry((relative.to_string_lossy().into_owned(), *start, *end, *arm)).or_default() |= hits.contains(&i);
+                    }
+                    rows
+                });
+                cases.push((case.name.clone(), covered));
+            }
             if let Err(problem) = outcome {
                 failed += 1;
                 println!("FAIL {}\n  {problem}", case.name);
@@ -512,4 +617,67 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
     })();
     let _ = std::fs::remove_dir_all(dir);
     result
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod durable_app_trace_tests {
+    use super::*;
+
+    // Same scenario and source coordinates as the Python durable-trace seam.
+    const APP: &str = "to find score of a number\n  if the number is greater than 0, give back \"marked\".\n  give back \"not marked\".\nthat's all.\non the \"Home\" screen\n  say \"Home\".\n  show a button \"Mark\".\nthat's all.\nwhen someone taps \"Mark\", show a popup (score of 1).\ntest \"Never tapped\": expect the screen to show \"Home\".\ntest \"Tapped\":\n  tap \"Mark\" and expect the popup \"marked\".\n  tap \"Mark\" and expect the popup \"marked\".\nthat's all.\n";
+
+    fn scenario(source: &str) -> (bool, AppTrace) {
+        let dir = llvm::temp_dir("durable-app-trace");
+        let file = dir.join("app.eng");
+        std::fs::write(&file, source).unwrap();
+        let mut trace = Vec::new();
+        let result = run_tests_with_trace(source, file.to_str().unwrap(), &[], Some(&mut trace));
+        std::fs::remove_dir_all(dir).unwrap();
+        (result.unwrap(), trace)
+    }
+
+    fn has_clang() -> bool {
+        Command::new("clang").arg("--version").output().is_ok_and(|process| process.status.success())
+    }
+
+    #[test]
+    fn native_first_hit_survives_controlled_teardown() {
+        if !has_clang() { return }
+        let point = |arm| ("app.eng".to_string(), (2, 3), (2, 34), arm);
+        let (passed, trace) = scenario(APP);
+        assert!(passed);
+        assert_eq!(trace, [
+            ("Never tapped".to_string(), Some(BTreeMap::from([(point(false), false), (point(true), false)]))),
+            ("Tapped".to_string(), Some(BTreeMap::from([(point(false), false), (point(true), true)]))),
+        ]);
+    }
+
+    #[test]
+    fn native_early_exit_does_not_publish_complete_points() {
+        if !has_clang() { return }
+        let (passed, trace) = scenario(&format!("fail with \"early\".\n{APP}"));
+        assert!(!passed);
+        assert_eq!(trace, [("Never tapped".to_string(), None), ("Tapped".to_string(), None)]);
+    }
+
+    /// Cross-backend harness bridge, deliberately absent from the public CLI.
+    #[test]
+    #[ignore = "driven by the Python parity harness with a local fixture path"]
+    fn write_fixture_trace() {
+        let source_file = std::env::var("PLAIN_APP_TRACE_FIXTURE").unwrap();
+        let output = std::env::var_os("PLAIN_APP_TRACE_OUTPUT").unwrap();
+        let source = std::fs::read_to_string(&source_file).unwrap();
+        let mut trace = Vec::new();
+        let passed = run_tests_with_trace(&source, &source_file, &[], Some(&mut trace)).unwrap();
+        let cases: Vec<_> = trace.into_iter().map(|(name, points)| {
+            let points = points.map(|rows| rows.into_iter().map(|((file, (l1, c1), (l2, c2), arm), hit)| {
+                serde_json::json!({"file": file, "span": [l1, c1, l2, c2],
+                                  "arm": if arm { "then" } else { "else" }, "hit": hit})
+            }).collect::<Vec<_>>());
+            serde_json::json!({"name": name, "points": points})
+        }).collect();
+        std::fs::write(output, serde_json::to_vec(&serde_json::json!({"passed": passed, "cases": cases})).unwrap())
+            .unwrap();
+    }
+
 }

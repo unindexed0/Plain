@@ -1,4 +1,5 @@
 """Plain app tests. Each case drives a fresh app through its ordinary site rules."""
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 import html
 import http.client
@@ -6,8 +7,10 @@ import json
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 from urllib.parse import urlencode
 
@@ -262,12 +265,23 @@ def perform(visitor, case, index, snapshots):
     return ""
 
 
-def test_child(path):
+def test_child(path, trace_path=None, authored_through=None):
     import engc
     from .core import Builtin, Eval
-    program = engc.compile_source(sys.stdin.read(), path)
+    source = sys.stdin.read()
+    if trace_path is None:
+        program = engc.compile_source(source, path)
+    else:
+        program = engc.compile_source(source, path, authored_through=int(authored_through))
     program.prog[:] = [s for s in program.prog if not (isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name == "https")]
-    engc.run(program)
+    if trace_path is None:
+        engc.run(program)
+    else:
+        from pathlib import Path
+        from .app_coverage_trace import AppTrace
+
+        with open(trace_path, "x", encoding="utf-8") as trace:
+            AppTrace(program, Path(path).resolve().parent, trace).run()
 
 
 def site_address(process):
@@ -288,9 +302,14 @@ def site_address(process):
     return ready, reader
 
 
-def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *, mocks=None):
+def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *, mocks=None, app_trace=None):
     from .app import is_screen_header
 
+    if app_trace is not None:
+        if os.name != "posix":
+            raise EngError("Internal app tracing requires POSIX process termination.", 0, path)
+        if update_snapshot is not None or mocks:
+            raise EngError("App tracing cannot update snapshots or run mocks.", 0, path)
     code, cases = split_tests(split_sentences(source, path))
     if mocks:
         from .test_mocks import validate
@@ -299,6 +318,8 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
         validate(mocks, cases, path)
     names = [step.value for case in cases for step in case.steps if step.kind in ("snapshot", "json_snapshot")]
     snapshots = Snapshots(path, update_snapshot, names)
+    if app_trace is not None and (not cases or not any(is_screen_header(s.text) for s in code)):
+        raise EngError("App coverage requires screens and tests.", 0, path)
     if not cases:
         print("No tests found.")
         return 0
@@ -320,15 +341,21 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
                 issue.line = locations[issue.line]
         raise
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    call = "test_child(sys.argv[1])" if app_trace is None else "test_child(sys.argv[1], *sys.argv[3:])"
     command = [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[2]); "
-               "from plainc.app_tests import test_child; test_child(sys.argv[1])", os.path.abspath(path), root]
+               "from plainc.app_tests import test_child; " + call, os.path.abspath(path), root]
+    scope = nullcontext()
+    authored_through = str(source.count("\n") + 1) if app_trace is not None else None
     failed = 0
     for i, case in enumerate(cases):
-        with seeded("plain-test-", fixtures, path, case.line) as working, subprocess.Popen(
-                command, cwd=working, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        with (tempfile.TemporaryDirectory() if app_trace is not None else scope) as trace_dir, seeded(
+                "plain-test-", fixtures, path, case.line) as working, subprocess.Popen(
+                command if trace_dir is None else [*command, os.path.join(trace_dir, "trace.jsonl"), authored_through],
+                cwd=working, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 env=dict(os.environ, PORT="0", PLAIN_WEB_EXIT_AFTER="1000000", PLAIN_LOG_LEVEL="off"),
                 text=True) as proc:
             ready, reader = site_address(proc)
+            completed = False
             try:
                 proc.stdin.write(executable)
                 proc.stdin.close()
@@ -342,13 +369,25 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
                     visitor = Visitor(int(startup.rsplit(":", 1)[-1]))
                     visitor.open("/")
                     problem = perform(visitor, case, i, snapshots)
+                    completed = not problem
             except (OSError, ValueError, http.client.HTTPException) as err:
                 problem = f"line {case.line}: {err}"
             finally:
-                if proc.poll() is None:
+                stopped_live = proc.poll() is None
+                if stopped_live:
                     proc.kill()
                 proc.wait()
                 reader.join()
+            if app_trace is not None:
+                from .app_coverage_trace import read_points
+
+                points = None
+                if completed and stopped_live and proc.returncode == -signal.SIGKILL:
+                    try:
+                        points = read_points(os.path.join(trace_dir, "trace.jsonl"))
+                    except (OSError, ValueError, TypeError):
+                        pass
+                app_trace(case.name, points)
         print(f"{'FAIL' if problem else 'PASS'} {case.name}")
         if problem:
             print(f"  {problem}")
