@@ -1,4 +1,5 @@
 """Bounded checks for the Linux benchmark; do not time a large compile in normal CI."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -96,6 +97,22 @@ else:
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["exit_code"], 7)
             self.assertFalse(rows[0]["timed_out"])
+
+    def test_nonexecutable_compiler_still_records_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "not executable"
+            fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake.chmod(0o600)
+            output = Path(tmp) / "result.json"
+            self.assertEqual(measure.benchmark(fake, 1, 2026, 10, output), 1)
+            raw = output.read_text(encoding="utf-8")
+            self.assertNotIn(tmp, raw)
+            row, = json.loads(raw)["scenarios"]
+            self.assertEqual(row["name"], "check")
+            self.assertEqual(row["exit_code"], 126)
+            self.assertEqual(row["launch_errno"], errno.EACCES)
+            self.assertIsNone(row["peak_rss_kib"])
+            self.assertFalse(row["timed_out"])
 
     def test_timeout(self):
         result = measure.measure([sys.executable, "-c", "import time; time.sleep(10)"], ".", os.environ, 0.1)

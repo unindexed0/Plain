@@ -1,5 +1,6 @@
 """Local Linux benchmark. Measure each compiler invocation with a fresh wait4 result."""
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -45,8 +46,15 @@ def measure(cmd, cwd, env, timeout):
             pass
 
     start = time.perf_counter()
-    with subprocess.Popen(cmd, cwd=cwd, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+    try:
+        child = subprocess.Popen(cmd, cwd=cwd, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as error:
+        # No child was created: there is no process RSS or wait status to report.
+        return {"seconds": round(time.perf_counter() - start, 6), "peak_rss_kib": None,
+                "exit_code": 127 if error.errno == errno.ENOENT else 126,
+                "timed_out": False, "launch_errno": error.errno}
+    with child as proc:
         timer = threading.Timer(timeout, stop)
         timer.start()
         try:

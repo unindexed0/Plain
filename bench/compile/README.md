@@ -71,7 +71,9 @@ wall seconds, Linux wait4 peak RSS in KiB for the largest individual process
 exit status, timeout, project bytes, lines and input digest per scenario.
 Compiler binary and generator digests, tool versions, architecture and CPU
 affinity count apply to all scenarios. Paths and compiler output are omitted.
-A failure stops the run and preserves the completed rows and failed row.
+A failure stops the run and preserves the completed rows and failed row. A failed process
+launch records its numeric OS error, a launcher status (127 for not found, 126
+otherwise) and no RSS sample; it is not a timeout.
 Timeout applies per compiler invocation; large native builds can take many
 minutes and substantial RAM. Compare results only on similar machines.
 
