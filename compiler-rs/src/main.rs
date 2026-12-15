@@ -8,6 +8,7 @@ mod deploy;
 mod explain;
 mod fmt;
 mod llvm;
+mod modules;
 mod packages;
 mod parser;
 mod pattern;

@@ -12,6 +12,10 @@ The one rule that matters most: **the compiler never guesses.** If a sentence ca
 ways, it is an error that lists both readings. You fix it with brackets or by rewriting the
 sentence. So a program that compiles means exactly one thing, and you can check what that thing is.
 
+## Local function modules
+
+For a local library of prefix functions, use `use export score.` and `use private bonus.` in the defining file. Select the public function with `use "math.eng" only score as points.` and call `points of 41`. Give each function a unique first word. See `examples/module_exports`. Keep ordinary `use` for legacy files and packages.
+
 ## How to work
 
 1. Write the program.

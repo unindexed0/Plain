@@ -11,6 +11,7 @@ use std::rc::Rc;
 use indexmap::IndexMap;
 
 use crate::core::*;
+use crate::modules::{directive, Directive, Modules};
 use crate::pattern::pattern_problem;
 use crate::pyfmt::{close_match, float_repr};
 use crate::syntax::*;
@@ -906,6 +907,7 @@ type SigIndex = HashMap<(&'static str, String, Option<String>), Vec<Sig>>;
 
 #[derive(Default)]
 pub struct Funcs {
+    modules: Modules,
     index: RefCell<Option<(usize, Rc<SigIndex>)>>, // callable functions by where they are and their first word
     pub sigs: Vec<Sig>,
     pub by_header: HashMap<(String, u32), Sig>,
@@ -934,6 +936,7 @@ impl Funcs {
         }
         let mut idx: SigIndex = HashMap::new();
         for s in self.callable() {
+            if self.modules.declarations.contains_key(&s.file) { continue; }
             let at = if !s.returns {
                 "command"
             } else if matches!(s.pattern[0], Pat::Lit { .. }) {
@@ -962,8 +965,12 @@ impl Funcs {
         self.index().get(&(at, tok.kind.clone(), v)).cloned().unwrap_or_default()
     }
 
-    fn prefix(&self, tok: &Tok) -> Vec<Sig> {
-        self.lookup("prefix", tok)
+    fn prefix(&self, tok: &Tok, file: &str) -> Vec<Sig> {
+        let mut found = self.lookup("prefix", tok);
+        if let Some(sig) = self.modules.bindings.get(file).and_then(|m| m.get(&tok.value)) {
+            found.push(sig.clone());
+        }
+        found
     }
 
     fn postfix(&self, tok: &Tok) -> Vec<Sig> {
@@ -974,13 +981,15 @@ impl Funcs {
         self.lookup("command", tok)
     }
 
-    fn first_words(&self) -> HashSet<String> {
+    fn first_words(&self, file: &str) -> HashSet<String> {
         self.sigs
             .iter()
+            .filter(|s| !self.modules.declarations.contains_key(&s.file))
             .filter_map(|s| match &s.pattern[0] {
                 Pat::Lit { value, .. } => Some(value.clone()),
                 _ => None,
             })
+            .chain(self.modules.bindings.get(file).into_iter().flat_map(|m| m.keys().cloned()))
             .collect()
     }
 }
@@ -1008,6 +1017,7 @@ fn leaf_choices(kinds: &Kinds, union: &KindInfo) -> Vec<Kind> {
 fn make_families(funcs: &mut Funcs, kinds: &Kinds) -> Res<()> {
     let mut groups: IndexMap<String, Vec<Sig>> = IndexMap::new();
     for sig in &funcs.sigs {
+        if funcs.modules.declarations.contains_key(&sig.file) { continue; }
         let shape: Vec<String> = sig
             .pattern
             .iter()
@@ -1619,8 +1629,8 @@ impl<'a> Parser<'a> {
         }
 
         let mut res: Cands = Vec::new();
-        for sig in self.funcs.prefix(t) {
-            for (a, j) in self.matches(&sig.pattern, toks, i, vec![], true)? {
+        for sig in self.funcs.prefix(t, &self.file) {
+            for (a, j) in self.matches(&sig.pattern[1..], toks, i + 1, vec![], true)? {
                 res.push((call(sig.clone(), a), j));
             }
         }
@@ -1707,7 +1717,7 @@ impl<'a> Parser<'a> {
             for (p, j) in self.tight(toks, i + 1)? {
                 res.push((builtin("file_text", vec![p]), j));
             }
-        } else if t.value == "result" && !known && !self.tables.contains(&t.value) && is_word(nxt, &["of"]) && self.funcs.prefix(t).is_empty() {
+        } else if t.value == "result" && !known && !self.tables.contains(&t.value) && is_word(nxt, &["of"]) && self.funcs.prefix(t, &self.file).is_empty() {
             for (x, j) in self.tight(toks, i + 2)? {
                 res.push((ex(Ex::Await(x)), j));
             }
@@ -1984,7 +1994,7 @@ impl<'a> Parser<'a> {
         if self.tables.contains(name) {
             return true;
         }
-        !self.kinds.fields.contains_key(name) && !self.funcs.first_words().contains(name)
+        !self.kinds.fields.contains_key(name) && !self.funcs.first_words(&self.file).contains(name)
     }
 
     /// What JSON text turns into: a book, a list of books, a table of numbers, a list of texts...
@@ -3489,7 +3499,7 @@ impl<'a> Parser<'a> {
         }
         if k == "WORD" {
             let mut pool = self.lx.single_forms.clone();
-            let mut fw: Vec<String> = self.funcs.first_words().into_iter().collect();
+            let mut fw: Vec<String> = self.funcs.first_words(&self.file).into_iter().collect();
             fw.sort();
             pool.extend(fw);
             let hint = match close_match(&toks[0].value, &pool, 0.7) {
@@ -3952,6 +3962,12 @@ pub fn use_target(s: &Sentence, lx: &Lexicon) -> Res<Option<String>> {
         return Ok(None);
     }
     let toks = canonical(&s.text, s.line, &s.file, lx)?;
+    if let Some(form) = directive(&toks) {
+        return Ok(match form {
+            Directive::Only(_, _) => Some(toks[1].value.clone()),
+            Directive::Declare(_, _) => None,
+        });
+    }
     if (toks.len() == 3 || toks.len() == 5)
         && toks[0].kind == "USE"
         && toks[1].is_word(&["package"])
@@ -4065,10 +4081,20 @@ fn accounts_source(text: &str) -> Option<String> {
 
 /// All sentences of a file, with "use" lines replaced by the used file's sentences.
 /// main: the program's own file (packages live next to it); url: where this file was downloaded from.
-fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexicon, main: &str, url: Option<&str>) -> Res<Vec<Sentence>> {
+fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexicon, main: &str, url: Option<&str>, modules: &mut Modules) -> Res<Vec<Sentence>> {
     use crate::packages::{is_address, joined, locked_address, open_package};
     let mut out = Vec::new();
     for s in crate::app_tests::split_tests(split_sentences(src, file)?)?.0 {
+        let form = if starts_with_word(&s.text, &["use"]) {
+            directive(&canonical(&s.text, s.line, &s.file, lx)?)
+        } else { None };
+        if let Some(Directive::Declare(name, visible)) = form {
+            if url.is_some() {
+                return Err(EngError::new("Explicit modules require local files.", s.line, &s.file));
+            }
+            modules.declare(&s, name, visible)?;
+            continue;
+        }
         let mut target = match use_target(&s, lx)? {
             Some(t) => t,
             None => {
@@ -4082,6 +4108,9 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
                 continue;
             }
         };
+        if form.is_some() && (url.is_some() || is_address(&target) || target.starts_with("package:")) {
+            return Err(EngError::new("Selective imports require local files.", s.line, &s.file));
+        }
         if target.starts_with("package:") {
             target = locked_address(&dirname(&abspath(main)), main, &target, s.line, &s.file)?;
         }
@@ -4091,18 +4120,19 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
                 continue;
             }
             let (path, used) = open_package(&dirname(&abspath(main)), main, &address, s.line, &s.file)?;
-            out.extend(load_sentences(&used, &path, seen, lx, main, Some(&address))?);
+            out.extend(load_sentences(&used, &path, seen, lx, main, Some(&address), modules)?);
             continue;
         }
         let path = if file.is_empty() { target.clone() } else { join_path(&dirname(file), &target) };
         let key = abspath(&path);
+        modules.edges.push((s.clone(), key.clone(), form));
         if seen.contains(&key) {
             continue;
         }
         seen.insert(key);
         let used = std::fs::read_to_string(&path)
             .map_err(|_| EngError::new(format!("I can't find the file \"{}\".", target), s.line, &s.file))?;
-        out.extend(load_sentences(&used, &path, seen, lx, main, None)?);
+        out.extend(load_sentences(&used, &path, seen, lx, main, None, modules)?);
     }
     Ok(out)
 }
@@ -4176,7 +4206,8 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
     if !file.is_empty() {
         seen.insert(abspath(file));
     }
-    let sentences = load_sentences(src, file, &mut seen, lx, file, None)?;
+    let mut modules = Modules::default();
+    let sentences = load_sentences(src, file, &mut seen, lx, file, None, &mut modules)?;
     let mut decls: Vec<KindInfo> = Vec::new();
     for s in &sentences {
         if is_kind_decl(&s.text) {
@@ -4241,6 +4272,8 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
             funcs.add(sig);
         }
     }
+    modules.bind(&funcs.sigs)?;
+    funcs.modules = modules;
     make_families(&mut funcs, &kinds)?;
     let root: RefCell<Vec<S>> = RefCell::new(Vec::new());
     let kept_as_written;

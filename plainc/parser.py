@@ -19,6 +19,7 @@ from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp,
                    ToMoney, Foreign, Background, Await, is_as_one, is_job, walk_stmts, WEEKDAYS, PERIODS)
 from .app import PIECE_LIST, app_sentence, is_screen_header, lower as lower_app, new_app
 from .errors import AmbiguityError, EngError
+from .modules import Modules, directive
 from .values import JSON_WANTS
 from .syntax import USER, Lexicon, Tok, apply_lexicon, canonical, normalize, show, split_sentences, tokenize
 
@@ -557,6 +558,7 @@ def parse_header(sentence, lx, number, kinds=None, app=False):
 
 class Funcs:
     def __init__(self):
+        self.modules = Modules()
         self.sigs = []
         self.by_header = {}   # (file, line) -> sig
 
@@ -573,6 +575,8 @@ class Funcs:
         if getattr(self, "_index_of", None) != len(self.sigs):
             idx = {}
             for s in self.callable():
+                if s.file in self.modules.declarations:
+                    continue
                 where = ("prefix" if s.pattern[0][0] == "lit" else "postfix") if s.returns else "command"
                 el = s.pattern[1] if where == "postfix" else s.pattern[0]
                 if el[0] != "lit":
@@ -587,8 +591,10 @@ class Funcs:
     def lookup(self, where, tok):
         return self.index().get((where, tok.kind, tok.value if tok.kind in ("WORD", "NUM") else None), [])
 
-    def prefix(self, tok):
-        return self.lookup("prefix", tok)
+    def prefix(self, tok, file):
+        global_sigs = self.lookup("prefix", tok)
+        bound = self.modules.bindings.get(file, {}).get(tok.value)
+        return global_sigs + [bound] if bound else global_sigs
 
     def postfix(self, tok):
         return self.lookup("postfix", tok)
@@ -596,8 +602,9 @@ class Funcs:
     def commands(self, tok):
         return self.lookup("command", tok)
 
-    def first_words(self):
-        return {s.pattern[0][2] for s in self.sigs if s.pattern[0][0] == "lit"}
+    def first_words(self, file):
+        return ({s.pattern[0][2] for s in self.sigs if s.pattern[0][0] == "lit" and s.file not in self.modules.declarations}
+                | set(self.modules.bindings.get(file, {})))
 
 
 def is_web_rule(s):
@@ -613,6 +620,8 @@ def make_families(funcs, kinds):
     family. A call goes to one function that picks the version for the kind the value really has."""
     groups = {}
     for sig in funcs.sigs:
+        if sig.file in funcs.modules.declarations:
+            continue
         key = (sig.returns, tuple(("param",) if el[0] == "param" else el for el in sig.pattern))
         groups.setdefault(key, []).append(sig)
     for members in list(groups.values()):
@@ -975,7 +984,7 @@ class Parser:
         if k != "WORD":
             return []
 
-        res = [(Call(sig, args), j) for sig in self.funcs.prefix(t) for args, j in self.match(sig.pattern, toks, i)]
+        res = [(Call(sig, args), j) for sig in self.funcs.prefix(t, self.file) for args, j in self.match(sig.pattern[1:], toks, i + 1)]
         for name in self.multi_first.get(t.value, ()):     # names of several words: unit price
             words = name.split(" ")
             if all(i + k < len(toks) and toks[i + k].kind == "WORD" and toks[i + k].value == w
@@ -1020,7 +1029,7 @@ class Parser:
         elif t.value == "file" and nxt is not None:
             res += [(Builtin("file_text", [p]), j) for p, j in self.tight(toks, i + 1)]
         elif t.value == "result" and not known and t.value not in self.tables and is_word(nxt, "of") and \
-                not self.funcs.prefix(t):
+                not self.funcs.prefix(t, self.file):
             res += [(Await(x), j) for x, j in self.tight(toks, i + 2)]
         if known:
             return res
@@ -1204,7 +1213,7 @@ class Parser:
         """ "X of Y" is an entry of table X if X was made a table, or if no field or function uses that word."""
         if name in self.tables:
             return True
-        return name not in self.kinds.fields and name not in self.funcs.first_words()
+        return name not in self.kinds.fields and name not in self.funcs.first_words(self.file)
 
     def type_spec(self, toks, i):
         """What JSON text turns into: a book, a list of books, a table of numbers, a list of texts..."""
@@ -2084,7 +2093,7 @@ class Parser:
             self.err(f'This doesn\'t match the command {forms}. Words in a command\'s first line are typed '
                      f'exactly as written; a value you pass in is introduced there with "a" or "some".')
         if k == "WORD":
-            pool = self.lx.single_forms + sorted(self.funcs.first_words())
+            pool = self.lx.single_forms + sorted(self.funcs.first_words(self.file))
             close = difflib.get_close_matches(toks[0].value, pool, n=1, cutoff=0.7)
             hint = f' Did you mean "{close[0]}"?' if close else ""
             self.err(f'I don\'t know the word "{toks[0].text}".{hint}')
@@ -2283,6 +2292,9 @@ def use_target(s, lx):
     if not starts_with_word(s.text, "use"):
         return None
     toks = canonical(s.text, s.line, s.file, lx)
+    form = directive(toks)
+    if form:
+        return toks[1].value if form[0] == "only" else None
     if len(toks) in (3, 5) and toks[0].kind == "USE" and is_word(toks[1], "package") and toks[2].kind == "STR" and \
             (len(toks) == 3 or (is_word(toks[3], "version") and toks[4].kind == "STR")):
         from .packages import package_target
@@ -2310,14 +2322,21 @@ def accounts_source(text):
     return src.replace("{first role}", roles[0]).replace("{role}", roles[-1]).replace("{unknown}", UNKNOWN_HASH)
 
 
-def load_sentences(src, file, seen, lx, main=None, url=None):
+def load_sentences(src, file, seen, lx, main=None, url=None, modules=None):
     """All sentences of a file, with "use" lines replaced by the used file's sentences.
     main: the program's own file (packages live next to it); url: where this file was downloaded from."""
     from .packages import is_address, joined, open_package, locked_address
     from .app_tests import split_tests
     main = main or file
+    modules = modules or Modules()
     out = []
     for s in split_tests(split_sentences(src, file))[0]:
+        form = directive(canonical(s.text, s.line, s.file, lx)) if starts_with_word(s.text, "use") else None
+        if form and form[0] != "only":
+            if url:
+                raise EngError("Explicit modules require local files.", s.line, s.file)
+            modules.declare(s, form)
+            continue
         target = use_target(s, lx)
         if target is None:
             out.append(s)
@@ -2326,6 +2345,8 @@ def load_sentences(src, file, seen, lx, main=None, url=None):
                 seen.add("accounts.eng")
                 out += split_sentences(added, "accounts.eng")
             continue
+        if form and (url or is_address(target) or target.startswith("package:")):
+            raise EngError("Selective imports require local files.", s.line, s.file)
         if target.startswith("package:"):
             target = locked_address(os.path.dirname(os.path.abspath(main)), main, target, s.line, s.file)
         if is_address(target) or url:
@@ -2334,10 +2355,11 @@ def load_sentences(src, file, seen, lx, main=None, url=None):
                 continue
             seen.add(address)
             path, used = open_package(os.path.dirname(os.path.abspath(main)), main, address, s.line, s.file)
-            out += load_sentences(used, path, seen, lx, main, address)
+            out += load_sentences(used, path, seen, lx, main, address, modules)
             continue
         path = os.path.join(os.path.dirname(file), target) if file else target
         key = os.path.abspath(path)
+        modules.edges.append((s, key, form))
         if key in seen:
             continue
         seen.add(key)
@@ -2346,7 +2368,7 @@ def load_sentences(src, file, seen, lx, main=None, url=None):
                 used = f.read()
         except OSError:
             raise EngError(f'I can\'t find the file "{target}".', s.line, s.file)
-        out += load_sentences(used, path, seen, lx, main)
+        out += load_sentences(used, path, seen, lx, main, modules=modules)
     return out
 
 
@@ -2370,7 +2392,8 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False):
     """The sentences read into a tree. as_written keeps an app's screens and taps as they are written (for fmt)
     instead of turning them into the rules of a site."""
     lx = lx or Lexicon()
-    sentences = load_sentences(src, file, {os.path.abspath(file)} if file else set(), lx)
+    modules = Modules()
+    sentences = load_sentences(src, file, {os.path.abspath(file)} if file else set(), lx, modules=modules)
     kinds = Kinds()
     for s in sentences:
         if is_kind_decl(s.text):
@@ -2395,6 +2418,8 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False):
     for s in sentences:
         if is_adjective_decl(s.text) and not is_kind_decl(s.text):
             funcs.add(adjective_header(s, lx, len(funcs.sigs), kinds))
+    modules.bind(funcs.sigs)
+    funcs.modules = modules
     make_families(funcs, kinds)
     p = Parser(lx, funcs, kinds, strict)
     if any(is_screen_header(s.text) for s in sentences):

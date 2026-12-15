@@ -693,6 +693,28 @@ use "shapes.eng".
 
 Brings in the definitions and sentences of another file. The path is counted from the folder of the current file. Each file is brought in once; loops of `use` are safe. Error messages name the file where the error is.
 
+### Explicit exports in local function files
+
+A local file can opt into explicit exports. In `math.eng`:
+
+```text
+use export score.
+use private bonus.
+to find bonus of a number, give back the number plus 1.
+to find score of a number, give back bonus of the number.
+```
+
+In the calling file:
+
+```text
+use "math.eng" only score as points.
+say points of 41.
+```
+
+This prints `42`. The caller can use `points of`, not `score of` or `bonus of`. The implementation still sees its own helper. `explain` shows the resolved function name. Leave off `as points` to keep the original word. Repeat the import to select another name. A plain `use "math.eng".` imports all exported functions into that file, without re-exporting them.
+
+Either visibility declaration opts the defining file in. Unlisted functions are then private. Each function must start with a unique word after the value marker, such as `score` after `to find`. An alias changes that word alone. These declarations cover prefix functions only, not commands, postfix functions, kinds or global data. They do not isolate top-level side effects. Selective imports require a local file with explicit exports. Files without visibility declarations retain the existing shared behavior.
+
 ### 7.1 Packages by address
 
 ```text
