@@ -1814,8 +1814,9 @@ static const char APP_CSS[] =
     "display:block;font-size:17px;font-weight:700;letter-spacing:-.01em;color:var(--fg);padding:0 14px var(--space-"
     "5)}nav.bar a{flex:none;max-width:none;text-align:left;padding:10px 14px;font-size:15px;flex-direction:row;just"
     "ify-content:flex-start;gap:11px}nav.bar .icon{width:18px;height:18px}nav.bar a.here{background:var(--soft)}}@m"
-    "edia (prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:1ms !important}::view-transition"
-    "-group(*),::view-transition-old(*),::view-transition-new(*){animation:none !important}}";
+    "edia (prefers-reduced-motion:reduce){dialog.dialog[open]{animation:none}*,*::before,*::after{transition-durati"
+    "on:1ms !important}::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none "
+    "!important}}";
 
 static const char APP_JS[] =
     "(function () {\nvar zone = Intl.DateTimeFormat().resolvedOptions().timeZone;\nif (zone && zone.length <= 200 && "

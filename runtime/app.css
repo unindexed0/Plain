@@ -427,6 +427,7 @@ body.sharp { --radius-s: 4px; --radius-m: 6px; --radius-l: 8px }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  dialog.dialog[open] { animation: none }
   *, *::before, *::after { transition-duration: 1ms !important }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important }
 }
