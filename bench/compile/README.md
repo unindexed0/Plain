@@ -39,3 +39,42 @@ The time used to grow with the square of the program; now it grows about in step
 
 None of this changes what a program means or any message: the tests check that both compilers still give the
 same Core IR, LLVM IR, explanations and errors for every example.
+
+## Reproducible Linux benchmark
+
+Use a local release build of Plain, Python 3.9+, clang and Boehm GC development
+headers. The benchmark itself makes no requests. It never executes the generated
+application. Choose a new output filename each run.
+
+```bash
+cargo build --release --locked --manifest-path compiler-rs/Cargo.toml
+python3 bench/compile/measure.py --output smoke.json
+# Opt in to the same workload as the manual Large compiler benchmark workflow:
+python3 bench/compile/measure.py --parts 3000 --seed 2026 --timeout 600 --output compile-results.json
+```
+
+Use `--plain FILE` to select a different local binary. The original corpus is
+deterministic: 34 lines per part plus one final line. Two parts are the default;
+3,000 produce 102,001 lines and 6,000 produce 204,001. The seed selects a
+single part by SHA-256 of its decimal spelling modulo the part count. Only
+that part's score changes from times 3 to times 4 in the last scenario.
+
+1. Check the source in a separate temporary directory for cached objects.
+2. Build with a fresh runtime-object cache and no existing executable.
+3. Rebuild the same file, retaining runtime objects and output.
+4. Overwrite one source line and rebuild with that same cache.
+
+Cold refers to the runtime-object cache only. No OS page caches are cleared.
+Neither repeated build implies incremental compilation. The report records
+wall seconds, Linux wait4 peak RSS in KiB for the largest individual process
+(including waited-for descendants, **not** combined process-tree memory),
+exit status, timeout, project bytes, lines and input digest per scenario.
+Compiler binary and generator digests, tool versions, architecture and CPU
+affinity count apply to all scenarios. Paths and compiler output are omitted.
+A failure stops the run and preserves the completed rows and failed row.
+Timeout applies per compiler invocation; large native builds can take many
+minutes and substantial RAM. Compare results only on similar machines.
+
+The manual workflow is separate from ordinary push and pull-request tests.
+For local harness checks without building a compiler, run
+`python3 -m unittest discover -s tests -p test_compile_bench.py`.

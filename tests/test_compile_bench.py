@@ -1,0 +1,73 @@
+"""Bounded checks for the Linux benchmark; do not time a large compile in normal CI."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench/compile"))
+import measure
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux wait4 and RSS units")
+class CompileBenchmark(unittest.TestCase):
+    def test_reproducible_large_input(self):
+        src, edit, line = measure.inputs(3000, 2026)
+        self.assertEqual(src.count(b"\n"), 102001)
+        self.assertEqual(measure.digest(src), "dee79a1ba407e8b90cf388a8c773f1162aec53d17d43f7ed7c461fe600d0a932")
+        self.assertEqual(len(src), len(edit))
+        self.assertEqual([i for i, pair in enumerate(zip(src.splitlines(), edit.splitlines()), 1)
+                          if pair[0] != pair[1]], [line])
+        self.assertEqual((src, edit, line), measure.inputs(3000, 2026))
+
+    def test_scenarios_cache_and_privacy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "plain"
+            fake.write_text("""#!/usr/bin/env python3
+from pathlib import Path
+import os, sys
+if sys.argv[1] == "--version":
+    print("plain 0.3.0 (edition 2026) " + os.getcwd())
+    sys.exit(0)
+assert os.environ["PLAIN_NO_UPDATE_CHECK"] == "1"
+cache = Path(os.environ["TMPDIR"]) / "marker"
+if sys.argv[1] == "check":
+    cache.write_text("checking")
+else:
+    if cache.exists():
+        assert cache.read_text() == "building"
+    else:
+        assert not Path("big").exists()
+    cache.write_text("building")
+    Path("big").touch()
+""", encoding="utf-8")
+            fake.chmod(0o700)
+            output = Path(tmp) / "result.json"
+            self.assertEqual(measure.benchmark(fake, 2, 2026, 10, output), 0)
+            raw = output.read_text(encoding="utf-8")
+            self.assertNotIn(tmp, raw)
+            self.assertNotIn(os.getcwd(), raw)
+            report = json.loads(raw)
+            rows = report["scenarios"]
+            self.assertEqual(tuple(row["name"] for row in rows), measure.SCENARIOS)
+            self.assertTrue(all(r["peak_rss_kib"] > 0 and r["seconds"] >= 0 for r in rows))
+            self.assertEqual(len({r["sha256"] for r in rows[:3]}), 1)
+            self.assertNotEqual(rows[2]["sha256"], rows[3]["sha256"])
+
+    def test_failure_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "plain"
+            fake.write_text("#!/bin/sh\nexit 7\n", encoding="utf-8")
+            fake.chmod(0o700)
+            output = Path(tmp) / "result.json"
+            self.assertEqual(measure.benchmark(fake, 1, 2026, 10, output), 1)
+            rows = json.loads(output.read_bytes())["scenarios"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["exit_code"], 7)
+            self.assertFalse(rows[0]["timed_out"])
+
+    def test_timeout(self):
+        result = measure.measure([sys.executable, "-c", "import time; time.sleep(10)"], ".", os.environ, 0.1)
+        self.assertTrue(result["timed_out"])
+        self.assertNotEqual(result["exit_code"], 0)

@@ -1,0 +1,30 @@
+name: Large compiler benchmark
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld libgc-dev
+      - name: Build the local compiler
+        run: cargo build --release --locked --manifest-path compiler-rs/Cargo.toml
+      - name: Measure 102001 lines
+        run: python3 bench/compile/measure.py --parts 3000 --seed 2026 --timeout 600 --output compile-results.json
+      - name: Preserve results, including a failed or timed-out scenario
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compile-results
+          path: compile-results.json
+          if-no-files-found: error

@@ -89,3 +89,21 @@ articles, number words, contractions, symbols or currencies, belongs in the next
 
 By contributing you agree that your work is licensed under the MIT license and the Apache License 2.0,
 as the rest of the project.
+
+## Seeded grammar parity
+
+After building the release compiler, run the same bounded check as test discovery:
+
+```sh
+PLAIN_GRAMMAR_SEED=311 PLAIN_GRAMMAR_CASES=24 python3 -B -m unittest discover -s tests -p test_grammar_parity.py -v
+```
+
+Set `PLAIN_GRAMMAR_BIN` to use another local compiler. The native comparison skips
+if the binary is absent. The case count is 1–64. The generator uses only small
+expressions and ordinary syntax and type mistakes; it never executes a generated
+program. The first check or Core IR mismatch is reduced for up to 32 attempts.
+The failure prints the seed, zero-based case index and directory containing
+`case.eng` and `case.json` (both expected and actual results). Set
+`PLAIN_GRAMMAR_ARTIFACTS` to an existing directory to keep failures there;
+otherwise they go in a fresh system temporary directory. Re-run the command with
+the reported seed and a count greater than the case index to reproduce the input.
