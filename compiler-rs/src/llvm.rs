@@ -1769,6 +1769,10 @@ impl<'a> Gen<'a> {
                     self.write_target(target, r, &text_t())?;
                     return Ok(());
                 }
+                if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source))
+                    && crate::core::return_sites::is_authored_numeric_add(s) {
+                    self.cover_full_statement(s, TraceArm::AddNumber);
+                }
                 let cur = self.read_target(target)?;
                 let v = self.expr(expr)?;
                 if kind == "text" {
@@ -3166,6 +3170,7 @@ pub(crate) enum TraceArm {
     AppendFile,
     CopyFile,
     DeleteFile,
+    AddNumber,
 }
 
 #[derive(Clone, Copy)]
@@ -3207,6 +3212,7 @@ impl TraceArm {
             Self::AppendFile => "append_file",
             Self::CopyFile => "copy_file",
             Self::DeleteFile => "delete_file",
+            Self::AddNumber => "add_number",
         }
     }
 }

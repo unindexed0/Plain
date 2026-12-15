@@ -71,6 +71,7 @@ class AddPreview(unittest.TestCase):
                 self.assertIn("PASS Small", run().stdout)
                 sets = [point(span, "assign", True) for span in ([2, 3, 2, 28], [3, 3, 3, 17], [3, 19, 3, 34])]
                 adds = [point([4, 3, 4, 20], "add", True),
+                        point([4, 22, 4, 36], "add_number", True),
                         point([5, 3, 5, 36], "append_file", True),
                         point([6, 3, 6, 20], "add", covered)]
                 branches = [point([6, 21, 6, 39], "else", True), point([6, 21, 6, 39], "then", covered)]

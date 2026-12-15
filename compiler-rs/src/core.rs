@@ -1719,6 +1719,12 @@ pub(crate) mod return_sites {
             && matches!(site(s).map(|site| site.role), Some(SiteRole::AddCandidate))
     }
 
+    pub fn is_authored_numeric_add(s: &S) -> bool {
+        matches!(&s.k, St::AddTo { target, kind, .. }
+            if kind.borrow().as_str() == "num" && matches!(&target.k, Ex::Var(_)))
+            && matches!(site(s).map(|site| site.role), Some(SiteRole::AddCandidate))
+    }
+
     pub fn record_double(s: &S, span: AuthoredSpan) {
         bind(s, Site { span, role: SiteRole::Double });
     }

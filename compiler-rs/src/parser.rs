@@ -3438,8 +3438,8 @@ impl<'a> Parser<'a> {
         let authored_read = k == "READ" && is_word(toks.get(1), &["file"])
             && matches!(&statement.k, St::Assign { expr, .. }
                 if matches!(&expr.k, Ex::Builtin(name, _) if name == "file_text"));
-        // The selected ADD form may be list, numeric, or text after
-        // type checking. Carry the source candidate without assuming list.
+        // The selected ADD form is finalized by type checking. Only a list
+        // or a scalar numeric variable may use this authored candidate.
         let authored_add = k == "ADD" && matches!(&statement.k, St::AddTo { .. });
         // Require the direct DOUBLE production and the selected scalar update.
         // A SET whose RHS multiplies or a generated assignment is not DOUBLE.

@@ -72,9 +72,10 @@ class LoopControlPreview(unittest.TestCase):
                 stops = [point([4, 82, 4, 95], "break", visited)]
                 first_if = [point([4, 5, 4, 34], "else", True), point([4, 5, 4, 34], "then", visited)]
                 second_if = [point([4, 51, 4, 80], "else", True), point([4, 51, 4, 80], "then", visited)]
+                addition = [point([5, 5, 5, 19], "add_number", True)]
                 returns = [point([7, 3, 7, 18], "return", True)]
-                for mode, rows in [("statement", assign + skips + stops + returns),
-                                   ("source", assign + first_if + skips + second_if + stops + returns),
+                for mode, rows in [("statement", assign + skips + stops + addition + returns),
+                                   ("source", assign + first_if + skips + second_if + stops + addition + returns),
                                    ("return", returns)]:
                     report = json.loads(run(f"--{mode}-coverage-preview").stderr)
                     self.assertEqual(report, dict(version=2, format=f"plain-{mode}-coverage-preview",

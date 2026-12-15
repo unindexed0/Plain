@@ -1381,6 +1381,7 @@ that's all.
                     (point(3, 3, 26, ForRange), true),
                     (point(4, 36, 49, Continue), visits),
                     (point(4, 82, 95, Break), visits),
+                    (point(5, 5, 19, AddNumber), true),
                 ]);
             }
             if matches!(mode, llvm::CoveragePreview::Source) {
@@ -1848,6 +1849,61 @@ say score of 1.
                 Some((span.start, span.end))
             }).collect::<BTreeSet<_>>();
             assert_eq!(spans, BTreeSet::from([((4, 12), (4, 38)), ((4, 40), (4, 70))]));
+        }
+    });
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_direct_numeric_add_excludes_non_variable_and_generated_mutations() {
+    use crate::core::{clone_body, return_sites, walk, Ex, St};
+    use std::collections::BTreeSet;
+    let authored = r#"to find score of a number
+  set total to 4.
+  say "α". add 2 to total. add 3 to total if the number is 1.
+  try the following
+    if the number is 2, add (8 divided by (the number minus 2)) to total.
+  if something goes wrong
+    give back total plus 10.
+  that's all.
+  give back total.
+that's all.
+a counter has a tally (number).
+set box to a new counter with tally 2.
+add 4 to the tally of box.
+set guests to "a" and "b".
+add "c" to guests.
+set note to "a".
+add "b" to note.
+add "local" to file "disposable.txt".
+say score of 0.
+"#;
+    let source = format!("{}set tail to 1.\nadd 7 to tail.\n", authored);
+    let file = "numeric-add.eng";
+    return_sites::scoped(|| {
+        let ordinary = crate::compile_source(&source, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(&source, file, crate::syntax::LEXICON_JSON, false, Some(authored.lines().count() as u32)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        assert!(walk(&ordinary.prog).iter().all(|s| !return_sites::is_authored_numeric_add(s)));
+        let nodes = walk(&traced.prog);
+        assert!(nodes.iter().any(|s| matches!(&s.k, St::AddTo { target, kind, .. }
+            if matches!(&target.k, Ex::Field { .. }) && kind.borrow().as_str() == "num")
+            && !return_sites::is_authored_numeric_add(s)));
+        for tag in ["text", "list"] {
+            assert!(nodes.iter().any(|s| matches!(&s.k, St::AddTo { kind, .. } if kind.borrow().as_str() == tag)
+                && !return_sites::is_authored_numeric_add(s)));
+        }
+        assert!(nodes.iter().any(|s| matches!(s.k, St::WriteFile { append: true, .. }) && !return_sites::is_authored_numeric_add(s)));
+        let adds = nodes.into_iter().filter(|s| matches!(s.k, St::AddTo { .. })).collect::<Vec<_>>();
+        assert!(adds.iter().any(|s| s.line == authored.lines().count() as u32 + 2 && return_sites::lookup(s).is_none()));
+        for nodes in [&adds, &clone_body(&adds, "old", "new")] {
+            let spans = nodes.iter().filter(|s| return_sites::is_authored_numeric_add(s)).map(|s| {
+                let span = return_sites::lookup(s).unwrap();
+                assert_eq!(s.file, file);
+                (span.start, span.end)
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((3, 12), (3, 26)), ((3, 28), (3, 42)), ((5, 25), (5, 73))]));
         }
     });
 }

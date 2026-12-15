@@ -45,7 +45,7 @@ Usage:
     plain test  FILE --app-coverage         preview local app branch coverage (Linux)
     plain test  FILE --return-coverage-preview  report authored screenless returns (Linux)
     plain test  FILE --source-coverage-preview  preview authored IF arms and selected statements (Linux)
-    plain test  FILE --statement-coverage-preview  report authored screenless RETURN, PRINT, variable and field SET, collection REMOVE, FAIL, counted REPEAT, collection FOR EACH, numeric FOR RANGE, explicit UNTIL, direct WHILE, direct file reads/writes/appends/copies/deletes, list ADD, scalar DOUBLE, loop BREAK/CONTINUE, list SORT/REVERSE, and block TRY (Linux)
+    plain test  FILE --statement-coverage-preview  report authored screenless RETURN, PRINT, variable and field SET, collection REMOVE, FAIL, counted REPEAT, collection FOR EACH, numeric FOR RANGE, explicit UNTIL, direct WHILE, direct file reads/writes/appends/copies/deletes, list and scalar numeric ADD, scalar DOUBLE, loop BREAK/CONTINUE, list SORT/REVERSE, and block TRY (Linux)
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
     plain check FILE [--strict] [--json]       only check the program, build nothing
     plain ir    FILE                print the LLVM IR

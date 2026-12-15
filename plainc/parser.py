@@ -2085,7 +2085,7 @@ class Parser:
                   and node.expr.op == "*" and isinstance(node.expr.right, Num) and node.expr.right.value == 2):
                 kind = "double"
             elif k == "ADD" and isinstance(node, AddTo):
-                # Only a finalized list AddTo can later report this candidate.
+                # Typed coverage distinguishes list and scalar numeric AddTo.
                 kind = "add_candidate"
             if kind is not None:
                 span = self.authored_span(toks, origins)
