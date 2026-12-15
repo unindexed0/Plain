@@ -986,11 +986,12 @@ def lower(root, p):
             p.globals.setdefault("__rows " + name, f"the rows of {v.display}")
             rows = p.make_var("__rows " + name)
             keep = lambda: Eval(Builtin("db_keep", where + [Builtin("to_json", [v])]))
+            start = len(loads)
             loads += [Assign(rows, Builtin("db_rows", where)),
                       If(Cmp("!=", rows, Text("")), [Assign(v, FromJson(rows, ("list", ("kind", kind))))]),
                       Assign(rows, Text("")), keep()]
             keeps.append(keep())
-            for st in walk_stmts(loads + keeps):
+            for st in walk_stmts(loads[start:] + keeps[-1:]):
                 st.line, st.file = s.line, s.file
         last = max((i for i, st in enumerate(out) if not isinstance(st, Handler)), default=-1)
         out = out[:last + 1] + loads + out[last + 1:]
