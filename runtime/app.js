@@ -95,7 +95,11 @@
     d.previousElementSibling.addEventListener("click", function () { d.showModal(); });
     d.querySelector(".close").addEventListener("click", function () { d.close(); });
     d.addEventListener("click", function (e) { if (e.target == d && outside(d, e)) d.close(); });
-    if (d.querySelector("[aria-invalid=true]")) d.showModal();
+    var wrong = d.querySelector("[aria-invalid=true]");
+    if (wrong) {
+      d.showModal();
+      wrong.focus();
+    }
   });
   document.querySelectorAll("form").forEach(function (f) { f.noValidate = true; });
   // A popup is said by screen readers through one region that stays on the page, a moment after the screen comes:
