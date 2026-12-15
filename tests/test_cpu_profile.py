@@ -58,6 +58,20 @@ class CpuProfile(unittest.TestCase):
                 self.assertRegex(rows[0], r"^\s*[1-9]\d* .+library\.eng:4  find the checksum of a limit$")
                 self.assertFalse(any("case.eng:4" in row for row in rows))
 
+    def test_unicode_line_breaks_do_not_split_location_rows(self):
+        name = "қазақ\u0085a\u2028b\u2029c.eng"
+        for tool in TOOLS:
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / name).write_text("say 7.", encoding="utf-8")
+                result = subprocess.run([*tool, "profile", name], cwd=tmp, capture_output=True,
+                                        encoding="utf-8", timeout=90,
+                                        env=dict(os.environ, PLAIN_NO_UPDATE_CHECK="1"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "7\n")
+                rows = result.stderr.splitlines()
+                self.assertEqual(len(rows), 2, rows)
+                self.assertIn("қазақ?a?b?c.eng:1  <main>", rows[1])
+
     def test_wait_only(self):
         for tool in TOOLS:
             out = self.cli(tool, "wait 300 milliseconds.")

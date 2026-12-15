@@ -78,6 +78,15 @@ static void label(const char *s) {
         while (length && ((unsigned char)s[length] & 0xc0) == 0x80) --length;
     for (size_t i = 0; i < length; ++i) {
         unsigned char c = (unsigned char)s[i];
+        /* UTF-8 next line, line separator and paragraph separator. */
+        if (c == 0xc2 && i + 1 < length && (unsigned char)s[i + 1] == 0x85) {
+            c = '?';
+            i++;
+        } else if (c == 0xe2 && i + 2 < length && (unsigned char)s[i + 1] == 0x80 &&
+                   ((unsigned char)s[i + 2] == 0xa8 || (unsigned char)s[i + 2] == 0xa9)) {
+            c = '?';
+            i += 2;
+        }
         fputc(c < 32 || c == 127 ? '?' : c, stderr);
     }
 }
