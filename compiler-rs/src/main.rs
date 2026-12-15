@@ -9,6 +9,7 @@ mod deploy;
 mod explain;
 mod fmt;
 mod llvm;
+mod locked_restore;
 #[cfg(target_os = "linux")]
 mod object_cache;
 mod modules;
@@ -51,6 +52,7 @@ Usage:
     plain ir    FILE                print the LLVM IR
     plain core  FILE                print the Core IR
     plain get   FILE                download the packages FILE uses; write plain.lock
+    plain get   --locked FILE       restore a clean cache from plain.lock on GNU/Linux
     plain search WORD               find packages in the registry
     plain publish FILE --name N --version V --url U
                                     the registry entry for a file you have put online
@@ -194,6 +196,23 @@ fn main() {
     }
     if args.len() == 1 && args[0] == "test" {
         args.push(".".into());
+    }
+    if args.first().is_some_and(|a| a == "get") && args[1..].iter().any(|a| a == "--locked") {
+        let operands: Vec<_> = args[1..].iter().filter(|a| *a != "--locked").collect();
+        if as_json || args.len() != 3 || operands.len() != 1 || operands[0].starts_with('-') {
+            eprintln!("{}", locked_restore::USAGE);
+            exit(2);
+        }
+        match locked_restore::restore(operands[0], &Lexicon::load()) {
+            Ok(n) => {
+                println!("restored {} package{}; kept plain.lock", n, if n == 1 { "" } else { "s" });
+                exit(0);
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                exit(1);
+            }
+        }
     }
     if args.len() < 2 {
         println!("{}", USAGE);

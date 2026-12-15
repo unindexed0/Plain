@@ -21,6 +21,7 @@ Usage:
     engc.py test  FILE --return-coverage-preview  preview authored returns in screenless tests
     engc.py test  FILE --app-coverage         preview local app branch coverage (Linux)
     engc.py get   FILE                download the packages FILE uses; write plain.lock
+    engc.py get   --locked FILE       restore a clean cache from plain.lock on GNU/Linux
     engc.py search WORD               find packages in the registry
     engc.py publish FILE --name N --version V --url U
                                       the registry entry for a file you have put online
@@ -161,6 +162,24 @@ def main(argv):
         return 0
     if argv == ["test"]:
         argv.append(".")
+    if argv[:1] == ["get"] and "--locked" in argv[1:]:
+        from pathlib import Path
+        from plainc import locked_restore
+        from plainc.syntax import Lexicon
+        operands = [a for a in argv[1:] if a != "--locked"]
+        if as_json or argv.count("--locked") != 1 or len(operands) != 1 or operands[0].startswith("-"):
+            print(locked_restore.USAGE, file=sys.stderr)
+            return 2
+        try:
+            n = locked_restore.restore(Path(operands[0]), locked_restore.download, Lexicon())
+        except EngError as error:
+            print(error.report(os.path.basename(operands[0])), file=sys.stderr)
+            return 1
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            return 1
+        print(f"restored {n} package{'' if n == 1 else 's'}; kept plain.lock")
+        return 0
     if len(argv) < 2:
         print(__doc__.strip())
         return 2

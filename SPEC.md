@@ -840,6 +840,11 @@ use "https://example.com/lib/geometry.eng".
 
 - A file can be brought in by its address `https://…` (for trying things on your own computer also `http://127.0.0.1…` and `http://localhost…`). The address must lead to a `.eng` file, without `?`, `#`, `..` or empty parts of the path.
 - The compiler never goes to the network. `plain get program.eng` downloads every file the program brings in by address, and what those bring in (a relative `use` inside a downloaded file is counted from its address), into the folder `plain-packages/<host>/<path>` next to the program, and writes the SHA-256 of each file into `plain.lock`.
+- On GNU/Linux, `plain get --locked program.eng` (also `plain get program.eng --locked`) restores a missing
+  `plain-packages` directory using only the reachable addresses and SHA-256 digests in the existing
+  `plain.lock`. It never asks the registry or rewrites the lock. If the lock is missing or incompatible,
+  a fetched digest differs, or the cache directory already exists, the restore fails. Checked content
+  is staged before publication; this command does not repair an existing cache.
 - When building, each downloaded file is checked against `plain.lock`. If a file is missing: `The package "…" is not downloaded yet. Run: plain get program.eng`. If a file has changed: `The package "…" is not the one recorded in plain.lock.` So a program with its `plain.lock` builds the same on any computer.
 - Keep `plain.lock` with the program; `plain-packages/` can be kept or downloaded again.
 
@@ -1729,6 +1734,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain explain FILE` | each sentence as the compiler read it, with its line; brackets show what goes with what: `say (price times 3) and then ((price times 0.15) rounded).` |
 | `plain fmt FILE` | lays the program out the one standard way: two spaces for each level of the program's real structure, a long sentence's next lines one level deeper, comments with the sentence after them, no spaces at the ends of lines and no runs of empty lines. Words never change. If the Core IR would change, the file is left alone. `--check` only says whether `fmt` is needed (exit code 1) |
 | `plain get FILE` | downloads the packages the program uses and writes `plain.lock` (sections 7.1 and 7.2) |
+| `plain get --locked FILE` | restores a clean cache from the existing lock on GNU/Linux; never changes the lock |
 | `plain search WORD`, `plain publish FILE …` | the package registry (section 7.2) |
 | `plain profile FILE`, `engc.py profile FILE` | run a Linux console program with cooperative CPU estimates (partial) |
 | `plain build FILE --profile debug`, `plain build FILE --profile release` | native build with a separate output and a report of optimization flags |
