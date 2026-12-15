@@ -69,9 +69,9 @@ def emit_llvm(program):
     return llvm.emit(program.prog, program.funcs, program.types, program.file)
 
 
-def build(program, output, target=None, profile=None):
+def build(program, output, target=None, profile=None, *, cache_cli=False):
     from plainc import llvm
-    llvm.build(program.prog, program.funcs, program.types, program.file, output, target, profile)
+    llvm.build(program.prog, program.funcs, program.types, program.file, output, target, profile, cache_cli=cache_cli)
 
 
 ALIASES = {"--emit-llvm": "ir", "--dump-core": "core"}
@@ -230,7 +230,7 @@ def main(argv):
             if profile:
                 default += "." + profile
             out = argv[argv.index("-o") + 1] if "-o" in argv else default
-            build(program, out, target, profile)
+            build(program, out, target, profile, cache_cli=True)
             print(f"built {out}")
         else:
             print(f"unknown command {cmd}\n\n{__doc__.strip()}")

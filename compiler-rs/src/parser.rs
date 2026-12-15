@@ -907,7 +907,7 @@ type SigIndex = HashMap<(&'static str, String, Option<String>), Vec<Sig>>;
 
 #[derive(Default)]
 pub struct Funcs {
-    modules: Modules,
+    pub(crate) modules: Modules,
     pub constants: RefCell<IndexMap<String, S>>,
     pub constraints: HashMap<String, (String, String, bool)>, // function -> (contract kind, operation, list items)
     pub contracts: HashMap<String, (String, String)>, // implementation -> (declaration, result type)
@@ -4287,6 +4287,9 @@ fn accounts_source(text: &str) -> Option<String> {
 /// main: the program's own file (packages live next to it); url: where this file was downloaded from.
 fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexicon, main: &str, url: Option<&str>, modules: &mut Modules) -> Res<Vec<Sentence>> {
     use crate::packages::{is_address, joined, locked_address, open_package};
+    if std::env::var_os("PLAIN_OBJECT_CACHE").is_some() {
+        modules.cache_sources.push(format!("{:?}", (file, url, crate::packages::sha256(src.as_bytes()))));
+    }
     let mut out = Vec::new();
     for s in crate::app_tests::split_tests(split_sentences(src, file)?)?.0 {
         let form = if starts_with_word(&s.text, &["use"]) {

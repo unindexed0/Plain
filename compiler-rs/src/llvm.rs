@@ -2899,12 +2899,12 @@ pub fn build_target(prog: &[S], types: &Types, file: &str, output: &Path, target
 }
 
 pub fn build(prog: &[S], types: &Types, file: &str, output: &Path) -> Res<()> {
-    build_profile(prog, types, file, output, None)
+    build_profile(prog, types, file, output, None, None)
 }
 
-pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profile: Option<&str>) -> Res<()> {
+pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profile: Option<&str>, cache: Option<&str>) -> Res<()> {
     let ir = emit(prog, types, file)?;
-    build_native(prog, &ir, output, false, profile)
+    build_native(prog, &ir, output, false, profile, cache)
 }
 
 pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: &Path) -> Res<()> {
@@ -2931,10 +2931,10 @@ pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: 
     gen.globals = types.variables("global");
     gen.temps.clear();
     let ir = gen.module()?;
-    build_native(prog, &ir, output, true, Some("debug"))
+    build_native(prog, &ir, output, true, Some("debug"), None)
 }
 
-fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>) -> Res<()> {
+fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>, _cache: Option<&str>) -> Res<()> {
     if cfg!(windows) {
         return build_windows(&platform_ir(ir, "windows")?, output, debug);
     }
@@ -2950,6 +2950,11 @@ fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Optio
     let py = ir.contains("call i64 @pl_py_call(");
     let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags)?;
     let mut cmd = tc.command();
+    #[cfg(target_os = "linux")]
+    let ll = _cache.filter(|_| tc.gc.is_none() && !debug).and_then(|inputs| {
+        let salt = format!("{:?}", (inputs, profile, &flags.app, &flags.runtime, &flags.link));
+        crate::object_cache::application_input(&ll, &salt, &flags.app, &objs)
+    }).unwrap_or(ll);
     cmd.args(&flags.app).args(&flags.link);
     cmd.arg("-Wno-override-module").arg(&ll).args(&objs).arg("-o").arg(output);
     match &tc.gc {

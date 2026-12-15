@@ -1806,6 +1806,23 @@ ordinary site routes. Use test settings when the app calls external services or 
 The commands report every case in source order and identify a failed expectation by its source line,
 expected value and actual value. A failure makes the command exit 1. `run` and `build` leave out test actions.
 
+### 12.3.1 Optional native application object cache
+
+On Linux with system Clang, opt in for `build` only. Create a dedicated, empty, private
+directory outside the project (mode 0700) and set `PLAIN_OBJECT_CACHE` to its absolute
+path. Never point it at downloaded, shared or untrusted data. Its contents are local
+compiler artifacts, not authenticated files. Keep the directory private: object code
+can contain source literals. Unset the variable to disable reuse.
+
+The compiler still loads and checks every source and links a fresh executable. The cache
+holds only the application's relocatable object or LTO bitcode, not the executable.
+The key covers the loaded source and dependency contents, edition, emitted IR, compiler
+backend, runtime object bytes, profile, flags, architecture and Clang identity. The two
+compilers use distinct records. A missing or damaged record causes recompilation.
+A cache hit or miss is reported on standard error. Unsafe directory permissions disable
+the feature. Cross-compilation, bundled Zig, debugger sessions and other commands do
+not use it. This is separate from the runtime C object cache.
+
 ### 12.4 Debug a program
 
 For a native build on a non-Windows host, both compilers accept one explicit profile.

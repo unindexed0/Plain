@@ -1778,7 +1778,7 @@ def build_windows(ir, output):
                         "-static", "-lgc", "-lbcrypt", "-lpthread", "-lm", "-o", output], check=True)
 
 
-def build(prog, funcs, types, file, output, target=None, profile=None):
+def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli=False):
     if profile and (target or sys.platform == "win32"):
         raise EngError("Profiles need a native build on a non-Windows host.", 0, file)
     ir = emit(prog, funcs, types, file)
@@ -1799,6 +1799,9 @@ def build(prog, funcs, types, file, output, target=None, profile=None):
         libs = ["-lgc", "-lm"] + (["-ldl"] if (bot or net or web or db) and sys.platform.startswith("linux") else []) + links
         app_flags, runtime_flags, link_flags = native_flags(profile)
         objs = runtime_objects(bot and not web, net, web, db, py, profile)
+        if cache_cli and os.environ.get("PLAIN_OBJECT_CACHE"):
+            from .object_cache import application_input
+            ll = application_input(ll, funcs.modules.cache_sources, profile, (app_flags, runtime_flags, link_flags), objs)
         subprocess.run(["clang", *app_flags, *link_flags, "-Wno-override-module", ll] +
                        objs + ["-o", output] + libs, check=True)
         if profile:

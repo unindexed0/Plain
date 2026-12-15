@@ -2469,6 +2469,9 @@ def load_sentences(src, file, seen, lx, main=None, url=None, modules=None):
     from .app_tests import split_tests
     main = main or file
     modules = modules or Modules()
+    if os.environ.get("PLAIN_OBJECT_CACHE"):
+        import hashlib
+        modules.cache_sources.append((file, url, lx.edition, hashlib.sha256(src.encode()).hexdigest()))
     out = []
     for s in split_tests(split_sentences(src, file))[0]:
         form = directive(canonical(s.text, s.line, s.file, lx)) if starts_with_word(s.text, "use") else None

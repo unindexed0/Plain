@@ -1,0 +1,88 @@
+"""Linux application cache: rebuild on damaged bytes, dependency or profile changes."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from plainc import object_cache
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux native object cache")
+class ObjectCache(unittest.TestCase):
+    def test_integrity_and_binding(self):
+        data = b"BC\xc0\xde" + bytes(24)
+        with tempfile.TemporaryDirectory() as d:
+            entry = Path(d) / 'record'
+            object_cache.publish(entry, "one", data)
+            self.assertEqual(object_cache.read_entry(entry, "one"), data)
+            self.assertIsNone(object_cache.read_entry(entry, "two"))
+            entry.chmod(0o644)
+            self.assertIsNone(object_cache.read_entry(entry, "one"))
+            self.assertFalse(object_cache.object_bytes(b"\x7fELF" + bytes(12) + b"\x02\x00" + bytes(10)))
+
+    def exercise(self, command):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "private"
+            root.mkdir(mode=0o700)
+            env = dict(os.environ, PLAIN_OBJECT_CACHE=str(root))
+            main = base / "main.eng"
+            main.write_text('use "dep.eng".\nsay "done".\n')
+            (base / 'dep.eng').write_text('use "child.eng".\n')
+            child = base / 'child.eng'
+            child.write_text('say "one".\n')
+            exe = base / 'out'
+
+            def build(status, profile="debug", output="one"):
+                exe.unlink(missing_ok=True)
+                result = subprocess.run([*command, 'build', str(main), '--profile', profile, '-o', str(exe)],
+                                        capture_output=True, text=True, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if status:
+                    self.assertIn('application object cache: ' + status, result.stderr)
+                else:
+                    self.assertNotIn('application object cache:', result.stderr)
+                self.assertEqual(subprocess.check_output([exe], text=True, env=env), output + '\ndone\n')
+
+            build('miss')
+            build('hit')
+            entry, = root.glob('*.objcache')
+            data = bytearray(entry.read_bytes())
+            data[-1] ^= 1
+            entry.write_bytes(data)
+            build('miss')
+            entry.unlink()
+            victim = base / 'unrelated'
+            victim.write_bytes(b"unchanged")
+            entry.symlink_to(victim)
+            build('miss')
+            self.assertEqual(victim.read_bytes(), b"unchanged")
+            self.assertFalse(entry.is_symlink())
+            child.write_text('say "one".\nNote: source-only edit.\n')
+            build('miss')
+            child.write_text('say "two".\n')
+            build('miss', output="two")
+            build('miss', profile="release", output="two")
+            build('hit', output="two")
+            symlink = base / "redirect"
+            symlink.symlink_to(root, target_is_directory=True)
+            env["PLAIN_OBJECT_CACHE"] = str(symlink)
+            build(None, output="two")
+            env["PLAIN_OBJECT_CACHE"] = str(root)
+            root.chmod(0o755)
+            build(None, output="two")
+
+    @unittest.skipUnless(shutil.which("clang"), "clang required")
+    def test_python_native(self):
+        self.exercise([sys.executable, str(ROOT / "engc.py")])
+
+    def test_rust_native(self):
+        plain = os.environ.get("PLAIN_TEST_BINARY", ROOT / "compiler-rs/target/release/plain")
+        if not Path(plain).is_file() or os.environ.get("PLAIN_HOME"):
+            self.skipTest("Rust compiler with system clang required")
+        self.exercise([str(plain)])

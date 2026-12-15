@@ -42,6 +42,7 @@ pub struct Template {
 
 #[derive(Default)]
 pub struct Modules {
+    pub cache_sources: Vec<String>,
     pub declarations: IndexMap<String, IndexMap<String, (bool, u32)>>,
     pub edges: Vec<(Sentence, String, Option<Directive>)>,
     pub bindings: IndexMap<String, Names>,

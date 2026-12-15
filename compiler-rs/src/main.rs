@@ -8,6 +8,8 @@ mod deploy;
 mod explain;
 mod fmt;
 mod llvm;
+#[cfg(target_os = "linux")]
+mod object_cache;
 mod modules;
 mod packages;
 mod parser;
@@ -294,7 +296,11 @@ fn main() {
             };
             match &target {
                 Some(t) => llvm::build_target(&program.prog, &program.types, &program.file, &PathBuf::from(&out), t),
-                None => llvm::build_profile(&program.prog, &program.types, &program.file, &PathBuf::from(&out), profile.as_deref()),
+                None => {
+                    let inputs = &program.funcs.modules.cache_sources;
+                    let salt = (!inputs.is_empty()).then(|| format!("{:?}:{}", inputs, packages::sha256(vocabulary.as_bytes())));
+                    llvm::build_profile(&program.prog, &program.types, &program.file, &PathBuf::from(&out), profile.as_deref(), salt.as_deref())
+                }
             }
             .unwrap_or_else(|e| report(e));
             println!("built {}", out);

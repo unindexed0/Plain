@@ -616,3 +616,8 @@ answer is checked against the declared type.
 | `for every x in xs at the same time, say x.` | parallel work can't print | compute the values in parallel, then print |
 
 The full reference is `SPEC.md`; every synonym is in `lexicon.json`.
+
+On Linux with system Clang, `PLAIN_OBJECT_CACHE` opts native CLI builds into a private
+application object cache. Only use an explicitly trusted absolute directory with mode
+0700 outside the project. Keep normal builds uncached unless opted in. Never cache or
+reuse the final executable. The cache is distinct from compiler runtime objects.
