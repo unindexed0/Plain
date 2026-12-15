@@ -2472,6 +2472,35 @@ class Web(unittest.TestCase):
                     actual = [self.server.retry_counts[url.removeprefix(self.url)] for url in (fetch, post, missing)]
                 self.assertEqual(actual, [3, 3, 1])
 
+    def test_background_http_error_is_preserved_across_joins(self):
+        compilers = ([sys.executable, os.path.join(ROOT, "engc.py")], [PLAIN_RS])
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "main.eng")
+            with open(os.path.join(folder, "request.eng"), "w", encoding="utf-8") as f:
+                f.write("to find the page at an address\n"
+                        "  fetch the address into page.\n"
+                        "  give back page.\nthat's all.\n")
+            for index, compiler in enumerate(compilers):
+                with self.subTest(compiler=compiler):
+                    missing_path = f"/retry/404/background-{index}"
+                    url = self.url + missing_path
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write('use "request.eng".\n'
+                                f'set failing to the page at "{url}", in the background.\n'
+                                'try to say the result of failing, and if that fails, say the error kind.\n'
+                                'try to say the result of failing, and if that fails, say the error.\n'
+                                f'set succeeding to the page at "{self.url}/slow/ready", in the background.\n'
+                                'say the result of succeeding.\n')
+                    binary = os.path.join(folder, "run")
+                    options = dict(cwd=folder, env=dict(os.environ, PLAIN_WORKERS="1",
+                                   PLAIN_QUEUE_LIMIT="0"), capture_output=True, text=True)
+                    subprocess.run([*compiler, "build", path, "-o", binary], check=True, timeout=60, **options)
+                    result = subprocess.run([binary], timeout=10, **options)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, f"network\nThe request to {url} failed with status 404.\nready\n", ""))
+                    with self.server.retry_lock:
+                        self.assertEqual(self.server.retry_counts.get(missing_path), 1)
+
     def test_request_timeout(self):
         source = os.path.join(BUILD, "deadline.eng")
         with open(source, "w") as f:
