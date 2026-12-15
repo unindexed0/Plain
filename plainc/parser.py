@@ -1946,7 +1946,8 @@ class Parser:
             return self.at(Handler(cond, [self.sentence(strip_commas(toks[cut + 1:]))]))
         if k == "OTHERWISE":
             rest = strip_commas(toks[1:])
-            return ElseMark(self.sentence(rest) if rest else None)
+            # Record the physical child, not the wrapper or legacy points.
+            return ElseMark(self.sentence(rest, origins, legacy_origins=False) if rest else None)
         if k == "TRY" and len(toks) == 1:
             node = self.at(Try())
             if origins is not None:

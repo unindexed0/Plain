@@ -3248,7 +3248,9 @@ impl<'a> Parser<'a> {
             if rest.is_empty() {
                 return Ok(Node::Else(None));
             }
-            return Ok(Node::Else(Some(self.inline(rest)?)));
+            // Preserve the physical child without adding legacy points.
+            let statements = origins.map(|source| SentenceOrigins { legacy: false, ..*source });
+            return Ok(Node::Else(Some(self.inline_with_origins(rest, statements.as_ref())?)));
         }
         if k == "TRY" && n == 1 {
             let statement = self.at(St::Try { body: body(vec![]), handler: RefCell::new(None) });
