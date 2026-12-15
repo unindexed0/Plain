@@ -2068,6 +2068,7 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_map_remove", &format!("ptr {}, i64 {}", m, k));
             }
             St::Sort { items, var, key, descending } => {
+                self.cover_full_statement(s, TraceArm::Sort);
                 let lst = self.expr(items)?;
                 let el = self.ty(items).arg(0).clone();
                 match key {
@@ -3153,6 +3154,7 @@ pub(crate) enum TraceArm {
     Break,
     Continue,
     ForRange,
+    Sort,
 }
 
 #[derive(Clone, Copy)]
@@ -3187,6 +3189,7 @@ impl TraceArm {
             Self::Break => "break",
             Self::Continue => "continue",
             Self::ForRange => "for_range",
+            Self::Sort => "sort",
         }
     }
 }
