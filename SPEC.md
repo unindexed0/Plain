@@ -1798,8 +1798,8 @@ Set `PLAIN_TEST_WORKERS` to 1–64 to run isolated screenless test cases concurr
 The default and invalid values use one worker. Results remain in source order.
 This setting never parallelizes app tests. Cases that deliberately share external resources should use one worker.
 
-Set `PLAIN_LITERAL_SCREEN_WORKERS=2` to opt into paired app tests
-for static heading screens and simple button navigation. Use one statement per line, as in:
+Set `PLAIN_LITERAL_SCREEN_WORKERS` to `2` or `4` to opt into that many app
+test workers for static heading screens and simple button navigation. Use one statement per line, as in:
 
 ```plain
 on the "Home" screen

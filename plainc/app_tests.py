@@ -302,14 +302,15 @@ def site_address(process):
     return ready, reader
 
 
-def literal_pair(source, cases, fixtures, update):
+def literal_pair(source, cases, fixtures, update, *, setting=None):
     """Prove eligibility from every physical line, including all test bodies.
 
     No imports, interpolation, expressions, handlers, storage, or snapshot state.
     Fail closed even for harmless variations of this small source grammar.
     """
-    if (os.getenv("PLAIN_LITERAL_SCREEN_WORKERS") != "2" or len(cases) < 2
-            or fixtures or update is not None):
+    if setting is None:
+        setting = os.getenv("PLAIN_LITERAL_SCREEN_WORKERS", "")
+    if setting not in ("2", "4") or len(cases) < 2 or fixtures or update is not None:
         return False
     if any(step.kind not in ("open", "screen", "tap") or (step.kind == "tap" and step.fields)
            for case in cases for step in case.steps):
@@ -424,21 +425,24 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *
         return problem
 
     def results():
-        if app_trace is not None or not literal_pair(source, cases, fixtures, update_snapshot):
+        setting = os.getenv("PLAIN_LITERAL_SCREEN_WORKERS", "")
+        if app_trace is not None or not literal_pair(source, cases, fixtures, update_snapshot, setting=setting):
             for i, case in enumerate(cases):
                 yield case, execute(i, case)
             return
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            for start in range(0, len(cases), 2):
+        width = int(setting)
+        with ThreadPoolExecutor(max_workers=width) as pool:
+            for start in range(0, len(cases), width):
                 jobs = []
-                for i, case in enumerate(cases[start:start + 2], start):
+                for i, case in enumerate(cases[start:start + width], start):
                     try:
                         jobs.append((case, pool.submit(execute, i, case)))
                     except (OSError, RuntimeError) as err:
                         # Submission can enqueue before worker startup fails.
                         # Leaving the pool waits for work that did start; never retry it.
-                        raise EngError(f"Could not submit a paired app test: {err}",
+                        group = "paired" if width == 2 else "parallel literal-screen"
+                        raise EngError(f"Could not submit a {group} app test: {err}",
                                        case.line, path) from err
                 for case, job in jobs:
                     try:

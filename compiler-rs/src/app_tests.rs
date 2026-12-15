@@ -534,6 +534,22 @@ fn literal_source(source: &str) -> bool {
     })
 }
 
+fn requested_literal_workers(value: &str) -> usize {
+    match value {
+        "2" => 2,
+        "4" => 4,
+        _ => 1,
+    }
+}
+
+#[cfg(test)]
+type LiteralObserver = std::sync::Arc<dyn Fn(usize, u16, &std::path::Path) -> Result<(), String> + Send + Sync>;
+
+#[cfg(test)]
+thread_local! {
+    static LITERAL_TEST: std::cell::RefCell<Option<(usize, LiteralObserver)>> = const { std::cell::RefCell::new(None) };
+}
+
 fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Option<&mut AppTrace>) -> Result<bool, EngError> {
     if trace.is_some() && (!cfg!(target_os = "linux") || args.iter().any(|arg| matches!(arg.as_str(), "--property" | "--update-snapshot" | "--mock"))) {
         return Err(EngError::new("Internal app tracing needs Linux and does not support property runs, snapshot updates, or mocks.", 0, file));
@@ -587,10 +603,16 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
             return Err(EngError::new("Expected errors require a test without screens.", step.line, file));
         }
     }
-    let paired = trace.is_none() && std::env::var("PLAIN_LITERAL_SCREEN_WORKERS").as_deref() == Ok("2")
-            && cases.len() >= 2 && files.is_empty() && update.is_none()
+    let requested = requested_literal_workers(&std::env::var("PLAIN_LITERAL_SCREEN_WORKERS").unwrap_or_default());
+    #[cfg(test)]
+    let (requested, observer) = LITERAL_TEST.with_borrow(|test| {
+        test.as_ref().map_or((requested, None), |(width, observer)| (*width, Some(observer.clone())))
+    });
+    let parallel = trace.is_none() && requested > 1 && cases.len() >= 2
+            && files.is_empty() && update.is_none()
             && cases.iter().flat_map(|c| &c.steps).all(|s| matches!(s.action, Action::Open(_) | Action::Screen(_) | Action::Tap(_, None)))
             && literal_source(source);
+    let width = if parallel { requested } else { 1 };
     let authored_through = trace.as_ref().map(|_| source.lines().count() as u32);
     let (source, locations) = executable_source(source, &cases);
     let mut program = if let Some(last_line) = authored_through {
@@ -631,7 +653,7 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
             let mut child = match Command::new(&binary).current_dir(&working).stdout(Stdio::null()).stderr(Stdio::piped())
                 .env("PORT", "0").env("PLAIN_WEB_EXIT_AFTER", "1000000").env("PLAIN_LOG_LEVEL", "off").spawn() {
                     Ok(child) => child,
-                    Err(err) if paired => return Ok(Err(format!("line {}: {err}", case.line))),
+                    Err(err) if parallel => return Ok(Err(format!("line {}: {err}", case.line))),
                     Err(err) => return Err(io_error(err)),
                 };
             let stderr = child.stderr.take().unwrap();
@@ -650,7 +672,11 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
             {
                 let mut visitor = Visitor { port, cookie: String::new(), token: String::new(), path: String::new(), page: String::new() };
                 visitor.open("/", None).map_err(|e| format!("line {}: {e}", case.line))
-                    .and_then(|_| perform(&mut visitor, case, i, state))
+                    .and_then(|_| {
+                        #[cfg(test)]
+                        if let Some(observe) = &observer { observe(i, port, &working)?; }
+                        perform(&mut visitor, case, i, state)
+                    })
             } else {
                 Err(format!("line {}: I couldn't start the test app over HTTP.", case.line))
             };
@@ -682,33 +708,41 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
                 println!("PASS {}", case.name);
             }
         };
-        let width = if paired { 2 } else { 1 };
         for (batch, chunk) in cases.chunks(width).enumerate() {
             let i = batch * width;
-            if let [first, second] = chunk {
-                let mut empty = snapshots::Snapshots::new(file, None, &[])
-                    .map_err(|e| EngError::new(e, 0, file))?;
-                std::thread::scope(|scope| -> Result<(), EngError> {
-                    let launched = std::thread::Builder::new()
-                        .spawn_scoped(scope, || execute(i + 1, second, &mut empty, None));
-                    match launched {
-                        Ok(other) => {
-                            let a = execute(i, first, &mut snapshots, None);
-                            let b = other.join().map_err(|_| {
-                                EngError::new("The paired app test worker panicked.", second.line, file)
-                            });
-                            report(first, a?);
-                            report(second, b??);
-                        }
-                        Err(_) => {
-                            report(first, execute(i, first, &mut snapshots, None)?);
-                            report(second, execute(i + 1, second, &mut snapshots, None)?);
+            if chunk.len() == 1 {
+                report(&chunk[0], execute(i, &chunk[0], &mut snapshots, trace.as_deref_mut())?);
+                continue;
+            }
+            let group = if width == 2 { "paired" } else { "parallel literal-screen" };
+            let outcomes = std::thread::scope(|scope| -> Result<Vec<_>, EngError> {
+                let mut workers = Vec::with_capacity(chunk.len());
+                let mut submit_failure = None;
+                for (offset, case) in chunk.iter().enumerate() {
+                    let run = &execute;
+                    match std::thread::Builder::new().spawn_scoped(scope, move || {
+                        let mut empty = snapshots::Snapshots::new(file, None, &[])
+                            .map_err(|e| EngError::new(e, case.line, file))?;
+                        run(i + offset, case, &mut empty, None)
+                    }) {
+                        Ok(worker) => workers.push((case, worker)),
+                        Err(err) => {
+                            submit_failure = Some(EngError::new(
+                                format!("Could not submit a {group} app test: {err}"), case.line, file));
+                            break;
                         }
                     }
-                    Ok(())
-                })?;
-            } else {
-                report(&chunk[0], execute(i, &chunk[0], &mut snapshots, trace.as_deref_mut())?);
+                }
+                // Always join already-started children; never replay an attempted batch.
+                let outcomes: Vec<_> = workers.into_iter().map(|(case, worker)| {
+                    worker.join().map_err(|_| EngError::new(
+                        format!("The {group} app test worker panicked."), case.line, file))
+                }).collect();
+                if let Some(error) = submit_failure { return Err(error); }
+                outcomes.into_iter().map(|outcome| outcome?).collect()
+            })?;
+            for (case, outcome) in chunk.iter().zip(outcomes) {
+                report(case, outcome);
             }
         }
         if failed == 0 {
@@ -805,4 +839,74 @@ mod literal_worker_tests {
             assert!(!literal_source(&format!("{source}{tail}\n")), "{tail}");
         }
     }
+
+    #[test]
+    fn literal_worker_setting_only_accepts_exact_two_and_four() {
+        use super::requested_literal_workers;
+        for (setting, width) in [("", 1), ("1", 1), ("2", 2), ("3", 1), ("4", 4),
+                                  ("04", 1), ("4 ", 1), (" 4", 1), ("8", 1)] {
+            assert_eq!(requested_literal_workers(setting), width, "{setting:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn literal_four_has_real_simultaneous_loopback_and_separate_workdirs() {
+        use super::*;
+        use std::collections::BTreeSet;
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+        let source = concat!(include_str!("../../tests/fixtures/nav-pair.eng"), r#"
+test "Third"
+  tap "Next".
+  expect the screen to show "Destination".
+that's all.
+test "Fourth"
+  tap "Next".
+  expect the screen to show "Missing".
+that's all.
+test "Tail"
+  tap "Next".
+  expect the screen to show "Destination".
+that's all.
+"#);
+        assert!(literal_source(source));
+        for width in [1, 4] {
+            let observations = Arc::new((Mutex::new(Vec::new()), Condvar::new(), AtomicBool::new(false)));
+            let capture = observations.clone();
+            LITERAL_TEST.with_borrow_mut(|test| {
+                *test = Some((width, Arc::new(move |i, port, cwd| {
+                    let (slots, ready, missed) = &*capture;
+                    let mut slots = slots.lock().unwrap();
+                    slots.push((i, port, cwd.to_owned()));
+                    ready.notify_all();
+                    if width == 4 && i < 4 {
+                        let (_slots, wait) = ready.wait_timeout_while(slots, Duration::from_secs(12),
+                            |slots| slots.len() < 4).unwrap();
+                        if wait.timed_out() {
+                            missed.store(true, Ordering::Relaxed);
+                            return Err("Four real loopback workers did not overlap.".into());
+                        }
+                    }
+                    Ok(())
+                })));
+            });
+            let run = run_tests(source, "nav.eng", &[]);
+            LITERAL_TEST.with_borrow_mut(|test| *test = None);
+            assert!(!run.unwrap());
+            assert!(!observations.2.load(Ordering::Relaxed));
+            let observed = observations.0.lock().unwrap();
+            assert_eq!(observed.len(), 5);
+            assert_eq!(observed.iter().map(|(_, _, path)| path).collect::<BTreeSet<_>>().len(), 5);
+            assert!(observed.iter().all(|(_, _, path)| !path.exists()));
+            if width == 4 {
+                assert_eq!(observed[..4].iter().map(|(_, port, _)| *port).collect::<BTreeSet<_>>().len(), 4);
+                assert_eq!(observed[4].0, 4);
+            } else {
+                assert!(observed.iter().enumerate().all(|(n, (i, _, _))| n == *i));
+            }
+        }
+    }
+
 }
