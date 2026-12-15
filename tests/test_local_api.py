@@ -91,17 +91,45 @@ class LocalAPI(unittest.TestCase):
             self.assertEqual(proc.returncode, int(negative), proc.stdout + proc.stderr)
             self.assertEqual(proc.stderr, "")
             self.assertEqual([method for method, _ in server.events], ["GET", "POST", "GET"])
-            expected = [(200, b"[]"), (201, b'{"score":9}'), (200, b'[{"score":9}]')]
-            for (_, raw), (status, body) in zip(server.events, expected):
-                first, payload = raw.split(b"\r\n", 1)
-                headers, actual = payload.split(b"\r\n\r\n", 1)
-                fields = BytesHeaderParser().parsebytes(headers)
-                self.assertEqual(int(first.split()[1]), status)
-                self.assertEqual(fields.get_all("Content-Type"), ["application/json; charset=utf-8"])
-                self.assertEqual(fields.get_all("Cache-Control"), ["no-store"])
-                self.assertEqual(fields.get_all("Content-Length"), [str(len(body))])
-                self.assertEqual(actual, body)
+            expected = [(200, []), (201, {"score": 9}), (200, [{"score": 9}])]
+            for (method, raw), (status, body) in zip(server.events, expected):
+                self.assert_response(raw, status, body, method)
             return proc.stdout
+
+    def assert_response(self, packet, status, body, method):
+        first, payload = packet.split(b"\r\n", 1)
+        headers, actual = payload.split(b"\r\n\r\n", 1)
+        fields = BytesHeaderParser().parsebytes(headers)
+        self.assertEqual(int(first.split()[1]), status, f"{method} response status")
+        self.assertEqual(fields.get_all("Content-Type"), ["application/json; charset=utf-8"],
+                         f"{method} response Content-Type")
+        self.assertEqual(fields.get_all("Cache-Control"), ["no-store"], f"{method} response Cache-Control")
+        self.assertEqual(fields.get_all("Content-Length"), [str(len(actual))], f"{method} response Content-Length")
+        try:
+            parsed = json.loads(actual.decode("utf-8"))
+        except ValueError as error:
+            self.fail(f"{method} response JSON: {error}")
+        # Canonicalize before comparing so JSON numbers and booleans stay distinct.
+        self.assertEqual(json.dumps(parsed, sort_keys=True), json.dumps(body, sort_keys=True),
+                         f"{method} response JSON")
+
+    def test_response_diagnostics(self):
+        def response(status, content_type, body):
+            headers = (f"HTTP/1.0 {status} Test\r\nContent-Type: {content_type}\r\n"
+                       f"Cache-Control: no-store\r\nContent-Length: {len(body)}\r\n\r\n")
+            return headers.encode("ascii") + body
+
+        content_type = "application/json; charset=utf-8"
+        self.assert_response(response(201, content_type, b'{ "score": 9 }'), 201, {"score": 9}, "POST")
+        for packet, field in [
+            (response(200, content_type, b'{"score":9}'), "status"),
+            (response(201, "text/plain", b'{"score":9}'), "Content-Type"),
+            (response(201, content_type, b'{"score":8}'), "JSON"),
+            (response(201, content_type, b'{"score":'), "JSON"),
+        ]:
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(AssertionError, f"POST response {field}"):
+                    self.assert_response(packet, 201, {"score": 9}, "POST")
 
     def test_repeat_and_mismatch(self):
         commands = [[sys.executable, "-B", str(ROOT / "engc.py")]]
