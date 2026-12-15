@@ -452,9 +452,9 @@ class Interpreter:
                 self.fail_as("function", f'"{english(e.job)}" holds no background work yet.')
             if job.error is not None:
                 err = job.error
-                if err.payload is not None:
-                    raise EngError(err.message, err.line, err.file, err.kind, payload=deepcopy(err.payload))
-                raise job.error
+                # Each waiter gets a fresh exception; raising the stored one
+                # would accumulate its previous waiters' tracebacks.
+                raise EngError(err.message, err.line, err.file, err.kind, payload=deepcopy(err.payload))
             return job.value
         if isinstance(e, ToMoney):
             v = self.ev(e.expr)
