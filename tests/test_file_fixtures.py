@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = Path(os.environ.get("PLAIN_TEST_BINARY", ROOT / "compiler-rs" / "target" / "release" /
@@ -101,3 +102,49 @@ that's all.
     @unittest.skipUnless(NATIVE.is_file(), "build the release compiler first")
     def test_native(self):
         self.check_cli([str(NATIVE)], native=True)
+
+    def check_serial_relative_app(self, command):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            scratch = root / "scratch"
+            scratch.mkdir()
+            basename = f"seed-{uuid4().hex}.txt"
+            sentinel = root / basename
+            sentinel.write_text("outside the worker", encoding="utf-8")
+            source = root / "serial.eng"
+            source.write_text(f'''on the "Home" screen
+  show a heading "Fixture".
+  show a button "Read".
+that's all.
+when someone taps "Read"
+  read the file "{basename}" into content.
+  show a popup content.
+that's all.
+test "First"
+  tap "Read".
+  expect the popup "seeded in worker".
+that's all.
+test "Second"
+  tap "Read".
+  expect the popup "seeded in worker".
+that's all.
+''', encoding="utf-8")
+            fixtures = json.dumps([[basename, "seeded in worker"]])
+            result = subprocess.run(
+                [*command, "test", str(source), "--fixtures", fixtures], cwd=root,
+                env=dict(os.environ, PLAIN_LITERAL_SCREEN_WORKERS="1", PLAIN_NO_UPDATE_CHECK="1",
+                         TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch)),
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            self.assertEqual(result.stdout.splitlines(), ["PASS First", "PASS Second",
+                                                         "2 tests, 2 passed, 0 failed."])
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "outside the worker")
+            self.assertFalse(list(scratch.rglob(basename)))
+
+    def test_serial_relative_reference(self):
+        self.check_serial_relative_app([sys.executable, str(ROOT / "engc.py")])
+
+    @unittest.skipUnless(NATIVE.is_file(), "build the release compiler first")
+    def test_serial_relative_native(self):
+        self.check_serial_relative_app([str(NATIVE)])
