@@ -98,6 +98,9 @@ def read_step(t, s):
         for i in range(1, len(t) - 2):
             if i > 1 and depth == 0 and words(t[i:i + 2], "to", "be"):
                 return Step("equal", s.line, " ".join(x.text for x in t[1:i]), " ".join(x.text for x in t[i + 2:]))
+            if (i > 1 and depth == 0 and i + 3 == len(t) and words(t[i:i + 2], "to", "raise")
+                    and t[-1].kind == "STR"):
+                return Step("raise", s.line, " ".join(x.text for x in t[1:i]), t[-1].text)
             depth += (t[i].kind == "LP") - (t[i].kind == "RP")
     raise EngError('Write a test action like: open the "Home" screen, fill their name with "Ana", '
                    'tap "Save", or expect the popup "Saved".', s.line, s.file)
@@ -268,7 +271,12 @@ def run_tests(source, path, compile_source):
         print("No tests found.")
         return 0
     if not any(is_screen_header(s.text) for s in code):
-        raise EngError("Tests in Plain need an app with a screen.", cases[0].line, path)
+        from .unit_tests import run_units
+        return run_units(source, path, cases, compile_source)
+    for case in cases:
+        for step in case.steps:
+            if step.kind == "raise":
+                raise EngError("Expected errors require a test without screens.", step.line, path)
     executable, locations = executable_source(source, cases)
     try:
         compile_source(executable, path)

@@ -11,7 +11,7 @@ Usage:
     engc.py explain FILE              show how each sentence was read, with brackets
     engc.py fmt   FILE [--check]      lay the program out the one standard way (the words stay)
     engc.py check FILE [--strict] [--json]       only check the program
-    engc.py test  FILE                run the app's tests with fresh state for each case
+    engc.py test  FILE                run app or function tests with fresh state for each case
     engc.py get   FILE                download the packages FILE uses; write plain.lock
     engc.py search WORD               find packages in the registry
     engc.py publish FILE --name N --version V --url U

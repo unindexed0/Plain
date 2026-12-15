@@ -1,0 +1,8 @@
+to find the square of a number, give back the number times the number.
+to find the reciprocal of a number, give back 1 divided by the number.
+
+test "Square"
+  expect the square of 3 to be 9.
+that's all.
+
+test "Zero": expect the reciprocal of 0 to raise "Division by zero.".

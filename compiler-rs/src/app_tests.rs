@@ -14,6 +14,8 @@ use crate::pyfmt::json_str;
 use crate::syntax::{split_sentences, tokenize, EngError, Sentence, Tok};
 use crate::{compile_source, llvm};
 
+mod unit;
+
 enum Action {
     Open(String),
     Fill(String, String),
@@ -21,6 +23,7 @@ enum Action {
     Popup(String),
     Screen(String),
     Equal(String, String),
+    Raise(String, String),
 }
 
 pub struct Step {
@@ -132,6 +135,9 @@ fn read_step(t: &[Tok], s: &Sentence) -> Result<Step, EngError> {
         for i in 1..n.saturating_sub(2) {
             if i > 1 && depth == 0 && words(&t[i..i + 2], &["to", "be"]) {
                 return step(Action::Equal(text(&t[1..i]), text(&t[i + 2..])));
+            }
+            if i > 1 && depth == 0 && i + 3 == n && words(&t[i..i + 2], &["to", "raise"]) && t[n-1].kind == "STR" {
+                return step(Action::Raise(text(&t[1..i]), t[n-1].text.clone()));
             }
             depth += i32::from(t[i].kind == "LP") - i32::from(t[i].kind == "RP");
         }
@@ -336,6 +342,7 @@ fn perform(visitor: &mut Visitor, case: &Case, index: usize) -> Result<(), Strin
                         return Err(format!("Expected the screen to show {}, got {}.", json_str(expected), json_str(&actual)));
                     }
                 }
+                Action::Raise(_, _) => return Err("Expected errors require a test without screens.".into()),
                 Action::Equal(_, _) => {
                     let (_, body) = visitor.request(&format!("/__plain_test/{index}/{j}"), None)?;
                     let (expected, actual) = body.split_once('\n').ok_or("The test did not return both values.")?;
@@ -360,7 +367,12 @@ pub fn run_tests(source: &str, file: &str) -> Result<bool, EngError> {
         return Ok(true);
     }
     if !code.iter().any(|s| is_screen_header(&s.text)) {
-        return Err(EngError::new("Tests in Plain need an app with a screen.", cases[0].line, file));
+        return unit::run(source, file, &cases);
+    }
+    for step in cases.iter().flat_map(|case| &case.steps) {
+        if matches!(step.action, Action::Raise(_, _)) {
+            return Err(EngError::new("Expected errors require a test without screens.", step.line, file));
+        }
     }
     let (source, locations) = executable_source(source, &cases);
     let mut program = compile_source(&source, file).map_err(|mut e| {

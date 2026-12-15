@@ -471,7 +471,9 @@ say the result of job.
 wait for job.
 ```
 
-- `X, in the background` (also `as background work`) starts working out `X` in its own thread and at once gives a value of the type "background work". The program goes on.
+- `X, in the background` (also `as background work`) submits `X` to a shared pool of background workers and at once gives a value of the type "background work". The program goes on.
+- Native programs use up to four background workers by default. Set the environment variable `PLAIN_WORKERS` to a number from 1 to 64 before starting the program to change that limit. Invalid settings use four. The limit applies to background jobs, not independent parallel maps or web request threads.
+- Jobs wait in submission order for an available worker. A worker runs its own nested background jobs and parallel maps directly, so even one worker can finish nested waits. With no available thread support the submitting thread does the work. Program exit does not wait for ignored jobs.
 - `the result of job` waits until the work is done and gives its value; asking again gives the same value. `wait for job` only waits.
 - Everything the work takes from outside (names, lists, tables, things, text) is copied when it starts. If the program changes them afterwards, the work does not see it.
 - Like work at the same time (5.5.1), background work may only work out values: it can't print, change shared names and so on. Also, the functions it calls may not read shared names, since the program may change them while the work runs. Pass what it needs into it.
@@ -1700,7 +1702,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain build FILE --profile debug`, `plain build FILE --profile release` | native build with a separate output and a report of optimization flags |
 | `plain build FILE --target wasm\|windows` | builds for another platform (section 12.1) |
 | `plain deploy FILE user@host` | builds, installs and checks a site on a systemd server (section 12.2) |
-| `plain test FILE`, `engc.py test FILE` | run an app's test scenarios and report each result (section 12.3) |
+| `plain test FILE`, `engc.py test FILE` | run app or function tests and report each result (section 12.3) |
 | `plain debug FILE [ARGS...]`, `engc.py debug FILE [ARGS...]` | step through a program sentence by sentence (section 12.4) |
 | `plain mcp` | a Model Context Protocol server (stdio) for AI agents, with the tools `plain_check`, `plain_explain`, `plain_run` (with input, arguments and a time limit) and `plain_guide` |
 | `plain lsp` | a Language Server Protocol server for editors: problems as you type, completion, and hovering shows how a sentence was read |
@@ -1753,6 +1755,30 @@ accepts a certificate issued for its public hostname. If the service fails to st
 the installer restores the previous executable and unit when they exist.
 
 ### 12.3 Tests in Plain
+
+#### Functions and libraries
+
+A file without screens can test local functions or call functions from a library brought in with `use`.
+Run `plain test examples/unit_tests/square.eng` or `engc.py test examples/unit_tests/square.eng`.
+
+```text
+to find the square of a number, give back the number times the number.
+test "Square": expect the square of 3 to be 9.
+test "Zero": expect 1 divided by 0 to raise "Division by zero.".
+```
+
+Change `9` to `8` here and the command exits 1 with `FAIL Square` and
+`line 2: Expected 8, got 9.` The next case still runs. Values are compared as JSON, so
+the number `9` and the text `"9"` differ. `to raise` matches an exact runtime error message.
+A returned string, compile error, or failed setup is not an expected error.
+
+The runner collects tests from the named file only. Each test runs setup again in a new process
+and empty working directory, with a 15-second execution limit. Expectations share state within
+a case. The runner compares their results after the case finishes and reports the first mismatch.
+This is not a security sandbox: use only trusted code and avoid real services and absolute file paths.
+Test assertions do not run under `run` or `build`.
+
+#### Apps
 
 Write a group `test "A visitor can save"` with action and expectation sentences, followed by
 `that's all.`. A test on one line starts with `test "Empty is refused":`.

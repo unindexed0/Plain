@@ -1,0 +1,76 @@
+"""Screenless test runner parity. Set PLAIN_TEST_BINARY to exercise native builds."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = (ROOT / "examples/unit_tests/square.eng").read_text(encoding="utf-8")
+
+
+class Screenless(unittest.TestCase):
+    def cli(self, source, code=0, files=None, command="test"):
+        commands = [[sys.executable, "-B", str(ROOT / "engc.py")]]
+        if os.getenv("PLAIN_TEST_BINARY"):
+            commands.append([os.path.abspath(os.environ["PLAIN_TEST_BINARY"])])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "main.eng"
+            path.write_text(source, encoding="utf-8")
+            for name, content in (files or {}).items():
+                (path.parent / name).write_text(content, encoding="utf-8")
+            results = []
+            for cmd in commands:
+                result = subprocess.run(cmd + [command, path.name], cwd=tmp, text=True,
+                                        capture_output=True, timeout=90)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertFalse((path.parent / "state.txt").exists())
+                results.append((result.stdout, result.stderr))
+            self.assertEqual(results[0], results[-1])
+            return "".join(results[0])
+
+    def test_square(self):
+        self.assertEqual(self.cli(SOURCE), 'PASS Square\nPASS Zero\n2 tests, 2 passed, 0 failed.\n')
+        self.assertEqual(self.cli(SOURCE.replace("be 9", "be 8"), 1),
+                         'FAIL Square\n  line 5: Expected 8, got 9.\nPASS Zero\n2 tests, 1 passed, 1 failed.\n')
+
+    def test_import_and_types(self):
+        lib = 'to find the square of a number\n  give back the number times the number.\n'
+        self.assertIn('PASS Imported', self.cli('use "math.eng".\ntest "Imported": expect the square of 3 to be 9.',
+                                                 files={"math.eng": lib}))
+        self.assertIn('Expected "9", got 9.', self.cli('test "Type": expect 9 to be "9".', 1))
+
+    def test_expected_errors(self):
+        self.assertIn('Expected error "bad", got error "Division by zero.".',
+                      self.cli('test "Wrong": expect 1 divided by 0 to raise "bad".', 1))
+        self.assertIn('Expected error "bad", got "bad".',
+                      self.cli('test "Missing": expect "bad" to raise "bad".', 1))
+        self.assertIn('Expected 1, got error "Division by zero.".',
+                      self.cli('test "Unexpected": expect 1 divided by 0 to be 1.', 1))
+
+    def test_case_state_and_noise(self):
+        src = '''set total to 0.
+to find the tally of a number
+  add the number to total.
+  say "unrelated output".
+  write "test" to the file "state.txt".
+  give back total.
+that's all.
+test "Shared"
+  expect the tally of 2 to be 2.
+  expect the tally of 3 to be 5.
+that's all.
+test "Fresh": expect the tally of 3 to be 3.
+'''
+        self.assertIn('2 tests, 2 passed', self.cli(src))
+
+    def test_original_line(self):
+        out = self.cli('test "Invalid"\n  expect unknownxyz of 3 to raise "error".\nthat\'s all.', 1)
+        self.assertIn("line 2", out)
+        self.assertNotIn("PASS", out)
+
+    def test_non_test_commands(self):
+        self.assertEqual(self.cli(SOURCE, command="run"), "")
+        self.assertEqual(self.cli('say "unused".'), "No tests found.\n")
+        self.assertIn("need an app with a screen", self.cli('test "UI": tap "Save".', 1))

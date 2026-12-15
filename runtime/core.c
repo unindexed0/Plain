@@ -856,9 +856,12 @@ static void *par_worker(void *arg) {
     return NULL;
 }
 
+/* A pool job must not join map threads which can in turn wait on its pool. */
+static _Thread_local int in_background;
+
 List *pl_par_map(List *items, void *venv, SlotFn vfn, void *kenv, SlotFn kfn, const char *out_desc) {
-    if (pl_debug_depth) {
-        /* Keep the same order as the reference interpreter while stepping through calls. */
+    if (pl_debug_depth || in_background) {
+        /* Keep nested work on this worker, in reference interpreter order. */
         List *out = pl_list_of(out_desc);
         int64_t count = items->len;
         for (int64_t i = 0; i < count; i++) {
@@ -901,23 +904,32 @@ List *pl_par_map(List *items, void *venv, SlotFn vfn, void *kenv, SlotFn kfn, co
     return out;
 }
 
-/* ── "E, in the background": work in its own thread while the program goes on ── */
+/* ── "E, in the background": bounded workers shared by the program ── */
 
 typedef int64_t (*JobFn)(void *env);
 
-typedef struct {
+typedef struct BgJob {
     JobFn fn;
     void *env;
-    pthread_t thread;
-    int started, joined, failed;
+    struct BgJob *next;
+    int done, failed;
     int64_t value;
     char *err;
     int64_t *err_payload;
     const char *err_kind, *err_file, *file;
     int err_line, line;
     unsigned long long seed;
-    pthread_mutex_t mu;
 } BgJob;
+
+/* A scanned static queue roots pending jobs. Once dequeued the worker's stack
+ * keeps a job alive. Finished jobs need only their callers' handles, even when
+ * several callers wait on the same job. No per-handle pthread resources. */
+static pthread_mutex_t pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pool_work = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t pool_done = PTHREAD_COND_INITIALIZER;
+static pthread_once_t pool_once = PTHREAD_ONCE_INIT;
+static BgJob *pool_head, *pool_tail;
+static int pool_size, pool_stopping;
 
 static void run_job(BgJob *j) {
     int line = pl_line;
@@ -949,7 +961,9 @@ static void *job_worker(void *arg) {
     rng_state = j->seed ^ (unsigned long long)(uintptr_t)cat_buf;
     pl_line = j->line;
     pl_file = j->file;
+    in_background++;
     run_job(j);
+    in_background--;
     GC_FREE(cat_buf);
     GC_FREE(error_cell);
     cat_buf = NULL;
@@ -957,19 +971,83 @@ static void *job_worker(void *arg) {
     return NULL;
 }
 
+static void *pool_worker(void *unused) {
+    (void)unused;
+    for (;;) {
+        pthread_mutex_lock(&pool_mu);
+        while (!pool_head && !pool_stopping) pthread_cond_wait(&pool_work, &pool_mu);
+        if (pool_stopping) {
+            pthread_mutex_unlock(&pool_mu);
+            return NULL;
+        }
+        BgJob *j = pool_head;
+        pool_head = j->next;
+        if (!pool_head) pool_tail = NULL;
+        j->next = NULL;
+        pthread_mutex_unlock(&pool_mu);
+
+        /* Fresh error slots, trap chain and formatting state for every job. */
+        worker_inline(job_worker, j);
+
+        pthread_mutex_lock(&pool_mu);
+        j->env = NULL;
+        j->done = 1;
+        pthread_cond_broadcast(&pool_done);
+        pthread_mutex_unlock(&pool_mu);
+    }
+}
+
+/* Process exit is not an implicit wait on ignored work: an outstanding read
+ * could block forever. Wake idle detached workers, leaving synchronization
+ * storage valid for any running worker until process teardown. */
+static void pool_stop(void) {
+    pthread_mutex_lock(&pool_mu);
+    pool_stopping = 1;
+    pool_head = pool_tail = NULL;
+    pthread_cond_broadcast(&pool_work);
+    pthread_mutex_unlock(&pool_mu);
+}
+
+static void pool_start(void) {
+    const char *setting = getenv("PLAIN_WORKERS");
+    char *end;
+    long limit = setting ? strtol(setting, &end, 10) : 4;
+    if (limit < 1 || limit > 64 || (setting && *end)) limit = 4;
+    for (long i = 0; i < limit; i++) {
+        pthread_t worker;
+        if (pthread_create(&worker, NULL, pool_worker, NULL) != 0) break;
+        pthread_detach(worker);
+        pool_size++;
+    }
+    if (pool_size) atexit(pool_stop);
+}
+
 void *pl_job_start(JobFn fn, void *env) {
-    BgJob *j = GC_MALLOC_UNCOLLECTABLE(sizeof *j);   /* the thread holds it until the program waits */
+    BgJob *j = GC_MALLOC(sizeof *j);
     j->fn = fn;
     j->env = env;
     j->line = pl_line;
     j->file = pl_file;
     j->seed = rng_state ^ 0xD1B54A32D192ED03ULL;
-    pthread_mutex_init(&j->mu, NULL);
-    if (pl_debug_depth) run_job(j);
-    else {
-        j->started = pthread_create(&j->thread, NULL, job_worker, j) == 0;
-        if (!j->started) worker_inline(job_worker, j);                  /* no thread to be had: do the work now */
+    if (!pl_debug_depth && !in_background) {
+        pthread_once(&pool_once, pool_start);
+        pthread_mutex_lock(&pool_mu);
+        if (pool_size && !pool_stopping) {
+            if (pool_tail) pool_tail->next = j;
+            else pool_head = j;
+            pool_tail = j;
+            pthread_cond_signal(&pool_work);
+            pthread_mutex_unlock(&pool_mu);
+            return j;
+        }
+        pthread_mutex_unlock(&pool_mu);
     }
+    /* A parent must not occupy the last worker waiting for a queued child.
+     * Also covers platforms without threads and failed thread creation. */
+    if (pl_debug_depth) run_job(j);
+    else worker_inline(job_worker, j);
+    j->env = NULL;
+    j->done = 1;  /* not shared until this function returns */
     return j;
 }
 
@@ -978,12 +1056,9 @@ static int64_t *copy_record(int64_t *payload);
 int64_t pl_job_wait(void *job, const char *what) {
     BgJob *j = job;
     if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
-    pthread_mutex_lock(&j->mu);
-    if (j->started && !j->joined) {
-        pthread_join(j->thread, NULL);
-        j->joined = 1;
-    }
-    pthread_mutex_unlock(&j->mu);
+    pthread_mutex_lock(&pool_mu);
+    while (!j->done) pthread_cond_wait(&pool_done, &pool_mu);
+    pthread_mutex_unlock(&pool_mu);
     if (j->failed) {
         pl_line = j->err_line;
         pl_file = j->err_file;

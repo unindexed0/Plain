@@ -565,7 +565,11 @@ Sites serve `/health` and protected `/metrics`. Set `PLAIN_LOG_FORMAT=json` for 
 logs and `PLAIN_LOG_LEVEL` to filter them. SIGTERM or SIGINT drains active requests before exiting.
 Use `plain deploy app.eng user@host` to build a site and install it as a Linux systemd service over SSH.
 
-Run scenarios with `plain test app.eng`. For example,
+For a function or library without screens, write `test "Square": expect the square of 3 to be 9.`
+or `test "Zero": expect 1 divided by 0 to raise "Division by zero.".` Run `plain test FILE`.
+Each case starts in a fresh process and directory. Use test data, not real services.
+
+Run app scenarios with `plain test app.eng`. For example,
 `test "The empty entry is refused": tap "Save" with their entry "" and expect the popup "Write an entry.".`
 For a multiline test, use `open the "Home" screen`, `fill their entry with "milk"`, `tap "Save"`,
 `expect the screen to show "milk"` and `expect their entry to be "milk"`, then `that's all.`
