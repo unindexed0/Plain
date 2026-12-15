@@ -45,6 +45,15 @@ static uint64_t now(void) {
     return (uint64_t)t.tv_sec * UINT64_C(1000000000) + (uint64_t)t.tv_nsec;
 }
 
+static int elapsed(uint64_t begin, uint64_t end, uint64_t *result) {
+    if (!begin || end < begin) {
+        fputs("Benchmark timing unavailable: monotonic clock could not be read.\n", stderr);
+        return 0;
+    }
+    *result = end - begin;
+    return 1;
+}
+
 /* GC holds its allocator lock here. Only sample the clock and write to
  * bounded static storage. Ignore unrelated events, including reclaim. */
 static void on_event(GC_EventType event) {
@@ -121,14 +130,15 @@ int main(int argc, char **argv) {
         if (i == 0) retained = a;
         sum += a->items[i % ITEMS];
     }
-    uint64_t workload = now() - begin;
+    uint64_t workload;
+    if (!elapsed(begin, now(), &workload)) return 2;
     uint64_t checkpoint = 0;
     if (!strcmp(argv[1], "checkpoint")) {
         uint64_t mark = now();
         forced = 1;
         GC_gcollect();
         forced = 0;
-        checkpoint = now() - mark;
+        if (!elapsed(mark, now(), &checkpoint)) return 2;
     }
     GC_set_on_collection_event(NULL);
     GC_word heap, free_bytes, allocated;
