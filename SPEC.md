@@ -1997,7 +1997,10 @@ This is not a stack profiler. After a varying number of statement visits, the ru
 CPU interval to the last observed statement. It also samples around explicit waits and at normal
 exit. Sleeping wall time is excluded, but CPU spent preparing a wait may appear. Short programs,
 long native operations and very small loops can give skewed results. Worker CPU, call stacks
-and inclusive function time are not measured. Other commands and build profiles do not add probes.
+and inclusive function time are not measured. Calls to the same statement through different callers
+share one location. Function values (section 6.5) have expression bodies and do not get separate
+statement locations; any named function statements they execute on the main thread still get
+probes. Other commands and build profiles do not add probes.
 
 ### 12.4 Debug a program
 

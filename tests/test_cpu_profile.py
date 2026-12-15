@@ -58,6 +58,25 @@ class CpuProfile(unittest.TestCase):
                 self.assertRegex(rows[0], r"^\s*[1-9]\d* .+library\.eng:4  find the checksum of a limit$")
                 self.assertFalse(any("case.eng:4" in row for row in rows))
 
+    def test_nested_calls_through_function_value_share_statement_location(self):
+        source = PROGRAM.partition("say the checksum")[0] + (
+            "to find the combined checksum of a limit\n"
+            "  set run to a function that turns count into the checksum of count.\n"
+            "  set first to run applied to limit.\n"
+            "  give back first plus the checksum of limit.\n"
+            "that's all.\n"
+            "say the combined checksum of 5000000.\n"
+        )
+        for tool in TOOLS:
+            with self.subTest(tool=tool):
+                result = self.cli(tool, source)
+                self.assertEqual(result.stdout, "415617434\n")
+                rows = result.stderr.splitlines()[1:]
+                hot_rows = [row for row in rows if "case.eng:4  " in row]
+                self.assertEqual(len(hot_rows), 1, rows)
+                self.assertRegex(hot_rows[0], r"^\s*\d+ ns  \d+ samples  case\.eng:4  find the checksum of a limit$")
+                self.assertEqual(rows[0], hot_rows[0])
+
     def test_unicode_line_breaks_do_not_split_location_rows(self):
         name = "қазақ\u0085a\u2028b\u2029c.eng"
         for tool in TOOLS:
