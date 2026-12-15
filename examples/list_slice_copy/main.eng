@@ -1,0 +1,11 @@
+set numbers to 1, 2, 3 and 4.
+set copy to items 0 to 2 of numbers.
+add 9 to copy.
+say copy.
+say numbers.
+say the number of items in (items 8 to 10 of numbers).
+set words to "one", "two" and "three".
+set part to items 2 to 10 of words.
+add "four" to part.
+say part.
+say words.

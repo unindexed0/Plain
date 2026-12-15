@@ -160,7 +160,14 @@ List *pl_list_slice(List *l, int64_t a, int64_t b) {
     out->plain = l->plain;
     if (a < 1) a = 1;
     if (b > l->len) b = l->len;
-    for (int64_t i = a; i <= b; i++) pl_list_add(out, l->items[i - 1]);
+    if (a > b) return out;
+    /* Bounds are clamped and the result owns its storage. Allocate once,
+       preserving whether Boehm must scan the copied slots for references. */
+    out->len = b - a + 1;
+    out->cap = out->len < 8 ? 8 : out->len;
+    size_t bytes = (size_t)out->cap * sizeof *out->items;
+    out->items = out->plain ? (int64_t *)pl_alloc_text(bytes) : pl_alloc(bytes);
+    memcpy(out->items, l->items + (a - 1), (size_t)out->len * sizeof *out->items);
     return out;
 }
 
