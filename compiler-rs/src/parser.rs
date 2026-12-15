@@ -4840,7 +4840,25 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
                             p.memo.clear();
                             let toks = apply_lexicon(&normalize(&b, lx), lx);
                             p.sentence_toks = toks.clone();
-                            let node = p.inline(&toks)?;
+                            let physical = item.origins.as_deref()
+                                .filter(|points| points.iter().flatten().all(|(line, _)| *line == item.line));
+                            let mapped = physical.and_then(|physical| {
+                                // A failed optional map must not change ordinary parsing.
+                                let mapped = canonical_inline_body_with_offsets(&item.text, item.line, &item.file, lx).ok()?;
+                                if mapped.len() == toks.len() && mapped.iter().zip(&toks).all(|((a, _), b)| {
+                                    a.kind == b.kind && a.value == b.value && a.num == b.num
+                                        && a.dec.to_bits() == b.dec.to_bits() && a.text == b.text
+                                        && a.sym == b.sym && a.pos == b.pos
+                                }) {
+                                    Some((physical, mapped.into_iter().map(|(_, span)| span).collect::<Vec<_>>()))
+                                } else {
+                                    None
+                                }
+                            });
+                            let origins = mapped.as_ref().map(|(physical, offsets)| {
+                                SentenceOrigins { physical, offsets, legacy: false }
+                            });
+                            let node = p.inline_with_origins(&toks, origins.as_ref())?;
                             sig.body.borrow_mut().push(node.clone());
                             if is_header(&node) {
                                 stack.push(Frame { kind: "function", place: Place::Func(sig.clone()), single_line: false });

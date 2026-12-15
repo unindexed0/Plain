@@ -652,6 +652,16 @@ pub fn canonical_with_offsets(text: &str, line: u32, file: &str, lx: &Lexicon) -
     Ok(apply_lexicon_impl(&normalize_impl(&tokenize_with_offsets(text, line, file)?, lx), lx))
 }
 
+/// Canonicalize the raw comma suffix while retaining whole-sentence offsets.
+pub(crate) fn canonical_inline_body_with_offsets(
+    text: &str, line: u32, file: &str, lx: &Lexicon,
+) -> Res<Vec<AuthoredToken>> {
+    let raw = tokenize_with_offsets(text, line, file)?;
+    let suffix = raw.iter().position(|(tok, _)| tok.kind == "COMMA")
+        .map_or(&raw[raw.len()..], |cut| &raw[cut + 1..]);
+    Ok(apply_lexicon_impl(&normalize_impl(suffix, lx), lx))
+}
+
 pub fn show(toks: &[Tok]) -> String {
     toks.iter().map(|t| if t.text.is_empty() { t.value.clone() } else { t.text.clone() }).collect::<Vec<_>>().join(" ")
 }

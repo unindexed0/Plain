@@ -2820,7 +2820,17 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False, *, auth
                 if body:
                     p.memo = {}
                     p.sentence_toks = apply_lexicon(normalize(body, lx), lx)
-                    node = p.sentence(p.sentence_toks)
+                    origins = None
+                    physical = getattr(item, "_physical_origins", None)
+                    if physical is not None and all(pos is None or pos[0] == item.line for pos in physical):
+                        try:
+                            mapped = canonical_with_offsets(item.text, item.line, item.file, lx, after_comma=True)
+                        except EngError:
+                            mapped = None
+                        # Coverage provenance must not change ordinary parsing.
+                        if mapped is not None and [token for token, _ in mapped] == p.sentence_toks:
+                            origins = ([span for _, span in mapped], physical)
+                    node = p.sentence(p.sentence_toks, origins, legacy_origins=False)
                     sig.body.append(node)
                     if is_header(node):
                         stack.append(["function", sig.body, False, None])

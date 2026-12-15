@@ -406,10 +406,14 @@ def show(toks):
 
 
 
-def canonical_with_offsets(text, line, file, lx):
-    """Match canonical() token-for-token, with input scalar [start, end) ranges."""
+def canonical_with_offsets(text, line, file, lx, *, after_comma=False):
+    """Match canonical() with scalar ranges, optionally only the raw comma suffix."""
+    raw = tokenize_with_offsets(text, line, file)
+    if after_comma:
+        cut = next((i for i, (token, _) in enumerate(raw) if token.kind == "COMMA"), len(raw))
+        raw = raw[cut + 1:]
     tokens = []
-    for token, offsets in tokenize_with_offsets(text, line, file):
+    for token, offsets in raw:
         token._source_offsets = offsets
         tokens.append(token)
     out = []

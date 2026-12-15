@@ -62,8 +62,9 @@ exit "$status"
 The preview records supported physical children in tracked IF and direct
 WHILE bodies, and in inline counted REPEAT, explicit UNTIL, collection
 FOR EACH, numeric FOR RANGE, TRY_TO, ON_ERROR, and OTHERWISE bodies.
-Comma-inline definition bodies do not yet supply child points. Newly tracked inline children do not add wrapper,
-generated, or legacy IF or RETURN points.
+A selected comma-inline definition body on one physical line can also supply
+child points. Joined definitions are excluded. Newly tracked inline children
+do not add wrapper, generated, or legacy IF or RETURN points.
 
 This is a selected preview, not an inventory of all Plain source operations.
 It excludes generated dispatch, test probes, synthetic handler bindings,
