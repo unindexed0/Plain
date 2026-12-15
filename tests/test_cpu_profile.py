@@ -17,9 +17,11 @@ PROGRAM = (ROOT / "bench/cpu-profile.eng").read_text(encoding="utf-8")
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("clang"), "Linux native toolchain required")
 class CpuProfile(unittest.TestCase):
-    def cli(self, tool, source, command="profile"):
+    def cli(self, tool, source, command="profile", *, modules=None):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "case.eng").write_text(source, encoding="utf-8")
+            for name, text in (modules or {}).items():
+                (Path(tmp) / name).write_text(text, encoding="utf-8")
             proc = subprocess.run([*tool, command, "case.eng"], cwd=tmp, capture_output=True, text=True,
                                   env=dict(os.environ, PLAIN_NO_UPDATE_CHECK="1"), timeout=90)
             self.assertEqual(proc.returncode, 0, proc.stderr)
@@ -44,6 +46,17 @@ class CpuProfile(unittest.TestCase):
             # A 300 ms wall-clock sleep must not add 300 ms of measured CPU.
             self.assertLess(abs(durations[1] - durations[0]), 100_000_000)
 
+    def test_imported_function_uses_its_own_source_location(self):
+        prefix, _, _ = PROGRAM.partition("say the checksum")
+        for tool in TOOLS:
+            with self.subTest(tool=tool):
+                result = self.cli(tool, 'use "library.eng".\nsay the checksum of 5000000.',
+                                  modules={"library.eng": prefix})
+                self.assertEqual(result.stdout, "207808717\n")
+                rows = result.stderr.splitlines()[1:]
+                self.assertRegex(rows[0], r"^\s*[1-9]\d* .+library\.eng:4  find the checksum of a limit$")
+                self.assertFalse(any("case.eng:4" in row for row in rows))
+
     def test_wait_only(self):
         for tool in TOOLS:
             out = self.cli(tool, "wait 300 milliseconds.")
@@ -60,3 +73,23 @@ class CpuProfile(unittest.TestCase):
             self.assertEqual(len(result.stderr.splitlines()), 22)
             self.assertIn(" ns omitted", result.stderr)
             self.assertEqual(result.stdout, "32\n")
+
+    def test_unhandled_error_keeps_native_diagnostic_and_exit_code(self):
+        source = 'say "before".\nfail with "unexpected case".\n'
+        for tool in TOOLS:
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "case.eng").write_text(source, encoding="utf-8")
+                opts = dict(cwd=tmp, capture_output=True, text=True, timeout=90,
+                            env=dict(os.environ, PLAIN_NO_UPDATE_CHECK="1"))
+                built = subprocess.run([*tool, "build", "case.eng", "-o", "ordinary"], **opts)
+                self.assertEqual(built.returncode, 0, built.stderr)
+                ordinary = subprocess.run(["./ordinary"], **opts)
+                profiled = subprocess.run([*tool, "profile", "case.eng"], **opts)
+                self.assertEqual(ordinary.returncode, 1, ordinary.stderr)
+                self.assertEqual(profiled.returncode, ordinary.returncode, profiled.stderr)
+                self.assertEqual(ordinary.stdout, "before\n")
+                self.assertEqual(profiled.stdout, ordinary.stdout)
+                self.assertEqual(ordinary.stderr, "case.eng, line 2:\nunexpected case\n")
+                self.assertTrue(profiled.stderr.startswith(ordinary.stderr))
+                report = profiled.stderr[len(ordinary.stderr):]
+                self.assertTrue(report.startswith("CPU profile (partial;"))
