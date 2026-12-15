@@ -74,8 +74,17 @@ fn compile_source(src: &str, path: &str) -> Result<Program, EngError> {
 }
 
 fn compile_with(src: &str, path: &str, vocabulary: &str, strict: bool) -> Result<Program, EngError> {
+    compile_with_authored_ifs(src, path, vocabulary, strict, None)
+}
+
+fn compile_with_authored_ifs(
+    src: &str, path: &str, vocabulary: &str, strict: bool, authored_through: Option<u32>,
+) -> Result<Program, EngError> {
     let mut lx = Lexicon::from_json(vocabulary);
-    let (mut prog, funcs) = parser::parse_program(src, path, &mut lx, strict)?;
+    let (mut prog, funcs) = match authored_through {
+        Some(last_line) => parser::parse_program_with_authored_ifs(src, path, &mut lx, strict, last_line)?,
+        None => parser::parse_program(src, path, &mut lx, strict)?,
+    };
     let types = types::check(&mut prog, &funcs)?;
     if strict {
         presence::check(&prog)?;

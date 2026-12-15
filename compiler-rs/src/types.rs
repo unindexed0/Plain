@@ -3515,7 +3515,7 @@ pub fn check(prog: &mut Vec<S>, funcs: &Funcs) -> Res<Types> {
     // backends see one function per generic use, with known types
     prog.retain(|s| !matches!(&s.k, St::FuncDef(sig) if generic.contains(&sig.name)));
     for i in &c.instances {
-        prog.push(Rc::new(Stmt { line: 0, file: String::new(), k: St::FuncDef(i.clone()) }));
+        prog.push(Rc::new(Stmt { line: 0, file: String::new(), authored_if: None, k: St::FuncDef(i.clone()) }));
     }
     if c.has_buffers {
         check_buffers(prog, &c)?;

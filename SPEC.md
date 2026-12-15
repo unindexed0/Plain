@@ -1798,6 +1798,28 @@ Set `PLAIN_TEST_WORKERS` to 1–64 to run isolated screenless test cases concurr
 The default and invalid values use one worker. Results remain in source order.
 App tests still run serially. Cases that deliberately share external resources should use one worker.
 
+#### Screenless IF branch coverage
+
+To write a JSON report for one explicit screenless test file, use:
+
+```sh
+PLAIN_UNIT_COVERAGE=coverage.json plain test example.eng
+PLAIN_UNIT_COVERAGE=coverage.json python3 engc.py test example.eng
+```
+
+The native compiler supports this report on Linux; the Python reference uses its
+interpreter. The report covers explicitly authored prefix and postfix `if` arms
+in ordinary test-file code and local imports. It uses physical source spans,
+including distinct conditions on the same line. It does not measure statement
+coverage, loop conditions, generated checks, remote imports or app actions.
+
+This setting is ignored by `--property` and app snapshot tests, including
+`--update-snapshot`: they neither create nor overwrite the report. For directory
+discovery, each eligible file would write to the same destination, so use one
+explicit test file when collecting coverage. If a test worker times out or exits
+unsuccessfully, the report has `"complete": false` and an empty `points` list
+instead of partial counts. The test command still reports the test failure.
+
 #### Integer-list properties
 
 Use `plain test examples/property_tests/reverse.eng.in --property --seed 42 --cases 20`

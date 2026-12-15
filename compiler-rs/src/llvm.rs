@@ -122,6 +122,7 @@ struct Gen<'a> {
     profile_line: Option<u32>,
     debug: Option<Vec<(String, String)>>,
     cpu: bool,
+    coverage: Option<(String, Vec<BranchPoint>)>,
 }
 
 impl<'a> Gen<'a> {
@@ -168,6 +169,7 @@ impl<'a> Gen<'a> {
             profile_line: None,
             debug: None,
             cpu: false,
+            coverage: None,
         };
         g.main_locals = g.private_globals();
         g
@@ -1664,6 +1666,26 @@ impl<'a> Gen<'a> {
         self.term(format!("br label %{}", cond));
     }
 
+    fn cover_branch(&mut self, s: &S, taken: bool) {
+        let (Some((prefix, points)), Some(span)) = (&mut self.coverage, s.authored_if.as_deref()) else { return };
+        let id = points.len();
+        points.push((s.file.clone(), span.start, span.end, taken));
+        let marker = format!("{prefix}coverage{id}");
+        let format = self.string("%s\n");
+        let marker = self.string(&marker);
+        let old = self.t();
+        let first = self.t();
+        let log = self.label("coverage.log");
+        let next = self.label("coverage.next");
+        self.emit(format!("{old} = atomicrmw xchg ptr @pl.coverage.{id}, i8 1 monotonic"));
+        self.emit(format!("{first} = icmp eq i8 {old}, 0"));
+        self.term(format!("br i1 {first}, label %{log}, label %{next}"));
+        self.start(&log);
+        self.emit(format!("call i32 (i32, ptr, ...) @dprintf(i32 2, ptr {format}, ptr {marker})"));
+        self.term(format!("br label %{next}"));
+        self.start(&next);
+    }
+
     fn stmt(&mut self, s: &S) -> Res<()> {
         match &s.k {
             St::Assign { target, expr } => {
@@ -1840,10 +1862,12 @@ impl<'a> Gen<'a> {
                 let (yes, no, done) = (self.label("if.then"), self.label("if.else"), self.label("if.end"));
                 self.term(format!("br i1 {}, label %{}, label %{}", c, yes, no));
                 self.start(&yes);
+                self.cover_branch(s, true);
                 let t = then.borrow().clone();
                 self.block(&t)?;
                 self.term(format!("br label %{}", done));
                 self.start(&no);
+                self.cover_branch(s, false);
                 let e = else_.borrow().clone().unwrap_or_default();
                 self.block(&e)?;
                 self.term(format!("br label %{}", done));
@@ -2476,6 +2500,9 @@ impl<'a> Gen<'a> {
             };
             out.push(format!("@g.{} = internal global {} {}", san(name), llt(t), init));
         }
+        if let Some((_, points)) = &self.coverage {
+            out.extend((0..points.len()).map(|id| format!("@pl.coverage.{id} = internal global i8 0")));
+        }
         for (s, g) in &self.strings {
             let mut data = s.as_bytes().to_vec();
             data.push(0);
@@ -2978,6 +3005,18 @@ pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profi
     }
     let ir = gen.module()?;
     build_native(prog, &ir, output, false, profile, cache)
+}
+
+pub(crate) type BranchPoint = (String, (u32, u32), (u32, u32), bool);
+
+pub(crate) fn build_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
+                             marker: &str) -> Res<Vec<BranchPoint>> {
+    let mut gen = Gen::new(prog, types, file);
+    gen.coverage = Some((marker.to_string(), Vec::new()));
+    gen.cdecls.insert("dprintf".into(), "declare i32 @dprintf(i32, ptr, ...)".into());
+    let ir = gen.module()?;
+    build_native(prog, &ir, output, false, None, None)?;
+    Ok(gen.coverage.take().unwrap().1)
 }
 
 pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: &Path) -> Res<()> {

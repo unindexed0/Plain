@@ -345,10 +345,18 @@ pub enum St {
     FuncDef(Sig),
 }
 
+/// Physical Unicode scalar coordinates, one-based with an exclusive end.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AuthoredSpan {
+    pub start: (u32, u32),
+    pub end: (u32, u32),
+}
+
 #[derive(Debug)]
 pub struct Stmt {
     pub line: u32, // 0: none (a function definition)
     pub file: String,
+    pub authored_if: Option<Box<AuthoredSpan>>,
     pub k: St,
 }
 
@@ -1059,7 +1067,7 @@ fn clone_stmt(s: &S, old: &str, new: &str) -> S {
         St::Handler { cond, body } => St::Handler { cond: c(cond), body: cb(body) },
         St::FuncDef(sig) => St::FuncDef(sig.clone()),
     };
-    Rc::new(Stmt { line: s.line, file: s.file.clone(), k })
+    Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: s.authored_if.clone(), k })
 }
 
 /// Names of the variables used anywhere inside some statements (function bodies included).
@@ -1592,7 +1600,7 @@ pub fn rule_kinds(prog: &[S], temps: &[String]) -> Vec<i32> {
                 None => {
                     for lam in lambdas_in(self.prog) {
                         if let Ex::Lambda { name, body, .. } = &lam.k {
-                            let st = Rc::new(Stmt { line: 0, file: String::new(), k: St::Eval(body.clone()) });
+                            let st = Rc::new(Stmt { line: 0, file: String::new(), authored_if: None, k: St::Eval(body.clone()) });
                             let r = self.body_kind(&[st], &Own::Lam(name.clone()), &std::collections::HashSet::new());
                             k = k.max(r);
                         }

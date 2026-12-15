@@ -21,7 +21,8 @@ from .app import PIECE_LIST, app_sentence, is_screen_header, lower as lower_app,
 from .errors import AmbiguityError, EngError
 from .modules import Modules, directive
 from .values import JSON_WANTS
-from .syntax import Sentence, USER, Lexicon, Tok, apply_lexicon, canonical, normalize, show, split_sentences, tokenize
+from .syntax import (Sentence, USER, Lexicon, Tok, apply_lexicon, canonical, canonical_with_offsets, normalize,
+                     show, split_sentences, split_sentences_with_origins, tokenize)
 
 BINOPS = {"PLUS": ("+", 1), "MINUS": ("-", 1), "MUL": ("*", 2), "TIMES": ("*", 2), "DIV": ("/", 2),
           "MOD": ("%", 2), "POW": ("^", 3)}
@@ -1872,7 +1873,17 @@ class Parser:
 
     # ── statements ──
 
-    def sentence(self, toks):
+    def authored_if(self, node, condition_toks, origins):
+        if isinstance(node, If) and origins is not None:
+            offsets, physical = origins
+            start = offsets[condition_toks[0].pos][0]
+            end = offsets[condition_toks[-1].pos][1]
+            first, last = physical[start], physical[end - 1]
+            if first is not None and last is not None:
+                node.authored_if = (first, (last[0], last[1] + 1))
+        return self.at(node)
+
+    def sentence(self, toks, origins=None):
         """Parse one sentence. Returns a statement, a block header, End or ElseMark."""
         self.memo = {}
         if not toks:
@@ -1963,15 +1974,16 @@ class Parser:
             cut = next(iter(top_positions(toks, ("COMMA", "THEN"))), None)
             node = If if k == "IF" else While
             if cut is None:
-                return self.at(node(self.one_cond(toks[1:])))
+                return self.authored_if(node(self.one_cond(toks[1:])), toks, origins)
             cond = self.one_cond(toks[1:cut])
-            return self.at(node(cond, [self.sentence(strip_commas(toks[cut + 1:]))]))
+            return self.authored_if(node(cond, [self.sentence(strip_commas(toks[cut + 1:]), origins)]),
+                                    toks[:cut], origins)
         if k == "FOREACH":
             return self.for_each(toks)
         guard = next((i for i, t in enumerate(toks) if t.kind == "IF" and i > 0), None)
         if guard is not None:
-            body = self.sentence(strip_commas(toks[:guard]))
-            return self.at(If(self.one_cond(toks[guard + 1:]), [body]))
+            body = self.sentence(strip_commas(toks[:guard]), origins)
+            return self.authored_if(If(self.one_cond(toks[guard + 1:]), [body]), toks[guard:], origins)
         if k == "REPEAT":
             return self.repeat(toks)
         if k == "KEEP":
@@ -2500,7 +2512,7 @@ def accounts_source(text):
     return src.replace("{first role}", roles[0]).replace("{role}", roles[-1]).replace("{unknown}", UNKNOWN_HASH)
 
 
-def load_sentences(src, file, seen, lx, main=None, url=None, modules=None):
+def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, authored_through=None):
     """All sentences of a file, with "use" lines replaced by the used file's sentences.
     main: the program's own file (packages live next to it); url: where this file was downloaded from."""
     from .packages import is_address, joined, open_package, locked_address
@@ -2511,7 +2523,15 @@ def load_sentences(src, file, seen, lx, main=None, url=None, modules=None):
         import hashlib
         modules.cache_sources.append((file, url, lx.edition, hashlib.sha256(src.encode()).hexdigest()))
     out = []
-    for s in split_tests(split_sentences(src, file))[0]:
+    if authored_through is None:
+        sentences = split_sentences(src, file)
+    else:
+        sentences = []
+        for sentence, mapping in split_sentences_with_origins(src, file):
+            if all(point is None or point[0] <= authored_through for point in mapping):
+                sentence._physical_origins = mapping
+            sentences.append(sentence)
+    for s in split_tests(sentences)[0]:
         form = directive(canonical(s.text, s.line, s.file, lx)) if starts_with_word(s.text, "use") else None
         if form and form[0] == "template":
             if not url:
@@ -2555,7 +2575,8 @@ def load_sentences(src, file, seen, lx, main=None, url=None, modules=None):
                 used = f.read()
         except OSError:
             raise EngError(f'I can\'t find the file "{target}".', s.line, s.file)
-        out += load_sentences(used, path, seen, lx, main, modules=modules)
+        limit = used.count("\n") + 1 if authored_through is not None else None
+        out += load_sentences(used, path, seen, lx, main, modules=modules, authored_through=limit)
     return out
 
 
@@ -2575,12 +2596,13 @@ def opens_group(text):
     return "," not in outside and ":" not in outside
 
 
-def parse_program(src, file="", lx=None, as_written=False, strict=False):
+def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None):
     """The sentences read into a tree. as_written keeps an app's screens and taps as they are written (for fmt)
     instead of turning them into the rules of a site."""
     lx = lx or Lexicon()
     modules = Modules()
-    sentences = load_sentences(src, file, {os.path.abspath(file)} if file else set(), lx, modules=modules)
+    sentences = load_sentences(src, file, {os.path.abspath(file)} if file else set(), lx, modules=modules,
+                               authored_through=authored_through)
     kinds = Kinds()
     for s in sentences:
         if is_kind_decl(s.text):
@@ -2678,12 +2700,19 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False):
                 else:
                     stack.append(["function", sig.body, item.header_colon, None])
                 continue
-            toks = canonical(item.text, item.line, item.file, lx)
+            origins = None
+            physical = getattr(item, "_physical_origins", None)
+            if physical is not None:
+                mapped = canonical_with_offsets(item.text, item.line, item.file, lx)
+                toks = [token for token, _ in mapped]
+                origins = ([span for _, span in mapped], physical)
+            else:
+                toks = canonical(item.text, item.line, item.file, lx)
             if toks and toks[0].kind in ("ON_MESSAGE", "ON_OPEN", "ON_POST"):
                 close_all()
             p.sentence_toks = toks
             p.raw_text = item.text
-            node = p.sentence(toks)
+            node = p.sentence(toks, origins)
             if node is None:
                 continue
             if isinstance(node, Handler) and isinstance(node.cond, Builtin) and \

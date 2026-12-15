@@ -49,8 +49,8 @@ class Program:
         return is_bot(self.prog)
 
 
-def compile_source(src, file="", lx=None, *, strict=False):
-    prog, funcs = parse_program(src, file, lx, strict=strict)
+def compile_source(src, file="", lx=None, *, strict=False, authored_through=None):
+    prog, funcs = parse_program(src, file, lx, strict=strict, authored_through=authored_through)
     types = check(prog, funcs)
     if strict:
         from plainc.presence import check_presence

@@ -1004,7 +1004,7 @@ fn bind_templates(funcs: &mut Funcs, lx: &Lexicon, kinds: &Kinds) -> Res<()> {
             if phrase.trim().is_empty() || !phrase.chars().all(|c| c.is_alphabetic() || c == ' ') {
                 return Err(EngError::new("Use only words and spaces in a command template.", s.line, &s.file));
             }
-            let sentence = Sentence { text: format!("to {}", phrase), ..s.clone() };
+            let sentence = Sentence { text: format!("to {}", phrase), origins: None, ..s.clone() };
             parse_header(&sentence, lx, 0, kinds, false)
         };
         let alias = header(&alternate)?;
@@ -1273,7 +1273,7 @@ fn fill_families(funcs: &Funcs) -> Vec<S> {
     let mut out = Vec::new();
     for fam in funcs.sigs.iter().filter(|s| s.dispatch.is_some()) {
         let (pos, order, root) = fam.dispatch.as_ref().unwrap();
-        let at = |k: St| Rc::new(Stmt { line: fam.line, file: fam.file.clone(), k });
+        let at = |k: St| Rc::new(Stmt { line: fam.line, file: fam.file.clone(), authored_if: None, k });
         let var = |p: &str| ex(Ex::Var(VarRef { name: p.into(), display: p.into(), scope: "local".into(), func: fam.name.clone() }));
         let what = var(&fam.params[*pos]);
         let mut tail = vec![at(St::Fail(vec![
@@ -1297,7 +1297,7 @@ fn fill_families(funcs: &Funcs) -> Vec<S> {
             })];
         }
         *fam.body.borrow_mut() = tail;
-        out.push(Rc::new(Stmt { line: 0, file: String::new(), k: St::FuncDef(fam.clone()) }));
+        out.push(Rc::new(Stmt { line: 0, file: String::new(), authored_if: None, k: St::FuncDef(fam.clone()) }));
     }
     out
 }
@@ -1342,6 +1342,22 @@ struct Parser<'a> {
     adjectives: IndexMap<String, Vec<Sig>>, // "even" -> the functions that decide it
 }
 
+struct SentenceOrigins<'a> {
+    offsets: &'a [std::ops::Range<usize>],
+    physical: &'a [SourceOrigin],
+}
+
+impl SentenceOrigins<'_> {
+    fn authored_span(&self, first: &Tok, last: &Tok) -> Option<AuthoredSpan> {
+        let start = self.offsets.get(first.pos)?.start;
+        let end = self.offsets.get(last.pos)?.end;
+        let coords = self.physical.get(start..end)?;
+        let first = coords.iter().flatten().next().copied()?;
+        let (line, column) = coords.iter().rev().flatten().next().copied()?;
+        Some(AuthoredSpan { start: first, end: (line, column + 1) })
+    }
+}
+
 /// A function value being read: its own names, and the outside names it copies.
 struct FnFrame {
     name: String,
@@ -1353,12 +1369,42 @@ const BEST: [(&str, bool); 7] =
     [("largest", true), ("highest", true), ("biggest", true), ("most", true), ("smallest", false), ("lowest", false), ("least", false)];
 
 impl<'a> Parser<'a> {
+    fn new(lx: &'a Lexicon, funcs: &'a Funcs, kinds: &'a Kinds, strict: bool, app: bool) -> Self {
+        Self {
+            strict,
+            lx,
+            funcs,
+            kinds,
+            tables: HashSet::new(),
+            globals: IndexMap::new(),
+            user_vars: IndexMap::new(),
+            func: None,
+            locals: IndexMap::new(),
+            visible: 0,
+            last_var: None,
+            saved_last: None,
+            line: 0,
+            file: String::new(),
+            memo: HashMap::new(),
+            frames: RefCell::new(Vec::new()),
+            file_ids: IndexMap::new(),
+            arity: HashMap::new(),
+            sentence_toks: Vec::new(),
+            keep: Vec::new(),
+            multi: Vec::new(),
+            multi_first: HashMap::new(),
+            app: app.then(new_app),
+            raw_text: String::new(),
+            adjectives: IndexMap::new(),
+        }
+    }
+
     fn err<T>(&self, msg: impl Into<String>) -> Res<T> {
         Err(EngError::new(msg, self.line, &self.file))
     }
 
     fn at(&self, k: St) -> S {
-        Rc::new(Stmt { line: self.line, file: self.file.clone(), k })
+        Rc::new(Stmt { line: self.line, file: self.file.clone(), authored_if: None, k })
     }
 
     // ── names ──
@@ -3083,7 +3129,11 @@ impl<'a> Parser<'a> {
     // ── statements ──
 
     fn inline(&mut self, toks: &[Tok]) -> Res<S> {
-        match self.sentence(toks)? {
+        self.inline_with_origins(toks, None)
+    }
+
+    fn inline_with_origins(&mut self, toks: &[Tok], origins: Option<&SentenceOrigins<'_>>) -> Res<S> {
+        match self.sentence_with_origins(toks, origins)? {
             Node::Stmt(s) => Ok(s),
             _ => self.err(format!("I couldn't understand this sentence: \"{}\".", show(toks))),
         }
@@ -3091,6 +3141,17 @@ impl<'a> Parser<'a> {
 
     /// Parse one sentence. Returns a statement, a block header, End or a marker.
     fn sentence(&mut self, toks: &[Tok]) -> Res<Node> {
+        self.sentence_with_origins(toks, None)
+    }
+
+    fn authored_if(&self, cond: E, statements: Vec<S>, window: &[Tok],
+                   origins: Option<&SentenceOrigins<'_>>) -> S {
+        let authored_if = origins.and_then(|source| source.authored_span(window.first()?, window.last()?));
+        Rc::new(Stmt { line: self.line, file: self.file.clone(), authored_if: authored_if.map(Box::new),
+                       k: St::If { cond, then: body(statements), else_: RefCell::new(None) } })
+    }
+
+    fn sentence_with_origins(&mut self, toks: &[Tok], origins: Option<&SentenceOrigins<'_>>) -> Res<Node> {
         self.memo.clear();
         if toks.is_empty() {
             return Ok(Node::Empty);
@@ -3237,9 +3298,9 @@ impl<'a> Parser<'a> {
         }
         if k == "IF" || k == "WHILE" {
             let cut = top_positions(toks, &["COMMA", "THEN"]).first().copied();
-            let make = |p: &Self, cond: E, b: Vec<S>| -> S {
+            let make = |p: &Self, cond: E, b: Vec<S>, end: usize| -> S {
                 if k == "IF" {
-                    p.at(St::If { cond, then: body(b), else_: RefCell::new(None) })
+                    p.authored_if(cond, b, &toks[..end], origins)
                 } else {
                     p.at(St::While { cond, body: body(b) })
                 }
@@ -3247,12 +3308,12 @@ impl<'a> Parser<'a> {
             return Ok(Node::Stmt(match cut {
                 None => {
                     let cond = self.one_cond(&toks[1..])?;
-                    make(self, cond, vec![])
+                    make(self, cond, vec![], toks.len())
                 }
                 Some(c) => {
                     let cond = self.one_cond(sl(toks, 1, c))?;
-                    let b = self.inline(strip_commas(&toks[c + 1..]))?;
-                    make(self, cond, vec![b])
+                    let b = self.inline_with_origins(strip_commas(&toks[c + 1..]), origins)?;
+                    make(self, cond, vec![b], c)
                 }
             }));
         }
@@ -3260,9 +3321,9 @@ impl<'a> Parser<'a> {
             return Ok(Node::Stmt(self.for_each(toks)?));
         }
         if let Some(guard) = (1..n).find(|&i| toks[i].kind == "IF") {
-            let b = self.inline(strip_commas(&toks[..guard]))?;
+            let b = self.inline_with_origins(strip_commas(&toks[..guard]), origins)?;
             let cond = self.one_cond(&toks[guard + 1..])?;
-            return Ok(Node::Stmt(self.at(St::If { cond, then: body(vec![b]), else_: RefCell::new(None) })));
+            return Ok(Node::Stmt(self.authored_if(cond, vec![b], &toks[guard..], origins)));
         }
         if k == "REPEAT" {
             return Ok(Node::Stmt(self.repeat(toks)?));
@@ -4344,13 +4405,17 @@ fn accounts_source(text: &str) -> Option<String> {
 
 /// All sentences of a file, with "use" lines replaced by the used file's sentences.
 /// main: the program's own file (packages live next to it); url: where this file was downloaded from.
-fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexicon, main: &str, url: Option<&str>, modules: &mut Modules) -> Res<Vec<Sentence>> {
+fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexicon, main: &str, url: Option<&str>, modules: &mut Modules, authored_through: Option<u32>) -> Res<Vec<Sentence>> {
     use crate::packages::{is_address, joined, locked_address, open_package};
     if std::env::var_os("PLAIN_OBJECT_CACHE").is_some() {
         modules.cache_sources.push(format!("{:?}", (file, url, crate::packages::sha256(src.as_bytes()))));
     }
     let mut out = Vec::new();
-    for s in crate::app_tests::split_tests(split_sentences(src, file)?)?.0 {
+    let sentences = match authored_through {
+        Some(last_line) => split_authored_sentences(src, file, last_line)?,
+        None => split_sentences(src, file)?,
+    };
+    for s in crate::app_tests::split_tests(sentences)?.0 {
         let form = if starts_with_word(&s.text, &["use"]) {
             directive(&canonical(&s.text, s.line, &s.file, lx)?)
         } else { None };
@@ -4392,7 +4457,7 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
                 continue;
             }
             let (path, used) = open_package(&dirname(&abspath(main)), main, &address, s.line, &s.file)?;
-            out.extend(load_sentences(&used, &path, seen, lx, main, Some(&address), modules)?);
+            out.extend(load_sentences(&used, &path, seen, lx, main, Some(&address), modules, None)?);
             continue;
         }
         let path = if file.is_empty() { target.clone() } else { join_path(&dirname(file), &target) };
@@ -4404,7 +4469,7 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
         seen.insert(key);
         let used = std::fs::read_to_string(&path)
             .map_err(|_| EngError::new(format!("I can't find the file \"{}\".", target), s.line, &s.file))?;
-        out.extend(load_sentences(&used, &path, seen, lx, main, None, modules)?);
+        out.extend(load_sentences(&used, &path, seen, lx, main, None, modules, authored_through.map(|_| u32::MAX))?);
     }
     Ok(out)
 }
@@ -4464,22 +4529,28 @@ fn opens_group(text: &str) -> bool {
 }
 
 pub fn parse_program(src: &str, file: &str, lx: &mut Lexicon, strict: bool) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, strict)
+    read_program(src, file, lx, false, strict, None)
 }
 
 /// The sentences read into a tree, with an app's screens and taps kept as they are written (for fmt) instead of
 /// turned into the rules of a site.
 pub fn parse_as_written(src: &str, file: &str, lx: &mut Lexicon) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, true, false)
+    read_program(src, file, lx, true, false, None)
 }
 
-fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, strict: bool) -> Res<(Vec<S>, Funcs)> {
+pub(crate) fn parse_program_with_authored_ifs(
+    src: &str, file: &str, lx: &mut Lexicon, strict: bool, last_line: u32,
+) -> Res<(Vec<S>, Funcs)> {
+    read_program(src, file, lx, false, strict, Some(last_line))
+}
+
+fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, strict: bool, authored_through: Option<u32>) -> Res<(Vec<S>, Funcs)> {
     let mut seen = HashSet::new();
     if !file.is_empty() {
         seen.insert(abspath(file));
     }
     let mut modules = Modules::default();
-    let sentences = load_sentences(src, file, &mut seen, lx, file, None, &mut modules)?;
+    let sentences = load_sentences(src, file, &mut seen, lx, file, None, &mut modules, authored_through)?;
     let mut decls: Vec<KindInfo> = Vec::new();
     for s in &sentences {
         if is_kind_decl(&s.text) {
@@ -4552,33 +4623,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
     let root: RefCell<Vec<S>> = RefCell::new(Vec::new());
     let kept_as_written;
     {
-        let mut p = Parser {
-            strict,
-            lx,
-            funcs: &funcs,
-            kinds: &kinds,
-            tables: HashSet::new(),
-            globals: IndexMap::new(),
-            user_vars: IndexMap::new(),
-            func: None,
-            locals: IndexMap::new(),
-            visible: 0,
-            last_var: None,
-            saved_last: None,
-            line: 0,
-            file: String::new(),
-            memo: HashMap::new(),
-            frames: RefCell::new(Vec::new()),
-            file_ids: IndexMap::new(),
-            arity: HashMap::new(),
-            sentence_toks: Vec::new(),
-            keep: Vec::new(),
-            multi: Vec::new(),
-            multi_first: HashMap::new(),
-            app: if sentences.iter().any(|s| is_screen_header(&s.text)) { Some(new_app()) } else { None },
-            raw_text: String::new(),
-            adjectives: IndexMap::new(),
-        };
+        let mut p = Parser::new(lx, &funcs, &kinds, strict, app);
         for sig in &funcs.sigs {
             if sig.adjective && sig.member_of.borrow().is_empty() {
                 if let Pat::Lit { value, .. } = &sig.pattern[2] {
@@ -4605,7 +4650,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
                 if let Some(sig) = funcs.by_header.get(&(item.file.clone(), item.line)).filter(|s| s.adjective).cloned() {
                     stack.clear();
                     p.exit_function();
-                    root.borrow_mut().push(Rc::new(Stmt { line: 0, file: String::new(), k: St::FuncDef(sig.clone()) }));
+                    root.borrow_mut().push(Rc::new(Stmt { line: 0, file: String::new(), authored_if: None, k: St::FuncDef(sig.clone()) }));
                     p.enter_function(&sig);
                     p.last_var = Some(sig.params[0].clone()); // "it" is the thing being described
                     let toks = canonical(&item.text, item.line, &item.file, lx)?;
@@ -4621,7 +4666,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
                     stack.clear();
                     p.exit_function();
                     let sig = funcs.by_header[&(item.file.clone(), item.line)].clone();
-                    root.borrow_mut().push(Rc::new(Stmt { line: 0, file: String::new(), k: St::FuncDef(sig.clone()) }));
+                    root.borrow_mut().push(Rc::new(Stmt { line: 0, file: String::new(), authored_if: None, k: St::FuncDef(sig.clone()) }));
                     p.enter_function(&sig);
                     let (_, inline) = header_split(&item.text, item.line, &item.file)?;
                     match inline {
@@ -4642,14 +4687,24 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
                     }
                     return Ok(());
                 }
-                let toks = canonical(&item.text, item.line, &item.file, lx)?;
+                let (toks, offsets) = if item.origins.is_some() {
+                    let (toks, offsets) = canonical_with_offsets(&item.text, item.line, &item.file, lx)?
+                        .into_iter().unzip();
+                    (toks, Some(offsets))
+                } else {
+                    (canonical(&item.text, item.line, &item.file, lx)?, None::<Vec<_>>)
+                };
                 if !toks.is_empty() && ["ON_MESSAGE", "ON_OPEN", "ON_POST"].contains(&toks[0].kind.as_str()) {
                     stack.clear();
                     p.exit_function();
                 }
                 p.sentence_toks = toks.clone();
                 p.raw_text = item.text.clone();
-                let node = p.sentence(&toks)?;
+                let node = match item.origins.as_deref().zip(offsets.as_deref()) {
+                    Some((physical, offsets)) =>
+                        p.sentence_with_origins(&toks, Some(&SentenceOrigins { physical, offsets }))?,
+                    None => p.sentence(&toks)?,
+                };
                 if let Node::Stmt(s) = &node {
                     if is_app_handler(s).is_some() {
                         stack.clear();
@@ -4789,7 +4844,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
         if as_written || name != "web_is" || !matches!(&args[0].k, Ex::Text(m) if m == "POST") {
             continue;
         }
-        let at = |k| Rc::new(Stmt { line: rule.line, file: rule.file.clone(), k });
+        let at = |k| Rc::new(Stmt { line: rule.line, file: rule.file.clone(), authored_if: None, k });
         let signed = args.len() == 4;
         let condition = if signed { builtin("web_signature", args[2..].to_vec()) } else { builtin("web_csrf", vec![]) };
         let problem = if signed { "Invalid request signature." } else { "The form token is missing or invalid." };
@@ -5331,7 +5386,7 @@ fn names_used(stmts: &[S]) -> HashSet<String> {
 
 /// The checks of a box when a tap uses it: the first that fails puts its message under the box.
 fn box_check(kind: &str, v: &E, field: &str, rules: &[String], problem: &E, wrong: &E, src: &S) -> S {
-    let at = |k: St| -> S { Rc::new(Stmt { line: src.line, file: src.file.clone(), k }) };
+    let at = |k: St| -> S { Rc::new(Stmt { line: src.line, file: src.file.clone(), authored_if: None, k }) };
     let raw = || builtin("form_value", vec![text(field)]);
     let typed = || cmp("!=", raw(), text(""));
     let bound = |x: &str| -> E {
@@ -6388,7 +6443,7 @@ impl<'a> Parser<'a> {
                 }
                 if let Some(args) = app_marker(e, "app_keeps") {
                     for v in args {
-                        kept_root.push(Rc::new(Stmt { line: s.line, file: s.file.clone(), k: St::Assign { target: v.clone(), expr: ex(Ex::ListLit(vec![])) } }));
+                        kept_root.push(Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: None, k: St::Assign { target: v.clone(), expr: ex(Ex::ListLit(vec![])) } }));
                         if let Ex::Var(r) = &v.k {
                             let app = self.app.as_ref().unwrap();
                             if let Some(file) = app.stored.get(&r.name) {
@@ -6562,7 +6617,7 @@ impl<'a> Parser<'a> {
             }
         }
         let piece = |kind: &str, parts: Vec<E>| -> E { builtin("app_piece", vec![text(kind), ex(Ex::ListLit(parts))]) };
-        let at = |k: St, src: &S| -> S { Rc::new(Stmt { line: src.line, file: src.file.clone(), k }) };
+        let at = |k: St, src: &S| -> S { Rc::new(Stmt { line: src.line, file: src.file.clone(), authored_if: None, k }) };
         let mut buttons: IndexMap<String, Vec<String>> = IndexMap::new();
         let mut inputs: IndexMap<String, Vec<Input>> = IndexMap::new();
         // a box on a screen: its kind, the value it is kept in, the name of its field, what it checks, and the field of
@@ -6655,7 +6710,7 @@ impl<'a> Parser<'a> {
             buttons: &mut IndexMap<String, Vec<String>>,
             inputs: &mut IndexMap<String, Vec<Input>>,
         ) -> Res<Vec<S>> {
-            let at = |k: St, src: &S| -> S { Rc::new(Stmt { line: src.line, file: src.file.clone(), k }) };
+            let at = |k: St, src: &S| -> S { Rc::new(Stmt { line: src.line, file: src.file.clone(), authored_if: None, k }) };
             let piece = |kind: &str, parts: Vec<E>| -> E { builtin("app_piece", vec![text(kind), ex(Ex::ListLit(parts))]) };
             let fail = |msg: String, node: &S| -> EngError { EngError::new(msg, node.line, &node.file) };
             let mut out = Vec::new();
@@ -7599,7 +7654,7 @@ impl<'a> Parser<'a> {
     /// At the start of each screen and tap of an app with accounts: the visitor's account as it is now (an admin may
     /// have changed their role; a removed account is signed out).
     fn account_refresh(&mut self, s: &S) -> Vec<S> {
-        let at = |k: St| -> S { Rc::new(Stmt { line: s.line, file: s.file.clone(), k }) };
+        let at = |k: St| -> S { Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: None, k }) };
         self.globals.entry("__account".into()).or_insert_with(|| "account".into());
         let acct = self.make_var("__account");
         let seen = self.app_var("__account seen", "their account seen");
@@ -7664,7 +7719,7 @@ impl<'a> Parser<'a> {
         let mut loads = Vec::new();
         let mut keeps = Vec::new();
         for (v, file, kind, s) in stored {
-            let at = |k: St| -> S { Rc::new(Stmt { line: s.line, file: s.file.clone(), k }) };
+            let at = |k: St| -> S { Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: None, k }) };
             let name = match &v.k {
                 Ex::Var(r) => r.name.clone(),
                 _ => unreachable!(),
@@ -7751,4 +7806,40 @@ pub fn assignment_values(src: &str, file: &str, line: usize, character: usize) -
     }
     Some(visible.into_iter().filter(|(_, t)| same(&expected, t))
         .map(|(n, t)| (n.replace('.', "'s "), types.words(&t))).collect())
+}
+
+#[cfg(test)]
+mod authored_if_tests {
+    use super::*;
+
+    #[test]
+    fn prefix_and_postfix_conditions_keep_distinct_physical_spans() {
+        let lx = Lexicon::load();
+        let funcs = Funcs::default();
+        let kinds = Kinds::default();
+        let mut parser = Parser::new(&lx, &funcs, &kinds, false, false);
+        let src = "say 2 if 10 is greater than 5. say 1 if 9 is greater than 5.\n\
+                   if “Қ” is “Қ” or\n  “ә” is “ә”, say “ok”.\n";
+        let expected = [
+            AuthoredSpan { start: (1, 7), end: (1, 30) },
+            AuthoredSpan { start: (1, 38), end: (1, 60) },
+            AuthoredSpan { start: (2, 1), end: (3, 13) },
+        ];
+        let mapped = split_sentences_with_origins(src, "branch.eng").unwrap();
+        assert_eq!(mapped.len(), expected.len());
+        for ((sentence, physical), expected) in mapped.into_iter().zip(expected) {
+            parser.line = sentence.line;
+            parser.file.clone_from(&sentence.file);
+            let (tokens, offsets): (Vec<_>, Vec<_>) =
+                canonical_with_offsets(&sentence.text, sentence.line, &sentence.file, &lx)
+                .unwrap().into_iter().unzip();
+            let origins = SentenceOrigins { offsets: &offsets, physical: &physical };
+            let Node::Stmt(stmt) = parser.sentence_with_origins(&tokens, Some(&origins)).unwrap() else { panic!("expected If") };
+            assert_eq!(stmt.file, "branch.eng");
+            assert_eq!(stmt.authored_if.as_deref(), Some(&expected));
+            assert_eq!(clone_body(&[stmt], "a", "b")[0].authored_if.as_deref(), Some(&expected));
+            let Node::Stmt(plain) = parser.sentence(&tokens).unwrap() else { panic!("expected If") };
+            assert!(plain.authored_if.is_none());
+        }
+    }
 }

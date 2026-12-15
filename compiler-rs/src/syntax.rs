@@ -149,6 +149,7 @@ pub struct Sentence {
     pub line: u32,
     pub file: String,
     pub header_colon: bool,
+    pub(crate) origins: Option<std::rc::Rc<[SourceOrigin]>>,
 }
 
 pub fn normalize_quotes(src: &str) -> String {
@@ -242,6 +243,19 @@ pub fn split_sentences_with_origins(src: &str, file: &str) -> Res<Vec<(Sentence,
     })
 }
 
+pub(crate) fn split_authored_sentences(src: &str, file: &str, last_line: u32) -> Res<Vec<Sentence>> {
+    split_sentences_impl(src, file, |mut sentence, mapping: &Vec<SourceOrigin>, begin, buf| {
+        if sentence.line <= last_line {
+            let left = begin + buf.chars().take_while(|c| c.is_whitespace()).count();
+            let range = &mapping[left..left + sentence.text.chars().count()];
+            if range.iter().flatten().all(|&(line, _)| line <= last_line) {
+                sentence.origins = Some(std::rc::Rc::from(range));
+            }
+        }
+        sentence
+    })
+}
+
 fn split_sentences_impl<M: LineOrigins, T>(
     src: &str, file: &str, project: impl Fn(Sentence, &M, usize, &str) -> T,
 ) -> Res<Vec<T>> {
@@ -255,7 +269,7 @@ fn split_sentences_impl<M: LineOrigins, T>(
         let push = |out: &mut Vec<_>, buf: &str, colon: bool, begin: usize| {
             let text = buf.trim();
             if !text.is_empty() {
-                let sentence = Sentence { text: text.to_string(), line: lineno, file: file.to_string(), header_colon: colon };
+                let sentence = Sentence { text: text.to_string(), line: lineno, file: file.to_string(), header_colon: colon, origins: None };
                 out.push(project(sentence, &mapping, begin, buf));
             }
         };

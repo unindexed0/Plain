@@ -1,4 +1,5 @@
 """Screenless test cases. Compile expressions in their source file's scope."""
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -62,20 +63,38 @@ def results(case, name, output):
     return ""
 
 
+def compile_probe(source, case, path, compile_source, *, authored_ifs=False):
+    """Compile the screenless test probe; optionally retain authored IF provenance."""
+    executable, name, locations = probe(source, case, path)
+    try:
+        if authored_ifs:
+            program = compile_source(executable, path, authored_through=len(source.splitlines()))
+        else:
+            program = compile_source(executable, path)
+    except EngError as err:
+        for issue in [err, *err.more]:
+            if issue.file == path:
+                issue.line = locations.get(issue.line, issue.line)
+        raise
+    return executable, name, program
+
+
 def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None):
     root = str(Path(__file__).resolve().parents[1])
     child = [sys.executable, "-B", "-c",
              "import sys; sys.path.insert(0, sys.argv[2]); import engc; "
              "engc.run(engc.compile_source(sys.stdin.read(), sys.argv[1]))", os.path.abspath(path), root]
+    coverage = os.getenv("PLAIN_UNIT_COVERAGE") if outcomes is None else None
+    if coverage:
+        from threading import Event, Lock
+        from . import branch_coverage
+
+        hits, lock, incomplete = {}, Lock(), Event()
+        child[3] = ("import sys; sys.path.insert(0, sys.argv[2]); "
+                    "from plainc.branch_coverage import child; child(sys.argv[1], sys.argv[3], sys.argv[4])")
+
     def prepare(case):
-        executable, name, locations = probe(source, case, path)
-        try:
-            compile_source(executable, path)
-        except EngError as err:
-            for issue in [err, *err.more]:
-                if issue.file == path:
-                    issue.line = locations.get(issue.line, issue.line)
-            raise
+        executable, name, _ = compile_probe(source, case, path, compile_source)
         return case, executable, name
 
     def execute(task):
@@ -83,14 +102,28 @@ def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None
         with seeded("plain-unit-", fixtures, path, case.line) as working, tempfile.TemporaryFile(
                 mode="w+", encoding="utf-8") as output:
             try:
-                proc = subprocess.run(child, cwd=working, input=executable, text=True, encoding="utf-8",
+                with (tempfile.TemporaryDirectory() if coverage else nullcontext()) as trace_dir:
+                    command = child
+                    if coverage:
+                        trace = Path(trace_dir) / "trace.json"
+                        command = [*child, str(len(source.splitlines())), str(trace)]
+                    proc = subprocess.run(command, cwd=working, input=executable, text=True, encoding="utf-8",
                                       stdout=output, stderr=subprocess.DEVNULL, timeout=15,
                                       env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+                    if coverage and (proc.returncode or not trace.is_file()):
+                        incomplete.set()
+                    elif coverage:
+                        with lock:
+                            for file, span, arm, hit in json.loads(trace.read_text(encoding="utf-8")):
+                                key = file, tuple(span), arm
+                                hits[key] = hits.get(key, False) or hit
                 output.seek(0)
                 problem = results(case, name, output)
                 if not problem and proc.returncode:
                     problem = f"line {case.line}: The test process failed."
             except subprocess.TimeoutExpired:
+                if coverage:
+                    incomplete.set()
                 problem = f"line {case.line}: The test timed out."
         return problem
 
@@ -132,4 +165,6 @@ def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None
                     raise issue
     if outcomes is None:
         print(f"{len(cases)} tests, {len(cases) - failed} passed, {failed} failed.")
+    if coverage:
+        branch_coverage.report(hits, coverage, incomplete=incomplete.is_set())
     return int(failed > 0)
