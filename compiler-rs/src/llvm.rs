@@ -1727,7 +1727,10 @@ impl<'a> Gen<'a> {
     fn stmt(&mut self, s: &S) -> Res<()> {
         match &s.k {
             St::Assign { target, expr } => {
-                self.cover_full_statement(s, TraceArm::Assign);
+                if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source)) {
+                    let arm = if crate::core::return_sites::is_read_file(s) { TraceArm::ReadFile } else { TraceArm::Assign };
+                    self.cover_full_statement(s, arm);
+                }
                 let v = self.expr(expr)?;
                 let et = self.ty(expr);
                 self.write_target(target, v, &et)?;
@@ -3135,6 +3138,7 @@ pub(crate) enum TraceArm {
     Until,
     While,
     WriteFile,
+    ReadFile,
 }
 
 #[derive(Clone, Copy)]
@@ -3163,6 +3167,7 @@ impl TraceArm {
             Self::Until => "until",
             Self::While => "while",
             Self::WriteFile => "write_file",
+            Self::ReadFile => "read_file",
         }
     }
 }

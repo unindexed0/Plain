@@ -3411,9 +3411,15 @@ impl<'a> Parser<'a> {
         let authored_remove = k == "REMOVE" && matches!(
             statement.k, St::RemoveValue { .. } | St::RemoveAt { .. } | St::RemoveKey { .. }
         );
-        if authored_print || authored_write || authored_set || authored_remove {
+        // READ also accepts values other than files; SET may contain a file
+        // expression. Require both the explicit READ FILE form and its load.
+        let authored_read = k == "READ" && is_word(toks.get(1), &["file"])
+            && matches!(&statement.k, St::Assign { expr, .. }
+                if matches!(&expr.k, Ex::Builtin(name, _) if name == "file_text"));
+        if authored_print || authored_write || authored_set || authored_remove || authored_read {
             if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
-                crate::core::return_sites::record(&statement, span);
+                use crate::core::return_sites::{record, record_read_file};
+                if authored_read { record_read_file(&statement, span); } else { record(&statement, span); }
             }
         }
         Ok(Node::Stmt(statement))

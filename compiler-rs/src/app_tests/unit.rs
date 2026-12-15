@@ -1061,3 +1061,92 @@ test "Second": expect stored of 2 to be "β\n!\n".
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_read_file_preview_marks_direct_read_and_discard_incomplete_workers() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use crate::syntax::split_sentences;
+    use std::collections::BTreeSet;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("read-file-preview");
+    let local = dir.join("local.eng");
+    let main = dir.join("main.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&local, r#"to find stored of a number
+  say "α" to file "out.txt". read the file "out.txt" into content.
+  if the number is 2
+    try the following
+      read the file "missing.txt" into unused.
+    if something goes wrong
+      set content to "caught".
+    that's all.
+  that's all.
+  give back content.
+that's all.
+"#).unwrap();
+    let source = r#"use "local.eng".
+test "Read": expect stored of 1 to be "α\n".
+test "Caught": expect stored of 2 to be "caught".
+"#;
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    return_sites::scoped(|| {
+        // These assignments are compared at compile time, not executed.
+        let probe = r#"use "local.eng".
+say stored of 1.
+set indirect to the file "out.txt".
+read "plain" into input.
+fetch "http://127.0.0.1:9/" into page.
+read the file "generated.txt" into tail.
+"#;
+        let ordinary = crate::compile_source(probe, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(probe, file, crate::syntax::LEXICON_JSON, false, Some(5)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let nodes = walk(&traced.prog);
+        for line in 3..=6 {
+            assert!(nodes.iter().any(|s| s.file == file && s.line == line && matches!(s.k, St::Assign { .. })
+                && !return_sites::is_read_file(s)));
+        }
+        let reads: Vec<_> = nodes.into_iter().filter(return_sites::is_read_file).collect();
+        for nodes in [&reads, &clone_body(&reads, "old", "new")] {
+            let spans = nodes.iter().map(|s| {
+                assert!(return_sites::is_read_file(s));
+                assert_eq!(s.file, local.to_str().unwrap());
+                let span = return_sites::lookup(s).unwrap();
+                (span.start, span.end)
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((2, 30), (2, 66)), ((5, 7), (5, 46))]));
+        }
+
+        for (cases, mode, caught) in [
+            (&cases[..1], llvm::CoveragePreview::Statement, false),
+            (&cases[..], llvm::CoveragePreview::Source, true),
+            (&cases[..1], llvm::CoveragePreview::Return, false),
+        ] {
+            let mut capture = None;
+            assert!(run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), mode).unwrap());
+            let reads = capture.unwrap().into_iter().filter_map(|((path, start, end, arm), hit)| {
+                (arm == llvm::TraceArm::ReadFile).then(|| {
+                    assert_eq!(path, "local.eng");
+                    ((start, end), hit)
+                })
+            }).collect::<BTreeMap<_, _>>();
+            if matches!(mode, llvm::CoveragePreview::Return) {
+                assert!(reads.is_empty());
+            } else {
+                assert_eq!(reads, BTreeMap::from([(((2, 30), (2, 66)), true), (((5, 7), (5, 46)), caught)]));
+            }
+        }
+
+        let uncaught = "read the file \"absent.txt\" into unused.\ntest \"Unreached\": expect 1 to be 1.\n";
+        std::fs::write(&main, uncaught).unwrap();
+        let (_, cases) = super::split_tests(split_sentences(uncaught, file).unwrap()).unwrap();
+        let mut capture = None;
+        assert!(!run_statement_preview(uncaught, file, &cases, &vec![], None, None, Some(&mut capture),
+            llvm::CoveragePreview::Statement).unwrap());
+        assert!(capture.is_none());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

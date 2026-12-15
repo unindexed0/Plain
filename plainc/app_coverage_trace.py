@@ -26,7 +26,7 @@ class AppTrace(Tracer):
                 elif statements and isinstance(statement, WriteFile) and not statement.append:
                     arm = "write_file"
                 elif statements and isinstance(statement, Assign):
-                    arm = "assign"
+                    arm = "read_file" if hasattr(statement, "authored_read_file") else "assign"
                 elif statements and isinstance(statement, (RemoveAt, RemoveKey, RemoveValue)):
                     arm = "remove"
                 elif statements and isinstance(statement, Fail):

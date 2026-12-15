@@ -1667,9 +1667,16 @@ pub(crate) mod return_sites {
     }
 
     #[derive(Clone, Copy)]
+    enum SiteRole {
+        Ordinary,
+        Loop(LoopRole),
+        ReadFile,
+    }
+
+    #[derive(Clone, Copy)]
     struct Site {
         span: AuthoredSpan,
-        role: Option<LoopRole>,
+        role: SiteRole,
     }
 
     type Sites = HashMap<*const Stmt, (Weak<Stmt>, Site)>;
@@ -1693,11 +1700,15 @@ pub(crate) mod return_sites {
     }
 
     pub fn record(s: &S, span: AuthoredSpan) {
-        bind(s, Site { span, role: None });
+        bind(s, Site { span, role: SiteRole::Ordinary });
     }
 
     pub fn record_loop(s: &S, span: AuthoredSpan, role: LoopRole) {
-        bind(s, Site { span, role: Some(role) });
+        bind(s, Site { span, role: SiteRole::Loop(role) });
+    }
+
+    pub fn record_read_file(s: &S, span: AuthoredSpan) {
+        bind(s, Site { span, role: SiteRole::ReadFile });
     }
 
     fn site(s: &S) -> Option<Site> {
@@ -1715,6 +1726,13 @@ pub(crate) mod return_sites {
     }
 
     pub fn loop_role(s: &S) -> Option<LoopRole> {
-        site(s)?.role
+        match site(s)?.role {
+            SiteRole::Loop(role) => Some(role),
+            _ => None,
+        }
+    }
+
+    pub fn is_read_file(s: &S) -> bool {
+        matches!(site(s).map(|site| site.role), Some(SiteRole::ReadFile))
     }
 }
