@@ -608,6 +608,10 @@ pub fn cmp_words(op: &str) -> &'static str {
 
 /// How builtins are written: "{0} rounded", "the square root of {0}" (plainc has the same table).
 const BUILTIN_FORMS: &[(&str, &str)] = &[
+    ("buffer_set", "{0} with byte {1} set to {2}"),
+    ("buffer_slice", "bytes {1} to {2} of {0}"),
+    ("buffer_get", "byte {1} of {0}"),
+    ("buffer_new", "a byte buffer of size {0}"),
     ("squared", "{0} squared"),
     ("round", "{0} rounded"),
     ("round_up", "{0} rounded up"),

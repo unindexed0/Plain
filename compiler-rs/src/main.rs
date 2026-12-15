@@ -32,6 +32,7 @@ Usage:
     plain --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
     plain --version                 the version and the edition of the vocabulary
     plain update                    install the latest verified release
+    plain profile FILE [ARGS...]   native Linux CPU estimates (partial, main thread only)
     plain run   FILE [ARGS...]      build the program and run it right away
     plain build FILE [-o OUT] [--profile debug|release | --target wasm|windows]
                                     compile to a native executable (LLVM + clang), or to WebAssembly
@@ -100,7 +101,7 @@ fn main() {
         }
     }
     let options = match args.first().map(String::as_str) {
-        Some("run" | "debug") => &args[..args.len().min(2)],
+        Some("run" | "debug" | "profile") => &args[..args.len().min(2)],
         _ => args.as_slice(),
     };
     if options.iter().any(|a| a == "--edition") {
@@ -174,7 +175,7 @@ fn main() {
         }
         exit(1)
     };
-    if !["run", "build", "deploy", "test", "debug", "check", "ir", "core", "explain", "fmt", "get", "search", "publish"].contains(&cmd) {
+    if !["run", "profile", "build", "deploy", "test", "debug", "check", "ir", "core", "explain", "fmt", "get", "search", "publish"].contains(&cmd) {
         println!("unknown command {}\n\n{}", cmd, USAGE);
         exit(2);
     }
@@ -310,7 +311,9 @@ fn main() {
             let dir = llvm::temp_dir("run");
             let name = pyfmt::basename(path.strip_suffix(".eng").unwrap_or(path));
             let exe = if cfg!(windows) { dir.join(format!("{name}.exe")) } else { dir.join(name) };
-            let built = if cmd == "debug" {
+            let built = if cmd == "profile" {
+                llvm::build_profile(&program.prog, &program.types, &program.file, &exe, Some("cpu"), None)
+            } else if cmd == "debug" {
                 let source = std::fs::read_to_string(path)
                     .map_err(|_| EngError::new(format!("I can't find the file {}.", path), 0, ""));
                 source.and_then(|source| llvm::build_debug(&program.prog, &program.types, &program.file, &source, &exe))

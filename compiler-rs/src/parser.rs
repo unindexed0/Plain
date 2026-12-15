@@ -2872,6 +2872,28 @@ impl<'a> Parser<'a> {
         }
         let mut res = Vec::new();
         let n = toks.len();
+        // Byte operations are whole phrases, not reserved words.
+        if n >= 5 && toks.iter().zip(["byte", "buffer", "of", "size"]).all(|(t, w)| t.is_word(&[w])) {
+            for size in self.expr_full(&toks[4..])? {
+                res.push(builtin("buffer_new", vec![size]));
+            }
+        }
+        if (n == 4 || n == 6) && toks[n - 2].is_word(&["of"]) && toks[n - 1].kind == "WORD"
+            && self.scope_of(&toks[n - 1].value).is_some()
+        {
+            if n == 4 && toks[0].is_word(&["byte"]) {
+                for i in self.expr_full(&toks[1..2])? {
+                    res.push(builtin("buffer_get", vec![self.make_var(&toks[n - 1].value), i]));
+                }
+            }
+            if n == 6 && toks[0].is_word(&["bytes"]) && toks[2].kind == "TO" {
+                for a in self.expr_full(&toks[1..2])? {
+                    for b in self.expr_full(&toks[3..4])? {
+                        res.push(builtin("buffer_slice", vec![self.make_var(&toks[n - 1].value), a.clone(), b]));
+                    }
+                }
+            }
+        }
         let wheres = top_positions(toks, &["WHERE"]);
         // every book in the books where the year of book is more than 1960
         if n > 5 && toks[0].is_word(&["every", "each"]) && toks[1].kind == "WORD" && toks[2].is_word(&["in"]) && !wheres.is_empty() {
@@ -3757,6 +3779,16 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
+        }
+        if cands.is_empty() && sep == "TO" && toks.len() >= 6 && toks[0].is_word(&["byte"])
+            && toks[2].is_word(&["of"]) && toks[3].kind == "WORD" && toks[4].kind == "TO"
+            && self.scope_of(&toks[3].value).is_some()
+        {
+            let index = self.value(&toks[1..2])?;
+            let value = self.value(&toks[5..])?;
+            let target = self.make_var(&toks[3].value);
+            let expr = builtin("buffer_set", vec![target.clone(), index, value]);
+            return Ok(Some(self.at(St::Assign { target, expr })));
         }
         if cands.is_empty() {
             if sep == "TO" {

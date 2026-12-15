@@ -1,0 +1,44 @@
+Note: Synthetic Dispatch fixture. Two waiting orders and six controls.
+the app is called "Dispatch".
+a delivery has a reference, a zone, a courier and a status.
+a driver has a name and a zone.
+the app keeps deliveries in the database "dispatch.db".
+
+set drivers to an empty list.
+add a new driver with name "Courier A" and zone "Central" to drivers.
+add a new driver with name "Courier B" and zone "North" to drivers.
+
+add a new delivery with reference "D01", zone "Central", courier "Unassigned" and status "Unassigned" to the deliveries.
+add a new delivery with reference "D02", zone "North", courier "Unassigned" and status "Unassigned" to the deliveries.
+add a new delivery with reference "D03", zone "Central", courier "Courier A" and status "Assigned" to the deliveries.
+add a new delivery with reference "D04", zone "North", courier "Courier B" and status "Assigned" to the deliveries.
+add a new delivery with reference "D05", zone "Central", courier "Courier A" and status "Out for delivery" to the deliveries.
+add a new delivery with reference "D06", zone "North", courier "Courier B" and status "Out for delivery" to the deliveries.
+add a new delivery with reference "D07", zone "Central", courier "Courier A" and status "Delivered" to the deliveries.
+add a new delivery with reference "D08", zone "North", courier "Courier B" and status "Delivered" to the deliveries.
+
+on the "Board" screen
+  show a heading "Dispatch board".
+  show a table of deliveries with the columns reference, zone, courier and status, opening the "Delivery" screen.
+that's all.
+
+on the "Delivery" screen for a delivery in the deliveries by its reference
+  say the reference of delivery.
+  say the status of delivery.
+  if the status of delivery is "Unassigned"
+    show a choice "Courier" of "Courier A" and "Courier B" as their chosen.
+    show a button "Assign courier".
+  that's all.
+that's all.
+
+when someone taps "Assign courier"
+  set matches to every candidate in drivers where the name of candidate is their chosen and
+    the zone of candidate is the zone of delivery.
+  if the status of delivery is "Unassigned" and matches is not empty
+    set the courier of delivery to their chosen.
+    set the status of delivery to "Assigned".
+    show a popup "Courier assigned".
+  otherwise
+    show a popup "Assignment rejected".
+  that's all.
+that's all.

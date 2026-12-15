@@ -473,6 +473,7 @@ wait for job.
 
 - `X, in the background` (also `as background work`) submits `X` to a shared pool of background workers and at once gives a value of the type "background work". The program goes on.
 - Native programs use up to four background workers by default. Set the environment variable `PLAIN_WORKERS` to a number from 1 to 64 before starting the program to change that limit. Invalid settings use four. The limit applies to background jobs, not independent parallel maps or web request threads.
+- The native waiting queue is unlimited by default. Set `PLAIN_QUEUE_LIMIT` before startup to a decimal integer from 1 to 2147483647 to cap waiting jobs. Zero and invalid settings leave it unlimited. Running and inline jobs do not occupy queue slots. When full, submitting work immediately raises `overload` ("The background queue is full."). Catch it with `try` around submission, not around a later wait. Earlier jobs remain intact. A slot opens when a worker takes a job.
 - Jobs wait in submission order for an available worker. A worker runs its own nested background jobs and parallel maps directly, so even one worker can finish nested waits. With no available thread support the submitting thread does the work. Program exit does not wait for ignored jobs.
 - `the result of job` waits until the work is done and gives its value; asking again gives the same value. `wait for job` only waits.
 - Everything the work takes from outside (names, lists, tables, things, text) is copied when it starts. If the program changes them afterwards, the work does not see it.
@@ -480,6 +481,30 @@ wait for job.
 - An error in the work comes out where the program waits for the result, with the line where it happened, and can be caught with `try`. If the result is never needed, the error does nothing.
 - The interpreter `engc.py run` does the work at once; the built program does it in a thread. They print the same; only the moment the work reads files or the network can differ.
 - `the result of x` is read this way only when `result` is not a name, table or the start of a function of your own.
+
+### 5.5.3 Byte buffers
+
+A byte buffer is a fixed-size value, not a list or text. It starts with zeroes.
+Use one-word names and a single whole-number literal or name for each position:
+
+```text
+set data to a byte buffer of size 3.
+set byte 2 of data to 128.
+set byte 3 of data to 255.
+set part to bytes 2 to 3 of data.
+say byte 1 of part.
+```
+
+- Positions start at 1. A slice includes both ends and must be in increasing
+  or equal order. Sizes are 0 to 1,048,576 bytes per buffer; values are 0 to 255.
+  Invalid sizes, positions, ranges and values raise a catchable `buffer` error
+  before replacing the destination.
+- Assignments, slices and explicit copies are independent values. A write replaces
+  that name's value only, copying the buffer. A snapshot may be read but not changed.
+- Keep buffers in standalone names. Do not print, serialize, pass, store in
+  collections or use them with persistence or atomic change groups. Read individual
+  bytes to obtain whole numbers. Text length and the numeric formatter `as bytes`
+  keep their previous meanings.
 
 ### 5.6 Tables
 
@@ -990,7 +1015,9 @@ and optional port. HTTPS responses carry HSTS for one year and mark the visitor 
   files opened by the program, in read-only mode. It responds with 503 and `Database unavailable.` when
   a probe fails. Temporary databases and in-memory databases are excluded.
 - `GET /metrics` serves Prometheus counters for responses by rule line and status, a request duration
-  histogram, job runs and failures, and gauges for live connections and busy rule threads. By default only
+  histogram, job runs and failures, and gauges for live connections and busy rule threads. The
+  `plain_background_queue_length` gauge and `plain_background_rejections_total` counter report waiting
+  jobs and rejected submissions since startup. Both are zero in the eager interpreter. By default only
   loopback clients can read it. When `PLAIN_METRICS_TOKEN` is set, requests need an
   `Authorization: Bearer <token>` header. Unauthenticated requests see 404. With a reverse proxy on the
   same host, configure a token or keep `/metrics` outside its public routes.
@@ -1476,7 +1503,7 @@ fail with "Age must be positive".
 - `try to <action>` catches the error of one action; `, and if that fails, <action>` adds what to do in the same sentence. Without it the error is simply skipped.
 - `the error` (also `what went wrong`) is the text of the last caught error.
 - `fail with "…"` stops the program with your own error. Inside `try` it is caught like any other. `fail with "Card declined" as "payment"` gives it a kind.
-- `the error kind` (also `the kind of error`) is the kind of the last caught error: `math` (division by zero, roots, logarithms, exact numbers too large), `list`, `table`, `text`, `number` (text that is not a number), `file`, `network`, `json`, `input`, `nothing`, `kind` (`as a dog` did not fit), `function`, `pattern`, `date`, `money`, `python`, `database`, `library`, a kind given in `fail with … as …`, or `failure` for the rest.
+- `the error kind` (also `the kind of error`) is the kind of the last caught error: `math` (division by zero, roots, logarithms, exact numbers too large), `list`, `table`, `buffer`, `text`, `number` (text that is not a number), `file`, `network`, `json`, `input`, `nothing`, `kind` (`as a dog` did not fit), `function`, `pattern`, `date`, `money`, `python`, `database`, `library`, a kind given in `fail with … as …`, or `failure` for the rest.
 A failure can also carry a snapshot of a declared record:
 
 ```text
@@ -1699,6 +1726,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain fmt FILE` | lays the program out the one standard way: two spaces for each level of the program's real structure, a long sentence's next lines one level deeper, comments with the sentence after them, no spaces at the ends of lines and no runs of empty lines. Words never change. If the Core IR would change, the file is left alone. `--check` only says whether `fmt` is needed (exit code 1) |
 | `plain get FILE` | downloads the packages the program uses and writes `plain.lock` (sections 7.1 and 7.2) |
 | `plain search WORD`, `plain publish FILE …` | the package registry (section 7.2) |
+| `plain profile FILE`, `engc.py profile FILE` | run a Linux console program with cooperative CPU estimates (partial) |
 | `plain build FILE --profile debug`, `plain build FILE --profile release` | native build with a separate output and a report of optimization flags |
 | `plain build FILE --target wasm\|windows` | builds for another platform (section 12.1) |
 | `plain deploy FILE user@host` | builds, installs and checks a site on a systemd server (section 12.2) |
@@ -1822,6 +1850,20 @@ compilers use distinct records. A missing or damaged record causes recompilation
 A cache hit or miss is reported on standard error. Unsafe directory permissions disable
 the feature. Cross-compilation, bundled Zig, debugger sessions and other commands do
 not use it. This is separate from the runtime C object cache.
+
+### Cooperative CPU estimates (experimental, partial)
+
+`plain profile FILE [ARGS...]` and `engc.py profile FILE [ARGS...]` build a temporary native
+Linux console program and execute it with the supplied arguments. Only run code you trust.
+Program output stays on stdout; stderr reports estimated main-thread CPU nanoseconds and sample
+counts for up to 20 hot locations, labelled by source file, line and enclosing function.
+The location table holds 2048 entries. Omitted estimates are combined into one row.
+
+This is not a stack profiler. After a varying number of statement visits, the runtime charges the
+CPU interval to the last observed statement. It also samples around explicit waits and at normal
+exit. Sleeping wall time is excluded, but CPU spent preparing a wait may appear. Short programs,
+long native operations and very small loops can give skewed results. Worker CPU, call stacks
+and inclusive function time are not measured. Other commands and build profiles do not add probes.
 
 ### 12.4 Debug a program
 

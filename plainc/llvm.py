@@ -35,7 +35,7 @@ DB_SOURCES = ["db.c"]
 def is_web(prog):
     return any(isinstance(s, Handler) and isinstance(s.cond, Builtin) and s.cond.name == "web_is" for s in prog)
 
-LLT = {"Maybe": "ptr", "Int": "i64", "Float": "double", "Bool": "i1", "Text": "ptr", "List": "ptr", "Map": "ptr", "Nothing": "void",
+LLT = {"ByteBuffer": "ptr", "Maybe": "ptr", "Int": "i64", "Float": "double", "Bool": "i1", "Text": "ptr", "List": "ptr", "Map": "ptr", "Nothing": "void",
        "Function": "ptr", "Job": "ptr", "Ratio": "ptr"}
 
 with open(os.path.join(RUNTIME_DIR, "declarations.llvm"), encoding="utf-8") as _f:
@@ -113,6 +113,8 @@ class Fn:
 
 class Gen:
     def __init__(self, prog, funcs, types, file):
+        self.profile_line = None
+        self.cpu = False
         self.prog = prog
         self.funcs = funcs
         self.types = types
@@ -229,7 +231,7 @@ class Gen:
             return "false"
         if t.name == "Text":
             return self.string("")
-        if t.name.startswith("Kind:") or t.name in ("Function", "Job", "Maybe"):
+        if t.name.startswith("Kind:") or t.name in ("Function", "Job", "Maybe", "ByteBuffer"):
             return "null"
         if t.name == "Ratio":
             return self.call("ptr", "pl_ratio_from_int", "i64 0")
@@ -627,6 +629,11 @@ class Gen:
         ts = [self.T(a) for a in e.args]
         vs = [self.expr(a, n != "length") for a in e.args]
         a, at = (vs[0], ts[0]) if vs else (None, None)
+        if n in ("buffer_new", "buffer_get", "buffer_set", "buffer_slice"):
+            actual = ", ".join(f"{llt(tp)} {v}" for tp, v in zip(ts, vs))
+            return self.call(llt(t), "pl_" + n, actual)
+        if n in ("graph_copy", "graph_snapshot") and at.name == "ByteBuffer":
+            return a  # immutable backing; byte writes replace the binding
         if n in ("graph_copy", "graph_snapshot"):
             slot = self.to_slot(a, at)
             result = self.call("i64", "pl_graph_copy", f"i64 {slot}, ptr {self.desc(at)}")
@@ -1010,9 +1017,16 @@ class Gen:
                 continue
             line = getattr(s, "line", 0)
             if line:
+                if self.cpu:
+                    file = self.string(s.file or self.file)
+                    function = self.string(self.sig.display if self.sig else "<main>")
+                    wait = isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name == "wait"
+                    self.call("void", "pl_cpu_at", f"ptr {file}, i32 {line}, ptr {function}, i32 {int(wait)}")
                 self.f.emit(f"store i32 {line}, ptr @pl_line")
                 if not self.one_file:
                     self.f.emit(f"store ptr {self.string(os.path.basename(s.file or self.file))}, ptr @pl_file")
+            if line == self.profile_line and (not s.file or s.file == self.file):
+                self.call("void", "pl_profile_snapshot", f"i32 {line}")
             self.stmt(s)
 
     def loop(self, cont, brk, body):
@@ -1076,7 +1090,12 @@ class Gen:
                 lst = self.read_target(s.target)
                 v = self.expr(s.expr)
                 el = t.args[0]
-                self.call("void", "pl_list_add", f"ptr {lst}, i64 {self.to_slot(self.conv(v, vt, el), el)}")
+                value = self.to_slot(self.conv(v, vt, el), el)
+                if self.profile_line:
+                    source = self.string(os.path.basename(s.file or self.file))
+                    self.call("void", "pl_profile_add", f"ptr {lst}, i64 {value}, ptr {source}, i32 {s.line}")
+                else:
+                    self.call("void", "pl_list_add", f"ptr {lst}, i64 {value}")
                 return
             if s.kind == "text" and isinstance(s.target, Var):     # grows in place while nothing else holds it
                 v = self.expr(s.expr, False)
@@ -1449,6 +1468,8 @@ class Gen:
             or is_web(self.prog)
         self.sig = None
         f.emit("call void @pl_init(i32 %argc, ptr %argv)")
+        if self.cpu:
+            f.emit("call void @pl_cpu_start()")
         kinds = list(self.types.kinds.by_name.values()) if self.types.kinds else []
         if kinds:
             rows = []
@@ -1583,6 +1604,8 @@ class Gen:
             enc = "".join(chr(b) if 32 <= b < 127 and chr(b) not in '"\\' else f"\\{b:02X}" for b in data)
             out.append(f'{g} = private unnamed_addr constant [{len(data)} x i8] c"{enc}"')
         out += self.extra
+        if self.cpu:
+            out += ["declare void @pl_cpu_start()", "declare void @pl_cpu_at(ptr, i32, ptr, i32)"]
         out += ["", DECLS] + list(self.cdecls.values()) + [""] + fns + [main, "",
                                                                      "!0 = !{!\"branch_weights\", i32 2000, i32 1}", ""]
         return "\n".join(out)
@@ -1651,7 +1674,7 @@ def native_flags(profile=None):
     """Ordered application, runtime and extra link flags. Keep the legacy release defaults."""
     if profile == "debug":
         return ["-O0", "-g"], ["-O0", "-g"], []
-    if profile not in (None, "release"):
+    if profile not in (None, "release", "cpu"):
         raise ValueError("Unknown build profile")
     return ["-O3", *LTO[:1]], ["-O2", *LTO[:1]], LTO[1:]
 
@@ -1661,8 +1684,12 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None)
     sources = CORE_SOURCES + (NET_SOURCES if net or bot or web else []) + (WEB_SOURCES if web else
                                                                          BOT_SOURCES if bot else []) + \
         (DB_SOURCES if db else []) + (["python.c"] if py else [])
+    if profile == "cpu":
+        sources.append("cpu_profile.c")
     h = hashlib.sha256()
     for name in sorted(os.listdir(RUNTIME_DIR)):
+        if name == "cpu_profile.c" and profile != "cpu":
+            continue
         if name.endswith((".c", ".h")):
             with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
                 h.update(name.encode() + f.read())
@@ -1779,9 +1806,23 @@ def build_windows(ir, output):
 
 
 def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli=False):
-    if profile and (target or sys.platform == "win32"):
+    if profile and profile != "cpu" and (target or sys.platform == "win32"):
         raise EngError("Profiles need a native build on a non-Windows host.", 0, file)
-    ir = emit(prog, funcs, types, file)
+    gen = Gen(prog, funcs, types, file)
+    point = os.environ.get("PLAIN_LIST_PROFILE_LINE")
+    if profile == "cpu":
+        if not sys.platform.startswith("linux") or target or is_web(prog) or is_bot(prog):
+            raise EngError("CPU profiling requires a native Linux console program.", 0, file)
+        if point:
+            raise EngError("Use only one profiler at a time.", 0, file)
+        gen.cpu = True
+    if point and not target:
+        if not sys.platform.startswith("linux") or not point.isascii() or not point.isdigit() or len(point) > 9 or not int(point):
+            raise EngError("List profiling needs a positive Linux source line (1 to 999999999).")
+        gen.profile_line = int(point)
+        gen.cdecls["pl_profile_snapshot"] = "declare void @pl_profile_snapshot(i32)"
+        gen.cdecls["pl_profile_add"] = "declare void @pl_profile_add(ptr, i64, ptr, i32)"
+    ir = gen.module()
     if target:
         return build_for(ir, target, output)
     bot = is_bot(prog)
@@ -1804,6 +1845,6 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
             ll = application_input(ll, funcs.modules.cache_sources, profile, (app_flags, runtime_flags, link_flags), objs)
         subprocess.run(["clang", *app_flags, *link_flags, "-Wno-override-module", ll] +
                        objs + ["-o", output] + libs, check=True)
-        if profile:
+        if profile and profile != "cpu":
             print(f"profile {profile}: app {' '.join(app_flags)}; runtime {' '.join(runtime_flags)}; "
                   f"link {' '.join(link_flags) or 'default'}", file=sys.stderr)

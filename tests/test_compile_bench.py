@@ -55,6 +55,30 @@ else:
             self.assertEqual(len({r["sha256"] for r in rows[:3]}), 1)
             self.assertNotEqual(rows[2]["sha256"], rows[3]["sha256"])
 
+    def test_explicit_profile_and_private_application_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "plain"
+            fake.write_text('''#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+if sys.argv[1] == "--version":
+    sys.exit(0)
+cache = Path(os.environ["PLAIN_OBJECT_CACHE"])
+assert cache.is_dir() and cache.stat().st_mode & 0o777 == 0o700
+if sys.argv[1] == "check":
+    assert sys.argv[2:] == ["big.eng"]
+else:
+    assert sys.argv[2:] == ["big.eng", "--profile", "debug"]
+    (cache / "marker").touch()
+''', encoding="utf-8")
+            fake.chmod(0o700)
+            output = Path(tmp) / "result.json"
+            self.assertEqual(measure.benchmark(fake, 2, 2026, 10, output, "debug", True), 0)
+            report = json.loads(output.read_bytes())
+            self.assertEqual(report["profile"], "debug")
+            self.assertTrue(report["application_cache"])
+            self.assertNotIn(tmp, output.read_text(encoding="utf-8"))
+
     def test_failure_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "plain"

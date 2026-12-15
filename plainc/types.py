@@ -49,6 +49,7 @@ class Con:
         return self.name + (f"[{', '.join(map(repr, self.args))}]" if self.args else "")
 
 
+BUFFER = Con("ByteBuffer")
 INT, FLOAT, TEXT, BOOL, NOTHING = Con("Int"), Con("Float"), Con("Text"), Con("Bool"), Con("Nothing")
 SECRET = Con("Secret")
 # what dates and times take: the date first, then a count or a second text
@@ -160,6 +161,8 @@ def words(t, plural=False):
             settled = settle_cands(t.cands)
             return words(settled, plural) if settled else ("things" if plural else "something")
         return "things" if plural else "something"
+    if t.name == "ByteBuffer":
+        return "byte buffers" if plural else "a byte buffer"
     if t.name == "Int":
         return "whole numbers" if plural else "a whole number"
     if t.name == "Float":
@@ -355,6 +358,7 @@ class Checker:
         self.func = None
         self.in_handler = False
         self.site = True
+        self.has_buffers = False
         self.in_job = False       # every 5 minutes, …: no visitor, no request
         self.loops = 0
         self.direct_bot = set()   # functions that use bot words themselves
@@ -1025,6 +1029,14 @@ class Checker:
         a0 = ts[0] if ts else None
         sub = english(args[0], False) if args else ""
         num_msg = lambda: f'"{english(e)}" needs a number, but "{sub}" is {words(a0)}.'
+        if n in ("buffer_new", "buffer_get", "buffer_slice", "buffer_set"):
+            self.has_buffers = True
+            for i, t in enumerate(ts):
+                if i == 0 and n != "buffer_new":
+                    self.eq(t, BUFFER, "This operation needs a byte buffer.")
+                else:
+                    self.eq(t, INT, "Byte buffer sizes, positions and values must be whole numbers.")
+            return INT if n == "buffer_get" else BUFFER
         if n in ("graph_copy", "graph_snapshot"):
             return a0
         if n == "length":
@@ -1828,7 +1840,7 @@ def check_snapshots(prog):
 
     def readable(e):
         return (not mentions(e) or path(e) or
-                (isinstance(e, Builtin) and e.name == "length" and path(e.args[0])))
+                (isinstance(e, Builtin) and e.name in ("length", "buffer_get", "buffer_slice") and path(e.args[0]) and not any(mentions(a) for a in e.args[1:])))
 
     for s in walk_stmts(prog):
         if not any(mentions(e) for e in stmt_exprs(s)):
@@ -1843,10 +1855,30 @@ def check_snapshots(prog):
             if declared or not mentions(s.target):
                 if isinstance(expr, Builtin) and expr.name in ("graph_copy", "graph_snapshot") and readable(expr.args[0]):
                     continue
-                if isinstance(expr, Builtin) and expr.name == "length" and readable(expr):
+                if isinstance(expr, Builtin) and expr.name in ("length", "buffer_get", "buffer_slice") and readable(expr):
                     continue
         raise EngError("A snapshot is read-only. Use set (copy) with a new name before changing or passing it.",
                        s.line, s.file)
+
+
+def check_buffers(prog):
+    """Only standalone byte values: never pass a byte pointer to generic storage or formatting."""
+    from .core import is_as_one
+    storage = any(isinstance(s, Persist) or is_as_one(s) for s in walk_stmts(prog))
+    for s in walk_stmts(prog):
+        nodes = [x for e in stmt_exprs(s) for x in walk_expr(e)]
+        buffers = [x for x in nodes if getattr(con(getattr(x, "ty", None)), "name", None) == "ByteBuffer"]
+        if not buffers:
+            continue
+        allowed = set()
+        if isinstance(s, Assign) and isinstance(s.target, Var) and s.target.scope != "user":
+            allowed.update([id(s.target), id(s.expr)])
+        for x in nodes:
+            if isinstance(x, Builtin) and x.name in ("buffer_get", "buffer_set", "buffer_slice", "graph_copy", "graph_snapshot"):
+                allowed.add(id(x.args[0]))
+        if storage or any(id(x) not in allowed or not isinstance(x, (Var, Builtin)) for x in buffers):
+            raise EngError("Keep byte buffers in standalone names without persistence. Read individual bytes instead.",
+                           s.line, s.file)
 
 
 def check_graph_copies(prog, checker):
@@ -1866,7 +1898,7 @@ def check_graph_copies(prog, checker):
 
     for s in walk_stmts(prog):
         if isinstance(s, Assign) and isinstance(s.expr, Builtin) and s.expr.name in ("graph_copy", "graph_snapshot"):
-            if not safe(deep(s.expr.ty), set()):
+            if deep(s.expr.ty).name != "ByteBuffer" and not safe(deep(s.expr.ty), set()):
                 raise EngError("A copy can only contain data, not functions, jobs or handles.", s.line, s.file)
 
 
@@ -1915,6 +1947,8 @@ def check(prog, funcs):
     # backends see one function per generic use, with known types
     prog[:] = [s for s in prog if not (isinstance(s, FuncDef) and s.sig.name in generic)] + \
         [FuncDef(i) for i in c.instances]
+    if c.has_buffers:
+        check_buffers(prog)
     check_graph_copies(prog, c)
     check_snapshots(prog)
     from .api import openapi

@@ -54,6 +54,7 @@ int32_t pl_secret_eq(const char *a, const char *b);
 void buf_put(Buf *b, const char *s, size_t n);
 void buf_putc(Buf *b, char c);
 void buf_puts(Buf *b, const char *s);
+void pl_job_queue_metrics(Buf *out);
 char *buf_take(Buf *b);
 void buf_piece(Buf *b, const char *s);
 const char *pl_format(Buf *b, int64_t v, const char *desc);

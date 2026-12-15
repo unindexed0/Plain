@@ -78,3 +78,10 @@ minutes and substantial RAM. Compare results only on similar machines.
 The manual workflow is separate from ordinary push and pull-request tests.
 For local harness checks without building a compiler, run
 `python3 -m unittest discover -s tests -p test_compile_bench.py`.
+
+To compare the new profiles or measure the application object cache, use
+`--profile debug` or `--profile release`, optionally with `--application-cache`.
+Each application-cache run starts with its own empty private directory, reused
+across its three builds. The ordinary run clears any ambient application-cache
+setting. The report keeps these settings separate; do not compare Debug and
+Release as equivalent workloads.

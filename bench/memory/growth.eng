@@ -1,0 +1,11 @@
+to find the count for a limit
+  set scratch to an empty list.
+  for every i from 1 to limit, add i to scratch.
+  give back the number of items in scratch.
+that's all.
+set saved to an empty list.
+for every n from 1 to 4096, add n to saved.
+repeat 64 times
+  say the count for 1024.
+that's all.
+say the number of items in saved.

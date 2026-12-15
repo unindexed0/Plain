@@ -221,6 +221,7 @@ pub struct Checker {
     func: Option<Sig>,
     in_handler: bool,
     site: bool,
+    has_buffers: bool,
     in_job: bool, // every 5 minutes, …: no visitor, no request
     loops: u32,
     direct_bot: HashSet<String>,
@@ -282,6 +283,7 @@ impl Checker {
             func: None,
             in_handler: false,
             site: true,
+            has_buffers: false,
             in_job: false,
             loops: 0,
             direct_bot: HashSet::new(),
@@ -554,6 +556,7 @@ impl Checker {
         };
         let p = |a: &str, b: &str| if plural { a.to_string() } else { b.to_string() };
         match c.name.as_str() {
+            "ByteBuffer" => p("byte buffers", "a byte buffer"),
             "Int" => p("whole numbers", "a whole number"),
             "Float" => p("decimal numbers", "a decimal number"),
             "Ratio" => p("exact numbers", "an exact number"),
@@ -1873,6 +1876,17 @@ impl Checker {
             Rc::new(move |c| format!("\"{}\" needs text, but \"{}\" is {}.", en(&e), sub, c.words(&a0, false)))
         };
         match n {
+            "buffer_new" | "buffer_get" | "buffer_slice" | "buffer_set" => {
+                self.has_buffers = true;
+                for (i, t) in ts.iter().enumerate() {
+                    if i == 0 && n != "buffer_new" {
+                        self.eq(t, &mk("ByteBuffer", vec![]), m("This operation needs a byte buffer."))?;
+                    } else {
+                        self.eq(t, &int(), m("Byte buffer sizes, positions and values must be whole numbers."))?;
+                    }
+                }
+                Ok(if n == "buffer_get" { int() } else { mk("ByteBuffer", vec![]) })
+            }
             "graph_copy" | "graph_snapshot" => Ok(a0),
             "length" => {
                 let sub = sub.clone();
@@ -3281,7 +3295,7 @@ fn check_snapshots(prog: &[S]) -> Res<()> {
     }
     fn readable(e: &E, frozen: &Frozen) -> bool {
         !mentions(e, frozen) || path(e, frozen)
-            || matches!(&e.k, Ex::Builtin(n, xs) if n == "length" && path(&xs[0], frozen))
+            || matches!(&e.k, Ex::Builtin(n, xs) if matches!(n.as_str(), "length" | "buffer_get" | "buffer_slice") && path(&xs[0], frozen) && !xs[1..].iter().any(|a| mentions(a, frozen)))
     }
     let mut frozen = Frozen::new();
     let mut all = vec![];
@@ -3329,7 +3343,7 @@ fn check_snapshots(prog: &[S]) -> Res<()> {
                         if matches!(n.as_str(), "graph_copy" | "graph_snapshot") && readable(&xs[0], &frozen) {
                             continue;
                         }
-                        if n == "length" && readable(expr, &frozen) {
+                        if matches!(n.as_str(), "length" | "buffer_get" | "buffer_slice") && readable(expr, &frozen) {
                             continue;
                         }
                     }
@@ -3337,6 +3351,39 @@ fn check_snapshots(prog: &[S]) -> Res<()> {
             }
         }
         return Err(EngError::new("A snapshot is read-only. Use set (copy) with a new name before changing or passing it.", s.line, &s.file));
+    }
+    Ok(())
+}
+
+fn check_buffers(prog: &[S], c: &Checker) -> Res<()> {
+    let all = walk(prog);
+    let storage = all.iter().any(|s| matches!(s.k, St::Persist(_)) || is_as_one(s));
+    for s in all {
+        let mut nodes = vec![];
+        for e in stmt_exprs(&s) {
+            walk_expr(&e, &mut nodes);
+        }
+        let mut allowed = HashSet::new();
+        if let St::Assign { target, expr } = &s.k {
+            if matches!(&target.k, Ex::Var(v) if v.scope != "user") {
+                allowed.insert(target.id);
+                allowed.insert(expr.id);
+            }
+        }
+        for x in &nodes {
+            if let Ex::Builtin(n, args) = &x.k {
+                if matches!(n.as_str(), "buffer_get" | "buffer_set" | "buffer_slice" | "graph_copy" | "graph_snapshot") {
+                    allowed.insert(args[0].id);
+                }
+            }
+        }
+        for x in nodes {
+            if c.types.get(&x.id).and_then(|t| c.con(t)).is_some_and(|t| t.name == "ByteBuffer")
+                && (storage || !allowed.contains(&x.id) || !matches!(x.k, Ex::Var(_) | Ex::Builtin(..)))
+            {
+                return Err(EngError::new("Keep byte buffers in standalone names without persistence. Read individual bytes instead.", s.line, &s.file));
+            }
+        }
     }
     Ok(())
 }
@@ -3364,7 +3411,7 @@ fn check_graph_copies(prog: &[S], c: &Checker) -> Res<()> {
     walk_stmts(prog, true, &mut all);
     for s in all {
         if let St::Assign { expr, .. } = &s.k {
-            if matches!(&expr.k, Ex::Builtin(n, _) if n == "graph_copy" || n == "graph_snapshot") && !safe(&c.deep(&c.ty(expr)), c, &mut HashSet::new()) {
+            if matches!(&expr.k, Ex::Builtin(n, _) if n == "graph_copy" || n == "graph_snapshot") && c.deep(&c.ty(expr)).name() != "ByteBuffer" && !safe(&c.deep(&c.ty(expr)), c, &mut HashSet::new()) {
                 return Err(EngError::new("A copy can only contain data, not functions, jobs or handles.", s.line, &s.file));
             }
         }
@@ -3449,6 +3496,9 @@ pub fn check(prog: &mut Vec<S>, funcs: &Funcs) -> Res<Types> {
     prog.retain(|s| !matches!(&s.k, St::FuncDef(sig) if generic.contains(&sig.name)));
     for i in &c.instances {
         prog.push(Rc::new(Stmt { line: 0, file: String::new(), k: St::FuncDef(i.clone()) }));
+    }
+    if c.has_buffers {
+        check_buffers(prog, &c)?;
     }
     check_graph_copies(prog, &c)?;
     check_snapshots(prog)?;

@@ -1,0 +1,12 @@
+set data to a byte buffer of size 3.
+set byte 1 of data to 0.
+set byte 2 of data to 128.
+set byte 3 of data to 255.
+say byte 1 of data.
+say byte 2 of data.
+say byte 3 of data.
+set part to bytes 2 to 3 of data.
+set byte 1 of part to 7.
+say byte 1 of part.
+say byte 2 of data.
+try to say byte 4 of data, and if that fails, say the error kind.

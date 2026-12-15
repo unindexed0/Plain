@@ -1,0 +1,9 @@
+to find the checksum of a limit
+  set acc to 1.
+  for every n from 1 to limit
+    set acc to the remainder of ((acc times 48271) plus n) divided by 2147483647.
+  that's all.
+  give back acc.
+that's all.
+say the checksum of 5000000.
+wait 300 milliseconds.

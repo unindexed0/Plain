@@ -274,6 +274,7 @@ static void show_metrics(void) {
              (unsigned long long)jobs_run, (unsigned long long)jobs_failed, watching, rules_busy);
     buf_puts(&page, text);
     pthread_mutex_unlock(&metrics_lock);
+    pl_job_queue_metrics(&page);
 }
 
 char *pl_html(const char *s);

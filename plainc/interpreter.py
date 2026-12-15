@@ -89,7 +89,7 @@ def zero(t):
         return {}
     if t.name == "Ratio":
         return Fraction(0)
-    return {"Int": 0, "Float": 0.0, "Text": "", "Bool": False}.get(t.name)
+    return {"Int": 0, "Float": 0.0, "Text": "", "Bool": False, "ByteBuffer": b""}.get(t.name)
 
 
 def coerce(v, t):
@@ -551,6 +551,22 @@ class Interpreter:
         n = e.name
         args = [self.ev(a) for a in e.args]
         a = args[0] if args else None
+        if n == "buffer_new":
+            if not 0 <= a <= 1048576:
+                self.fail_as("buffer", "A byte buffer size must be from 0 to 1048576.")
+            return bytes(a)
+        if n in ("buffer_get", "buffer_set", "buffer_slice"):
+            i = args[1]
+            end = args[2] if n == "buffer_slice" else i
+            if not 1 <= i <= end <= len(a):
+                self.fail_as("buffer", "That position is outside the byte buffer.")
+            if n == "buffer_get":
+                return a[i - 1]
+            if n == "buffer_slice":
+                return a[i - 1:end]
+            if not 0 <= args[2] <= 255:
+                self.fail_as("buffer", "A byte must be from 0 to 255.")
+            return a[:i - 1] + bytes([args[2]]) + a[i:]
         if n in ("graph_copy", "graph_snapshot"):
             return deepcopy(a)
         if n == "length":

@@ -59,3 +59,16 @@ buffer on the stack.
 
 How long the compilers take to check programs of 3,000 to 34,000 lines is in
 [compile/README.md](compile/README.md): `plain check` reads 34,000 lines in 1.6 seconds.
+
+## Cooperative CPU probe (separate from the speed suite)
+
+On Linux, run `plain profile bench/cpu-profile.eng` or `python3 engc.py profile bench/cpu-profile.eng`.
+The checksum of five million iterations should be `207808717`. Line 4 is the hot statement.
+Compare this file with a copy that omits the last line. The extra 300 ms of wall-clock sleep
+should barely affect reported CPU. The profiler covers the main thread, not native stacks.
+
+In a Linux x86-64 run with Clang 19.1.7 and release-equivalent flags, the median CPU cost of
+seven alternating runs of the prebuilt checksum binaries was 31.984 ms without probes and
+37.136 ms with probes (about 16% overhead). With the wait added, profiled process CPU was
+37.514 ms. The internal clock reported 35.126 and 35.858 ms respectively, excluding startup
+and reporting. Re-measure on the target system rather than assuming this overhead is universal.

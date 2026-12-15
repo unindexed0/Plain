@@ -1,0 +1,12 @@
+use "library.eng".
+a reading has a score (number).
+set address to "http://127.0.0.1:PORT/items".
+fetch address into initial.
+set payload to a new reading with score (the square of 3).
+send payload to address and remember the reply as receipt.
+fetch address into result.
+test "Local library round trip"
+  expect initial to be "[]".
+  expect the number at the path "score" in receipt to be 9.
+  expect the number at the path "1.score" in result to be 9.
+that's all.

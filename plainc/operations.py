@@ -72,7 +72,10 @@ class Operations:
                      "# TYPE plain_jobs_total counter", f"plain_jobs_total {self.jobs}",
                      "# TYPE plain_jobs_failed_total counter", f"plain_jobs_failed_total {self.failed}",
                      "# TYPE plain_live_watchers gauge", f"plain_live_watchers {self.watchers}",
-                     "# TYPE plain_rule_threads_busy gauge", f"plain_rule_threads_busy {self.busy}"]
+                     "# TYPE plain_rule_threads_busy gauge", f"plain_rule_threads_busy {self.busy}",
+                     # The interpreter runs background work immediately; nothing waits.
+                     "# TYPE plain_background_queue_length gauge", "plain_background_queue_length 0",
+                     "# TYPE plain_background_rejections_total counter", "plain_background_rejections_total 0"]
             return "\n".join(rows) + "\n"
 
 

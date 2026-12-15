@@ -208,3 +208,44 @@ int64_t pl_list_extreme(List *l, const char *desc, int32_t largest) {
     }
     return best;
 }
+
+/* Fixed-size byte values, distinct from lists and NUL-terminated text.
+ * Published values are immutable: a write creates a replacement after checking it. */
+typedef struct {
+    int64_t len;
+    unsigned char *data;
+} ByteBuffer;
+
+ByteBuffer *pl_buffer_new(int64_t n) {
+    if (n < 0 || n > 1048576) pl_fail_kind("buffer", "A byte buffer size must be from 0 to 1048576.");
+    ByteBuffer *b = pl_alloc(sizeof *b);
+    b->len = n;
+    b->data = (unsigned char *)pl_alloc_text((size_t)n);
+    memset(b->data, 0, (size_t)n);
+    return b;
+}
+
+static void buffer_bounds(const ByteBuffer *b, int64_t first, int64_t last) {
+    if (!b || first < 1 || first > last || last > b->len)
+        pl_fail_kind("buffer", "That position is outside the byte buffer.");
+}
+
+int64_t pl_buffer_get(const ByteBuffer *b, int64_t i) {
+    buffer_bounds(b, i, i);
+    return b->data[i - 1];
+}
+
+ByteBuffer *pl_buffer_slice(const ByteBuffer *b, int64_t first, int64_t last) {
+    buffer_bounds(b, first, last);
+    ByteBuffer *part = pl_buffer_new(last - first + 1);
+    memcpy(part->data, b->data + (first - 1), (size_t)part->len);
+    return part;
+}
+
+ByteBuffer *pl_buffer_set(const ByteBuffer *b, int64_t i, int64_t value) {
+    buffer_bounds(b, i, i);
+    if (value < 0 || value > 255) pl_fail_kind("buffer", "A byte must be from 0 to 255.");
+    ByteBuffer *copy = pl_buffer_slice(b, 1, b->len);
+    copy->data[i - 1] = (unsigned char)value;
+    return copy;
+}

@@ -71,12 +71,13 @@ def version(command, pattern, env):
     return match.group(1) if match else None
 
 
-def benchmark(plain, parts, seed, timeout, output):
+def benchmark(plain, parts, seed, timeout, output, profile=None, application_cache=False):
     plain = plain.resolve(strict=True)
     env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
+    env.pop("PLAIN_OBJECT_CACHE", None)
     original, edited, line = inputs(parts, seed)
     report = {
-        "schema": 1, "parts": parts, "seed": seed, "edit_line": line, "timeout_seconds": timeout,
+        "schema": 1, "profile": profile or "default", "application_cache": application_cache, "parts": parts, "seed": seed, "edit_line": line, "timeout_seconds": timeout,
         "generator_sha256": digest((HERE / "make_big.py").read_bytes()),
         "machine": {"os": "Linux", "arch": platform.machine(), "cpu_count": len(os.sched_getaffinity(0)),
                     "python": platform.python_version()},
@@ -90,6 +91,10 @@ def benchmark(plain, parts, seed, timeout, output):
         work = Path(temp).resolve()
         source = work / "big.eng"
         source.write_bytes(original)
+        if application_cache:
+            objects = work / "application-objects"
+            objects.mkdir(mode=0o700)
+            env["PLAIN_OBJECT_CACHE"] = str(objects)
         for name in SCENARIOS:
             cache = work / ("checking" if name == "check" else "building")
             cache.mkdir(exist_ok=True)
@@ -97,6 +102,8 @@ def benchmark(plain, parts, seed, timeout, output):
             if name == "edited_build":
                 source.write_bytes(data)
             cmd = [plain, "check" if name == "check" else "build", source.name]
+            if profile and name != "check":
+                cmd.extend(("--profile", profile))
             row = measure(cmd, work, dict(env, TMPDIR=str(cache)), timeout)
             row.update(name=name, lines=data.count(b"\n"), bytes=len(data), sha256=digest(data))
             report["scenarios"].append(row)
@@ -112,6 +119,8 @@ def main():
     parser.add_argument("--parts", type=int, default=2)
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--timeout", type=int, default=300, help="seconds per invocation")
+    parser.add_argument("--profile", choices=("debug", "release"), help="native build profile")
+    parser.add_argument("--application-cache", action="store_true", help="enable a fresh private application object cache")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):
@@ -120,7 +129,8 @@ def main():
         parser.error("use 1..10000 parts and 1..3600 seconds")
     if args.output.exists():
         parser.error("choose a new report file")
-    return benchmark(args.plain, args.parts, args.seed, args.timeout, args.output)
+    return benchmark(args.plain, args.parts, args.seed, args.timeout, args.output,
+                     args.profile, args.application_cache)
 
 
 if __name__ == "__main__":

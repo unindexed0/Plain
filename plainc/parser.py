@@ -1762,6 +1762,16 @@ class Parser:
             return self.background_values(toks)
         res = []
         n = len(toks)
+        # Contextual phrases: byte, bytes and buffer remain ordinary names.
+        if n >= 5 and all(is_word(t, w) for t, w in zip(toks, ("byte", "buffer", "of", "size"))):
+            res += [Builtin("buffer_new", [size]) for size in self.expr_full(toks[4:])]
+        if (n in (4, 6) and is_word(toks[-2], "of") and toks[-1].kind == "WORD"
+                and self.scope_of(toks[-1].value) is not None):
+            if n == 4 and is_word(toks[0], "byte"):
+                res += [Builtin("buffer_get", [self.make_var(toks[-1].value), i]) for i in self.expr_full(toks[1:2])]
+            if n == 6 and is_word(toks[0], "bytes") and toks[2].kind == "TO":
+                res += [Builtin("buffer_slice", [self.make_var(toks[-1].value), a, b])
+                        for a in self.expr_full(toks[1:2]) for b in self.expr_full(toks[3:4])]
         where = [p for p in top_positions(toks, ("WHERE",))]
         # every book in the books where the year of book is more than 1960
         if n > 5 and is_word(toks[0], "every", "each") and toks[1].kind == "WORD" and is_word(toks[2], "in") and where:
@@ -2269,6 +2279,13 @@ class Parser:
             for target in self.targets(toks[:pos]):
                 if pos + 1 < len(toks):
                     cands += [(target, v) for v in unique(self.value_cands(toks[pos + 1:]))]
+        if (not cands and sep == "TO" and len(toks) >= 6 and is_word(toks[0], "byte")
+                and is_word(toks[2], "of") and toks[3].kind == "WORD" and toks[4].kind == "TO"
+                and self.scope_of(toks[3].value) is not None):
+            index = self.value(toks[1:2])
+            value = self.value(toks[5:])
+            var = self.make_var(toks[3].value)
+            return self.at(Assign(var, Builtin("buffer_set", [var, index, value])))
         if not cands:
             if sep == "TO":
                 head = toks[:top_positions(toks, ("TO",))[0]] if top_positions(toks, ("TO",)) else toks

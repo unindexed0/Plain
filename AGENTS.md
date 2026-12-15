@@ -24,6 +24,9 @@ Check again after a write through an alias. Ordinary checking keeps legacy behav
 
 Only in a locked package, use `use template "welcome someone" for "greet someone".` to offer an alternate phrase for an ordinary command defined there. Keep parameter names and order. Import the package directly in each file that uses the phrase. Do not modify the global lexicon.
 
+For a trusted Linux console program, `plain profile FILE` gives partial, cooperative main-thread
+CPU estimates on stderr. Use the hot lines as leads, not exact timings or inclusive stack costs.
+
 ## How to work
 
 1. Write the program.
@@ -169,6 +172,11 @@ Lists start at item 1. A comma before the last `and` is fine (`"Ana", "Bob", and
 
 Use `say how many orders are overdue.` as a whole sentence when `orders` is a list and
 `overdue` is a defined adjective. See `examples/count_orders.eng`.
+
+For raw bytes use a standalone value: `set data to a byte buffer of size 3.`
+Write `set byte 2 of data to 128.` and read `say byte 2 of data.` The positions
+are 1-based, slices are inclusive, and invalid positions raise `buffer`.
+See `examples/byte_buffer.eng`. This is not Unicode text or a list.
 
 ## Your own commands and functions
 

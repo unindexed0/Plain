@@ -119,7 +119,9 @@ struct Gen<'a> {
     kinds: Vec<i32>,                  // what each rule of a site may change (core::rule_kinds)
     temps: Vec<(String, String, Ty)>, // each request's own names: locals of the rules
     temp_names: HashSet<String>,
+    profile_line: Option<u32>,
     debug: Option<Vec<(String, String)>>,
+    cpu: bool,
 }
 
 impl<'a> Gen<'a> {
@@ -163,7 +165,9 @@ impl<'a> Gen<'a> {
             kinds,
             temps,
             temp_names,
+            profile_line: None,
             debug: None,
+            cpu: false,
         };
         g.main_locals = g.private_globals();
         g
@@ -374,7 +378,7 @@ impl<'a> Gen<'a> {
             "Text" => self.string(""),
             n if n.starts_with("Kind:") => "null".into(),
             n if n.starts_with("Money:") => "0".into(),
-            "Function" | "Job" | "Maybe" => "null".into(),
+            "Function" | "Job" | "Maybe" | "ByteBuffer" => "null".into(),
             "Ratio" => self.call("ptr", "pl_ratio_from_int", "i64 0"),
             "List" => {
                 let d = self.desc(t.arg(0));
@@ -1033,6 +1037,11 @@ impl<'a> Gen<'a> {
         let fl = float();
         let n = if n == "chart_value" { "thousands" } else { n }; // a chart's value is written with thousands separators
         Ok(match n {
+            "buffer_new" | "buffer_get" | "buffer_set" | "buffer_slice" => {
+                let actual = ts.iter().zip(&vs).map(|(tp, v)| format!("{} {}", llt(tp), v)).collect::<Vec<_>>().join(", ");
+                self.call(llt(t), &format!("pl_{}", n), &actual)
+            }
+            "graph_copy" | "graph_snapshot" if atn == "ByteBuffer" => a,
             "graph_copy" | "graph_snapshot" => {
                 let slot = self.to_slot(a, t);
                 let desc = self.desc(t);
@@ -1544,6 +1553,14 @@ impl<'a> Gen<'a> {
                 continue;
             }
             if s.line > 0 {
+                if self.cpu {
+                    let path = if s.file.is_empty() { self.file.clone() } else { s.file.clone() };
+                    let file = self.string(&path);
+                    let display = self.sig.as_ref().map(|s| s.display.clone()).unwrap_or_else(|| "<main>".into());
+                    let function = self.string(&display);
+                    let wait = matches!(&s.k, St::Eval(e) if matches!(&e.k, Ex::Builtin(n, _) if n == "wait"));
+                    self.call("void", "pl_cpu_at", &format!("ptr {file}, i32 {}, ptr {function}, i32 {}", s.line, i32::from(wait)));
+                }
                 self.emit(format!("store i32 {}, ptr @pl_line", s.line));
                 if !self.one_file {
                     let f = basename(if s.file.is_empty() { &self.file } else { &s.file });
@@ -1556,6 +1573,9 @@ impl<'a> Gen<'a> {
                     let ours = s.file.is_empty() || s.file == self.file;
                     self.call("void", "pl_debug_at", &format!("i32 {}, ptr {file}, i32 {}", s.line, i32::from(ours)));
                 }
+            }
+            if self.profile_line == Some(s.line) && (s.file.is_empty() || s.file == self.file) {
+                self.call("void", "pl_profile_snapshot", &format!("i32 {}", s.line));
             }
             self.stmt(s)?;
         }
@@ -1655,7 +1675,13 @@ impl<'a> Gen<'a> {
                     let el = t.arg(0).clone();
                     let v = self.conv(v, &vt, &el);
                     let v = self.to_slot(v, &el);
-                    self.call("void", "pl_list_add", &format!("ptr {}, i64 {}", lst, v));
+                    if self.profile_line.is_some() {
+                        let file = basename(if s.file.is_empty() { &self.file } else { &s.file });
+                        let source = self.string(&file);
+                        self.call("void", "pl_profile_add", &format!("ptr {lst}, i64 {v}, ptr {source}, i32 {}", s.line));
+                    } else {
+                        self.call("void", "pl_list_add", &format!("ptr {}, i64 {}", lst, v));
+                    }
                     return Ok(());
                 }
                 if kind == "text" && target.var().is_some() {
@@ -2180,6 +2206,9 @@ impl<'a> Gen<'a> {
         self.f.volatile = walk(&top).iter().any(|s| matches!(s.k, St::Try { .. })) || is_web(&self.prog);
         self.sig = None;
         self.emit("call void @pl_init(i32 %argc, ptr %argv)");
+        if self.cpu {
+            self.emit("call void @pl_cpu_start()");
+        }
         let kinds: Vec<Kind> = self.types.kinds().values().cloned().collect();
         if !kinds.is_empty() {
             let mut rows = Vec::new();
@@ -2445,6 +2474,10 @@ impl<'a> Gen<'a> {
             out.push(format!("{} = private unnamed_addr constant [{} x i8] c\"{}\"", g, data.len(), enc));
         }
         out.extend(self.extra.iter().cloned());
+        if self.cpu {
+            out.push("declare void @pl_cpu_start()".into());
+            out.push("declare void @pl_cpu_at(ptr, i32, ptr, i32)".into());
+        }
         out.push(String::new());
         out.push(DECLS.trim_end_matches('\n').to_string());
         if self.debug.is_some() {
@@ -2663,14 +2696,18 @@ fn native_flags(tc: &Toolchain, profile: Option<&str>) -> NativeFlags {
 
 fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py: bool, debug: bool,
                    profile: Option<&str>, flags: &NativeFlags) -> Res<Vec<PathBuf>> {
-    let mut parts: Vec<&str> = RUNTIME.iter().flat_map(|(n, s)| [*n, *s]).collect();
+    let mut runtime = RUNTIME.to_vec();
+    if profile == Some("cpu") {
+        runtime.push(("cpu_profile.c", include_str!("../../runtime/cpu_profile.c")));
+    }
+    let mut parts: Vec<&str> = runtime.iter().flat_map(|(n, s)| [*n, *s]).collect();
     parts.push(profile.unwrap_or("default"));
     parts.extend(flags.runtime.iter().copied());
     let key = tc.key();
     parts.push(&key);
     let cache = std::env::temp_dir().join(format!("plain-runtime-rs-{}", hash(&parts)));
     std::fs::create_dir_all(&cache).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
-    for (name, src) in RUNTIME {
+    for (name, src) in runtime {
         let p = cache.join(name);
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -2680,6 +2717,9 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
         }
     }
     let mut sources: Vec<&str> = CORE_SOURCES.to_vec();
+    if profile == Some("cpu") {
+        sources.push("cpu_profile.c");
+    }
     if net || bot || web {
         sources.push("net.c");
     }
@@ -2903,7 +2943,28 @@ pub fn build(prog: &[S], types: &Types, file: &str, output: &Path) -> Res<()> {
 }
 
 pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profile: Option<&str>, cache: Option<&str>) -> Res<()> {
-    let ir = emit(prog, types, file)?;
+    let mut gen = Gen::new(prog, types, file);
+    if profile == Some("cpu") {
+        if !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog) {
+            return Err(EngError::new("CPU profiling requires a native Linux console program.", 0, file));
+        }
+        if std::env::var("PLAIN_LIST_PROFILE_LINE").is_ok_and(|point| !point.is_empty()) {
+            return Err(EngError::new("Use only one profiler at a time.", 0, file));
+        }
+        gen.cpu = true;
+    }
+    if let Ok(point) = std::env::var("PLAIN_LIST_PROFILE_LINE") {
+        if !point.is_empty() {
+            let line = point.parse::<u32>().unwrap_or(0);
+            if !cfg!(target_os = "linux") || !point.bytes().all(|b| b.is_ascii_digit()) || point.len() > 9 || line == 0 {
+                return Err(EngError::new("List profiling needs a positive Linux source line (1 to 999999999).", 0, ""));
+            }
+            gen.profile_line = Some(line);
+            gen.cdecls.insert("pl_profile_snapshot".into(), "declare void @pl_profile_snapshot(i32)".into());
+            gen.cdecls.insert("pl_profile_add".into(), "declare void @pl_profile_add(ptr, i64, ptr, i32)".into());
+        }
+    }
+    let ir = gen.module()?;
     build_native(prog, &ir, output, false, profile, cache)
 }
 
@@ -2979,7 +3040,7 @@ fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Optio
         }
     }
     let r = run(&mut cmd);
-    if let Some(name) = profile.filter(|_| !debug && r.is_ok()) {
+    if let Some(name) = profile.filter(|name| *name != "cpu" && !debug && r.is_ok()) {
         let link = if flags.link.is_empty() { "default".to_owned() } else { flags.link.join(" ") };
         eprintln!("profile {name}: app {}; runtime {}; link {link}", flags.app.join(" "), flags.runtime.join(" "));
     }
