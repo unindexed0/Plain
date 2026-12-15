@@ -49,3 +49,32 @@ class DurableAppTrace(unittest.TestCase):
         self.assertEqual(status, 1, output)
         self.assertIn("I couldn't start the test app over HTTP.", output)
         self.assertEqual(cases, [("Never tapped", None), ("Tapped", None)])
+
+    def test_missing_manifest_terminator_is_incomplete(self):
+        import json
+        import sys
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+        from plainc.app_coverage_trace import read_points
+
+        if not sys.platform.startswith("linux"):
+            self.skipTest("Linux preview only")
+
+        def truncate_manifest(path):
+            trace = Path(path)
+            data = trace.read_bytes()
+            if data.count(b"\n") == 1:  # No hit records in the first scenario.
+                trace.write_bytes(data[:-1])
+            return read_points(path)
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, PLAIN_UNIT_COVERAGE=""):
+            path = Path(directory) / "app.eng"
+            path.write_text(APP, encoding="utf-8")
+            with patch("plainc.app_coverage_trace.read_points", truncate_manifest), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+                status = engc.main(["test", str(path), "--app-coverage"])
+            report = json.loads(errors.getvalue().splitlines()[-1])
+            self.assertFalse(report["complete"], (status, report))
+            self.assertEqual(status, 1)
+            self.assertIsNone(report["cases"][0]["points"])
+            self.assertTrue(any(p["hit"] for p in report["cases"][1]["points"]))

@@ -36,7 +36,10 @@ def read_points(path):
         return file, tuple(span), arm
 
     with Path(path).open(encoding="utf-8") as trace:
-        points = {key(row): False for row in json.loads(trace.readline())}
+        manifest = trace.readline()
+        if not manifest.endswith("\n"):
+            raise ValueError("App coverage trace did not finish the manifest.")
+        points = {key(row): False for row in json.loads(manifest)}
         for line in trace:
             if not line.endswith("\n"):
                 raise ValueError("App coverage trace did not finish a record.")
