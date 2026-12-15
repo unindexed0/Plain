@@ -5,8 +5,18 @@ static int reject_monotonic_clock;
 static int test_condattr_setclock(pthread_condattr_t *attr, clockid_t clock) {
     return reject_monotonic_clock ? EINVAL : pthread_condattr_setclock(attr, clock);
 }
+static _Thread_local struct timespec *controlled_now;
+static int test_clock_gettime(clockid_t clock, struct timespec *out) {
+    if (controlled_now && clock == CLOCK_MONOTONIC) {
+        *out = *controlled_now;
+        return 0;
+    }
+    return clock_gettime(clock, out);
+}
+#define clock_gettime test_clock_gettime
 #define pthread_condattr_setclock test_condattr_setclock
 #include "../runtime/core.c"
+#undef clock_gettime
 #undef pthread_condattr_setclock
 #include <assert.h>
 
@@ -118,8 +128,15 @@ int main(int argc, char **argv) {
     assert(timers == late && timer_count == TIMER_LIMIT - 2 && !queue_waiting);
     assert(retained->done && retained->cancelled && !retained->next && !retained->env);
     assert(middle->done && middle->cancelled && !middle->next && !middle->env);
-    /* No worker can publish late, so simulate a deadline that already passed. */
-    late->wake_at = (struct timespec){0, 0};
+    /* The sole worker is gated. Make two adjacent timers due at exactly
+     * the same instant; one cancellation must publish both under the lock. */
+    BgJob *tied = late->next;
+    struct timespec tick = {1, 0};
+    controlled_now = &tick;
+    late->wake_at = tied->wake_at = (struct timespec){1, 1};
+    resume_due(); /* One nanosecond early. */
+    assert(timers == late && late->next == tied && timer_count == TIMER_LIMIT - 2);
+    assert(!late->done && !late->cancelled && !tied->done && !tied->cancelled);
     pthread_mutex_unlock(&pool_mu);
     for (int i = 0; i < 2; i++) {
         if (setjmp(*(jmp_buf *)pl_try_push()) == 0) {
@@ -128,8 +145,16 @@ int main(int argc, char **argv) {
         }
         assert(!strcmp(error_kind, "cancelled"));
     }
+    tick.tv_nsec++;
     pl_job_cancel(late, "late");
-    assert(late->done && !late->cancelled);
+    controlled_now = NULL;
+    pthread_mutex_lock(&pool_mu);
+    assert(late->done && !late->cancelled && !late->next);
+    assert(tied->done && !tied->cancelled && !tied->next);
+    assert(timer_count == TIMER_LIMIT - 4);
+    pthread_mutex_unlock(&pool_mu);
+    pl_job_cancel(tied, "same deadline");
+    assert(pl_job_wait(tied, "same deadline") == 42);
     assert(pl_job_wait(late, "late") == 42);
     BgJob *queued = pl_job_start_timer(legacy, &value, evaluate, 60000);
     pl_job_cancel(queued, "queued");
