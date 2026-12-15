@@ -1558,3 +1558,75 @@ test "Descending": expect score of 1 to be 6.
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_reverse_preview_covers_only_selected_authored_reverse() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use crate::syntax::split_sentences;
+    use std::collections::BTreeSet;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("reverse-preview");
+    let local = dir.join("local.eng");
+    let main = dir.join("main.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&local, r#"to find score of a number
+  set items to 1 and 2 and 3.
+  say "α". reverse items. if the number is 1, reverse items.
+  set spare to 1 and 2.
+  sort spare from highest to lowest.
+  give back item 1 of items plus item 1 of spare.
+that's all.
+"#).unwrap();
+    let source = r#"use "local.eng".
+test "Ascending": expect score of 0 to be 5.
+test "Descending": expect score of 1 to be 3.
+"#;
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    return_sites::scoped(|| {
+        let probe = "use \"local.eng\".\nsay score of 0.\nset generated to 2 and 1.\nsort generated.\nreverse generated.\n";
+        let ordinary = crate::compile_source(probe, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(probe, file, crate::syntax::LEXICON_JSON, false, Some(2)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let nodes = walk(&traced.prog);
+        assert!(nodes.iter().any(|s| matches!(s.k, St::Sort { .. }) && s.file == file && return_sites::lookup(s).is_none()));
+        assert!(nodes.iter().any(|s| matches!(s.k, St::Reverse(_)) && s.file == file && return_sites::lookup(s).is_none()));
+        let reversals = nodes.into_iter().filter(|s| matches!(s.k, St::Reverse(_))).collect::<Vec<_>>();
+        for nodes in [&reversals, &clone_body(&reversals, "old", "new")] {
+            let spans = nodes.iter().filter_map(|s| {
+                let span = return_sites::lookup(s)?;
+                assert_eq!(s.file, local.to_str().unwrap());
+                Some((span.start, span.end))
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((3, 12), (3, 25)), ((3, 47), (3, 60))]));
+        }
+
+        for (cases, mode, guarded) in [
+            (&cases[..1], llvm::CoveragePreview::Statement, false),
+            (&cases[..], llvm::CoveragePreview::Source, true),
+            (&cases[..], llvm::CoveragePreview::Return, true),
+        ] {
+            let mut capture = None;
+            assert!(run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), mode).unwrap());
+            let points = capture.unwrap();
+            let sort = ("local.eng".into(), (5, 3), (5, 36), llvm::TraceArm::Sort);
+            assert_eq!(points.get(&sort), (!matches!(mode, llvm::CoveragePreview::Return)).then_some(&true));
+            let reversals = points.into_iter().filter_map(|((path, start, end, arm), hit)| {
+                (arm == llvm::TraceArm::Reverse).then(|| {
+                    assert_eq!(path, "local.eng");
+                    ((start, end), hit)
+                })
+            }).collect::<BTreeMap<_, _>>();
+            if matches!(mode, llvm::CoveragePreview::Return) {
+                assert!(reversals.is_empty());
+            } else {
+                assert_eq!(reversals, BTreeMap::from([
+                    (((3, 12), (3, 25)), true), (((3, 47), (3, 60)), guarded),
+                ]));
+            }
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -2084,6 +2084,7 @@ impl<'a> Gen<'a> {
                 }
             }
             St::Reverse(items) => {
+                self.cover_full_statement(s, TraceArm::Reverse);
                 let l = self.expr(items)?;
                 self.call("void", "pl_list_reverse", &format!("ptr {}", l));
             }
@@ -3155,6 +3156,7 @@ pub(crate) enum TraceArm {
     Continue,
     ForRange,
     Sort,
+    Reverse,
 }
 
 #[derive(Clone, Copy)]
@@ -3190,6 +3192,7 @@ impl TraceArm {
             Self::Continue => "continue",
             Self::ForRange => "for_range",
             Self::Sort => "sort",
+            Self::Reverse => "reverse",
         }
     }
 }

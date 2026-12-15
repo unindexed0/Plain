@@ -2063,6 +2063,8 @@ class Parser:
                 kind = "remove"
             elif k == "SORT" and isinstance(node, Sort):
                 kind = "sort"
+            elif k == "REVERSE" and isinstance(node, Reverse):
+                kind = "reverse"
             elif (k == "DOUBLE" and len(toks) == 2 and isinstance(node, Assign)
                   and isinstance(node.target, Var) and isinstance(node.expr, Bin)
                   and node.expr.op == "*" and isinstance(node.expr.right, Num) and node.expr.right.value == 2):

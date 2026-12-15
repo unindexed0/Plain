@@ -3431,7 +3431,8 @@ impl<'a> Parser<'a> {
             && matches!(&statement.k, St::Assign { target, expr } if target.var().is_some()
                 && matches!(&expr.k, Ex::Bin(op, _, amount) if op == "*" && matches!(&amount.k, Ex::Num(2))));
         let authored_sort = k == "SORT" && matches!(statement.k, St::Sort { .. });
-        if authored_print || authored_write || authored_set || authored_remove || authored_read || authored_add || authored_double || authored_sort {
+        let authored_reverse = k == "REVERSE" && matches!(statement.k, St::Reverse(_));
+        if authored_print || authored_write || authored_set || authored_remove || authored_read || authored_add || authored_double || authored_sort || authored_reverse {
             if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
                 use crate::core::return_sites::{record, record_add_candidate, record_double, record_read_file};
                 if authored_read { record_read_file(&statement, span); }
