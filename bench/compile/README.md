@@ -82,6 +82,6 @@ For local harness checks without building a compiler, run
 To compare the new profiles or measure the application object cache, use
 `--profile debug` or `--profile release`, optionally with `--application-cache`.
 Each application-cache run starts with its own empty private directory, reused
-across its three builds. The ordinary run clears any ambient application-cache
-setting. The report keeps these settings separate; do not compare Debug and
+across its three builds. The harness uses system Clang and ignores ambient `PLAIN_HOME`,
+`PLAIN_LIST_PROFILE_LINE` and `PLAIN_OBJECT_CACHE` settings. The report keeps these settings separate; do not compare Debug and
 Release as equivalent workloads.

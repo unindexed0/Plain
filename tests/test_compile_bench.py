@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench/compile"))
 import measure
@@ -31,6 +32,9 @@ if sys.argv[1] == "--version":
     print("plain 0.3.0 (edition 2026) " + os.getcwd())
     sys.exit(0)
 assert os.environ["PLAIN_NO_UPDATE_CHECK"] == "1"
+assert "PLAIN_HOME" not in os.environ
+assert "PLAIN_LIST_PROFILE_LINE" not in os.environ
+assert "PLAIN_OBJECT_CACHE" not in os.environ
 cache = Path(os.environ["TMPDIR"]) / "marker"
 if sys.argv[1] == "check":
     cache.write_text("checking")
@@ -44,7 +48,9 @@ else:
 """, encoding="utf-8")
             fake.chmod(0o700)
             output = Path(tmp) / "result.json"
-            self.assertEqual(measure.benchmark(fake, 2, 2026, 10, output), 0)
+            with patch.dict(os.environ, {"PLAIN_HOME": tmp, "PLAIN_LIST_PROFILE_LINE": "1",
+                                         "PLAIN_OBJECT_CACHE": tmp}):
+                self.assertEqual(measure.benchmark(fake, 2, 2026, 10, output), 0)
             raw = output.read_text(encoding="utf-8")
             self.assertNotIn(tmp, raw)
             self.assertNotIn(os.getcwd(), raw)
