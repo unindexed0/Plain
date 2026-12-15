@@ -34,7 +34,7 @@ class AppTrace(Tracer):
                 elif statements and isinstance(statement, ForEach):
                     arm = "for_each"
                 elif statements and isinstance(statement, While):
-                    arm = "until"
+                    arm = "while" if hasattr(statement, "authored_while") else "until"
                 else:
                     continue
                 span = getattr(statement, f"authored_{arm}", None)

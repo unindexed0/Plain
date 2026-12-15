@@ -1068,9 +1068,7 @@ fn clone_stmt(s: &S, old: &str, new: &str) -> S {
         St::FuncDef(sig) => St::FuncDef(sig.clone()),
     };
     let cloned = Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: s.authored_if.clone(), k });
-    if let Some(span) = return_sites::lookup(s) {
-        return_sites::record(&cloned, span);
-    }
+    return_sites::propagate(s, &cloned);
     cloned
 }
 
@@ -1662,7 +1660,19 @@ pub fn rule_kinds(prog: &[S], temps: &[String]) -> Vec<i32> {
 pub(crate) mod return_sites {
     use super::*;
     use std::{collections::HashMap, rc::Weak};
-    type Sites = HashMap<*const Stmt, (Weak<Stmt>, AuthoredSpan)>;
+    #[derive(Clone, Copy)]
+    pub(crate) enum LoopRole {
+        Until,
+        While,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Site {
+        span: AuthoredSpan,
+        role: Option<LoopRole>,
+    }
+
+    type Sites = HashMap<*const Stmt, (Weak<Stmt>, Site)>;
     thread_local! { static ACTIVE: RefCell<Option<Sites>> = const { RefCell::new(None) }; }
 
     pub fn scoped<T>(f: impl FnOnce() -> T) -> T {
@@ -1674,15 +1684,37 @@ pub(crate) mod return_sites {
         f()
     }
 
-    pub fn record(s: &S, span: AuthoredSpan) {
+    fn bind(s: &S, site: Site) {
         ACTIVE.with_borrow_mut(|active| {
             if let Some(table) = active {
-                table.insert(Rc::as_ptr(s), (Rc::downgrade(s), span));
+                table.insert(Rc::as_ptr(s), (Rc::downgrade(s), site));
             }
         });
     }
 
-    pub fn lookup(s: &S) -> Option<AuthoredSpan> {
+    pub fn record(s: &S, span: AuthoredSpan) {
+        bind(s, Site { span, role: None });
+    }
+
+    pub fn record_loop(s: &S, span: AuthoredSpan, role: LoopRole) {
+        bind(s, Site { span, role: Some(role) });
+    }
+
+    fn site(s: &S) -> Option<Site> {
         ACTIVE.with_borrow(|active| Some(active.as_ref()?.get(&Rc::as_ptr(s))?.1))
+    }
+
+    pub fn propagate(original: &S, cloned: &S) {
+        if let Some(site) = site(original) {
+            bind(cloned, site);
+        }
+    }
+
+    pub fn lookup(s: &S) -> Option<AuthoredSpan> {
+        Some(site(s)?.span)
+    }
+
+    pub fn loop_role(s: &S) -> Option<LoopRole> {
+        site(s)?.role
     }
 }

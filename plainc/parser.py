@@ -1983,12 +1983,16 @@ class Parser:
             return node
         if k in ("IF", "WHILE"):
             cut = next(iter(top_positions(toks, ("COMMA", "THEN"))), None)
-            node = If if k == "IF" else While
-            if cut is None:
-                return self.authored_if(node(self.one_cond(toks[1:])), toks, origins)
             cond = self.one_cond(toks[1:cut])
-            return self.authored_if(node(cond, [self.sentence(strip_commas(toks[cut + 1:]), origins)]),
-                                    toks[:cut], origins)
+            body = [] if cut is None else [self.sentence(strip_commas(toks[cut + 1:]), origins)]
+            if k == "IF":
+                return self.authored_if(If(cond, body), toks[:cut], origins)
+            node = self.at(While(cond, body))
+            if origins is not None:
+                span = self.authored_span(toks[:cut], origins)
+                if span is not None:
+                    node.authored_while = span
+            return node
         if k == "FOREACH":
             node = self.for_each(toks)
             if origins is not None and isinstance(node, ForEach):

@@ -26,13 +26,13 @@ local modules, not generated statements, app tests, or other statements.
 Use `--statement-coverage-preview` to also report authored `say`/print,
 simple single-target `set NAME to VALUE`, explicit list or table removal,
 direct `fail with`, and headers of counted `repeat`, collection `for every`,
-and `repeat until`. A supported loop is marked on header entry even when
+explicit `repeat until`, and direct `while` (including `as long as`). A supported loop is marked on header entry even when
 its body runs zero times. A caught failure may count as a hit. An uncaught
 failure that stops a worker still makes the report incomplete.
 
 This option uses the same single-file and incomplete-run rules. Its format
 is `plain-statement-coverage-preview`. The `statement` values are `print`,
-`assign`, `remove`, `fail`, `repeat`, `for_each`, `until`, and `return`.
+`assign`, `remove`, `fail`, `repeat`, `for_each`, `until`, `while`, and `return`.
 Numeric updates (such as `double`), special assignment forms, file removal,
 other loop headers and other statement types are not covered. The return-only
 flag keeps its previous output.

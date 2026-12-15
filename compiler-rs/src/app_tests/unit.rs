@@ -916,3 +916,83 @@ do the following until count is 0, say "generated".
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_direct_while_preview_distinguishes_until_and_lowered_while() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use crate::core::return_sites::LoopRole;
+    use crate::syntax::split_sentences;
+    use std::collections::BTreeSet;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("while-preview");
+    let local = dir.join("local.eng");
+    let main = dir.join("main.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&local, r#"to find score of a number
+  set tally to 0.
+  say "α". while tally is less than the number, set tally to tally plus 1.
+  as long as tally is less than 0
+    say "not reached".
+  that's all.
+  do the following while tally is less than 0, say "lowered".
+  keep doubling tally until tally is at least 0.
+  do the following until tally is at least 0, say "until".
+  give back tally.
+that's all.
+"#).unwrap();
+    let source = r#"use "local.eng".
+test "Zero": expect score of 0 to be 0.
+test "More": expect score of 2 to be 2.
+"#;
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    return_sites::scoped(|| {
+        let probe = "use \"local.eng\".\nsay score of 0.\nwhile 1 is 2, say \"generated\".\n";
+        let ordinary = crate::compile_source(probe, file).unwrap();
+        assert!(walk(&ordinary.prog).iter().all(|s| return_sites::lookup(s).is_none()));
+        let traced = crate::compile_with_authored_ifs(probe, file, crate::syntax::LEXICON_JSON, false, Some(2)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let loops = walk(&traced.prog).into_iter().filter(|s| matches!(s.k, St::While { .. })).collect::<Vec<_>>();
+        assert_eq!(loops.len(), 6);
+        for nodes in [&loops, &clone_body(&loops, "old", "new")] {
+            let origins = nodes.iter().filter_map(|s| {
+                let role = return_sites::loop_role(s)?;
+                let span = return_sites::lookup(s).unwrap();
+                assert_eq!(s.file, local.to_str().unwrap());
+                Some((span.start, span.end, match role {
+                    LoopRole::While => "while",
+                    LoopRole::Until => "until",
+                }))
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(origins, BTreeSet::from([
+                ((3, 12), (3, 47), "while"), ((4, 3), (4, 34), "while"), ((9, 3), (9, 45), "until"),
+            ]));
+            assert_eq!(nodes.iter().filter(|s| return_sites::lookup(s).is_none()).count(), 3);
+        }
+
+        let point = |line, start, end, arm| ("local.eng".into(), (line, start), (line, end), arm);
+        use llvm::TraceArm::*;
+        for (cases, mode, entered) in [
+            (&cases[..1], llvm::CoveragePreview::Source, false),
+            (&cases[1..], llvm::CoveragePreview::Source, true),
+            (&cases[..1], llvm::CoveragePreview::Statement, false),
+            (&cases[..1], llvm::CoveragePreview::Return, false),
+        ] {
+            let mut capture = None;
+            assert!(run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), mode).unwrap());
+            let mut expected = BTreeMap::from([(point(10, 3, 18, Return), true)]);
+            if !matches!(mode, llvm::CoveragePreview::Return) {
+                expected.extend([
+                    (point(2, 3, 17, Assign), true), (point(3, 3, 10, Print), true),
+                    (point(3, 12, 47, While), true), (point(3, 49, 74, Assign), entered),
+                    (point(4, 3, 34, While), true), (point(5, 5, 22, Print), false),
+                    (point(9, 3, 45, Until), true),
+                ]);
+            }
+            assert_eq!(capture, Some(expected));
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -1843,7 +1843,15 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::While { cond, body } => {
-                self.cover_full_statement(s, TraceArm::Until);
+                use crate::core::return_sites::{loop_role, LoopRole};
+                if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source)) {
+                    if let Some(role) = loop_role(s) {
+                        self.cover_full_statement(s, match role {
+                            LoopRole::Until => TraceArm::Until,
+                            LoopRole::While => TraceArm::While,
+                        });
+                    }
+                }
                 let (c_l, b, done) = (self.label("while.cond"), self.label("while.body"), self.label("while.end"));
                 self.start(&c_l);
                 let c = self.expr(cond)?;
@@ -3122,6 +3130,7 @@ pub(crate) enum TraceArm {
     Repeat,
     ForEach,
     Until,
+    While,
 }
 
 #[derive(Clone, Copy)]
@@ -3148,6 +3157,7 @@ impl TraceArm {
             Self::Repeat => "repeat",
             Self::ForEach => "for_each",
             Self::Until => "until",
+            Self::While => "while",
         }
     }
 }

@@ -3307,7 +3307,12 @@ impl<'a> Parser<'a> {
                 if k == "IF" {
                     p.authored_if(cond, b, &toks[..end], origins)
                 } else {
-                    p.at(St::While { cond, body: body(b) })
+                    let statement = p.at(St::While { cond, body: body(b) });
+                    if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.get(end.checked_sub(1)?)?)) {
+                        use crate::core::return_sites::{record_loop, LoopRole};
+                        record_loop(&statement, span, LoopRole::While);
+                    }
+                    statement
                 }
             };
             return Ok(Node::Stmt(match cut {
@@ -3356,7 +3361,12 @@ impl<'a> Parser<'a> {
                 };
                 o.authored_span(toks.first()?, end)
             }) {
-                crate::core::return_sites::record(&statement, span);
+                use crate::core::return_sites::{record, record_loop, LoopRole};
+                if matches!(statement.k, St::While { .. }) {
+                    record_loop(&statement, span, LoopRole::Until);
+                } else {
+                    record(&statement, span);
+                }
             }
             return Ok(Node::Stmt(statement));
         }
