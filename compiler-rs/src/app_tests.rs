@@ -18,6 +18,7 @@ mod unit;
 mod fixtures;
 mod snapshots;
 mod properties;
+mod mocks;
 
 enum Action {
     Open(String),
@@ -406,6 +407,15 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
     if args.first().map(String::as_str) == Some("--property") {
         return properties::run(source, file, &args[1..]);
     }
+    let (flags, mock_cases) = if args.first().map(String::as_str) == Some("--mock") {
+        if std::env::var_os("PLAIN_UNIT_COVERAGE").is_some_and(|path| !path.is_empty()) {
+            return Err(EngError::new("Unset PLAIN_UNIT_COVERAGE before using --mock.", 0, file));
+        }
+        (&[][..], mocks::parse(&args[1..], file)?)
+    } else {
+        (args, mocks::Mocks::new())
+    };
+    let args = flags;
     let (flags, update) = if args.len() >= 2 && args[args.len() - 2] == "--update-snapshot" {
         (&args[..args.len() - 2], args.last().map(String::as_str))
     } else {
@@ -413,6 +423,12 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
     };
     let files = fixtures::parse(flags, file)?;
     let (code, cases) = split_tests(split_sentences(source, file)?)?;
+    if !mock_cases.is_empty() {
+        if code.iter().any(|s| is_screen_header(&s.text)) {
+            return Err(EngError::new("Mocks require screenless tests.", 0, file));
+        }
+        mocks::validate(&mock_cases, &cases, file)?;
+    }
     let names: Vec<_> = cases.iter().flat_map(|c| &c.steps).filter_map(|s| match &s.action {
         Action::Snapshot(name, _) | Action::JsonSnapshot(name, _) => Some(name.as_str()),
         _ => None,
@@ -427,7 +443,7 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
         if !names.is_empty() {
             return Err(EngError::new("Screen snapshots require an app with screens.", 0, file));
         }
-        return unit::run(source, file, &cases, &files, None);
+        return unit::run(source, file, &cases, &files, None, Some(&mock_cases));
     }
     for step in cases.iter().flat_map(|case| &case.steps) {
         if matches!(step.action, Action::Raise(_, _)) {

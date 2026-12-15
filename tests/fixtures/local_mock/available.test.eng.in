@@ -1,0 +1,4 @@
+test "available"
+  expect the quote of "north" to be 7.
+  expect the lines of the file "calls.txt" to be a list of "north".
+that's all.

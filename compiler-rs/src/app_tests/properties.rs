@@ -87,7 +87,7 @@ pub(super) fn run(template: &str, file: &str, args: &[String]) -> Result<bool, E
             return Err(EngError::new("A property template needs one screenless test with one equality expectation.", 0, file));
         }
         let mut outcomes = Vec::new();
-        unit::run(&source, file, &cases, &Vec::new(), Some(&mut outcomes))?;
+        unit::run(&source, file, &cases, &Vec::new(), Some(&mut outcomes), None)?;
         match outcomes.pop().expect("one test outcome") {
             Ok(()) => Ok(false),
             Err(problem) if problem.contains(": Expected ") && problem.contains(", got ") => Ok(true),

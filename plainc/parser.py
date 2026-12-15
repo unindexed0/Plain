@@ -2512,7 +2512,7 @@ def accounts_source(text):
     return src.replace("{first role}", roles[0]).replace("{role}", roles[-1]).replace("{unknown}", UNKNOWN_HASH)
 
 
-def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, authored_through=None):
+def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, authored_through=None, mock=None):
     """All sentences of a file, with "use" lines replaced by the used file's sentences.
     main: the program's own file (packages live next to it); url: where this file was downloaded from."""
     from .packages import is_address, joined, open_package, locked_address
@@ -2570,11 +2570,18 @@ def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, au
         if key in seen:
             continue
         seen.add(key)
-        try:
-            with open(path, encoding="utf-8") as f:
-                used = f.read()
-        except OSError:
-            raise EngError(f'I can\'t find the file "{target}".', s.line, s.file)
+        if mock is not None and target == mock[0]:
+            mock[2] = True
+            used = mock[1]
+            for row in split_sentences(used, path):
+                if use_target(row, lx) is not None:
+                    raise EngError("Mock replacement modules cannot import dependencies.", row.line, path)
+        else:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    used = f.read()
+            except OSError:
+                raise EngError(f'I can\'t find the file "{target}".', s.line, s.file)
         limit = used.count("\n") + 1 if authored_through is not None else None
         out += load_sentences(used, path, seen, lx, main, modules=modules, authored_through=limit)
     return out
@@ -2596,13 +2603,16 @@ def opens_group(text):
     return "," not in outside and ":" not in outside
 
 
-def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None):
+def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None, test_mock=None):
     """The sentences read into a tree. as_written keeps an app's screens and taps as they are written (for fmt)
     instead of turning them into the rules of a site."""
     lx = lx or Lexicon()
     modules = Modules()
+    mock = [*test_mock, False] if test_mock is not None else None
     sentences = load_sentences(src, file, {os.path.abspath(file)} if file else set(), lx, modules=modules,
-                               authored_through=authored_through)
+                               authored_through=authored_through, mock=mock)
+    if mock is not None and not mock[2]:
+        raise EngError(f'Mock target "{mock[0]}" must be a direct local import not already loaded.', 0, file)
     kinds = Kinds()
     for s in sentences:
         if is_kind_decl(s.text):

@@ -1,0 +1,6 @@
+use export rate.
+to find rate of a region
+  add the region to the file "calls.txt".
+  if the region is "offline", fail with "No synthetic rate.".
+  give back -1.
+that's all.

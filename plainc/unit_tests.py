@@ -63,12 +63,14 @@ def results(case, name, output):
     return ""
 
 
-def compile_probe(source, case, path, compile_source, *, authored_ifs=False):
+def compile_probe(source, case, path, compile_source, *, authored_ifs=False, test_mock=None):
     """Compile the screenless test probe; optionally retain authored IF provenance."""
     executable, name, locations = probe(source, case, path)
     try:
         if authored_ifs:
             program = compile_source(executable, path, authored_through=len(source.splitlines()))
+        elif test_mock is not None:
+            program = compile_source(executable, path, test_mock=test_mock)
         else:
             program = compile_source(executable, path)
     except EngError as err:
@@ -79,11 +81,14 @@ def compile_probe(source, case, path, compile_source, *, authored_ifs=False):
     return executable, name, program
 
 
-def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None):
+def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None, mocks=None):
     root = str(Path(__file__).resolve().parents[1])
+    # The child changes cwd; make the path absolute without folding symlink/..
+    # components, which would change the directory used for local imports.
+    source_path = os.path.abspath(path) if os.name == "nt" else os.path.join(os.getcwd(), path)
     child = [sys.executable, "-B", "-c",
              "import sys; sys.path.insert(0, sys.argv[2]); import engc; "
-             "engc.run(engc.compile_source(sys.stdin.read(), sys.argv[1]))", os.path.abspath(path), root]
+             "engc.run(engc.compile_source(sys.stdin.read(), sys.argv[1]))", source_path, root]
     coverage = os.getenv("PLAIN_UNIT_COVERAGE") if outcomes is None else None
     if coverage:
         from threading import Event, Lock
@@ -94,16 +99,23 @@ def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None
                     "from plainc.branch_coverage import child; child(sys.argv[1], sys.argv[3], sys.argv[4])")
 
     def prepare(case):
-        executable, name, _ = compile_probe(source, case, path, compile_source)
-        return case, executable, name
+        mock = (mocks or {}).get(case.name)
+        executable, name, _ = compile_probe(source, case, path, compile_source, test_mock=mock)
+        return case, executable, name, mock
 
     def execute(task):
-        case, executable, name = task
+        case, executable, name, mock = task
+        command = child
+        if mock is not None:
+            command = [*child]
+            command[3] = ("import sys,json; sys.path.insert(0,sys.argv[2]); import engc; "
+                          "source,mock=json.load(sys.stdin); "
+                          "engc.run(engc.compile_source(source,sys.argv[1],test_mock=mock))")
+            executable = json.dumps((executable, mock))
         with seeded("plain-unit-", fixtures, path, case.line) as working, tempfile.TemporaryFile(
                 mode="w+", encoding="utf-8") as output:
             try:
                 with (tempfile.TemporaryDirectory() if coverage else nullcontext()) as trace_dir:
-                    command = child
                     if coverage:
                         trace = Path(trace_dir) / "trace.json"
                         command = [*child, str(len(source.splitlines())), str(trace)]

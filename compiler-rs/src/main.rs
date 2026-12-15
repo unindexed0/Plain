@@ -74,16 +74,25 @@ fn compile_source(src: &str, path: &str) -> Result<Program, EngError> {
 }
 
 fn compile_with(src: &str, path: &str, vocabulary: &str, strict: bool) -> Result<Program, EngError> {
-    compile_with_authored_ifs(src, path, vocabulary, strict, None)
+    compile_with_test_options(src, path, vocabulary, strict, None, None)
 }
 
 fn compile_with_authored_ifs(
     src: &str, path: &str, vocabulary: &str, strict: bool, authored_through: Option<u32>,
 ) -> Result<Program, EngError> {
+    compile_with_test_options(src, path, vocabulary, strict, authored_through, None)
+}
+
+fn compile_with_test_options(
+    src: &str, path: &str, vocabulary: &str, strict: bool, authored_through: Option<u32>,
+    test_mock: Option<(&str, &str)>,
+) -> Result<Program, EngError> {
     let mut lx = Lexicon::from_json(vocabulary);
-    let (mut prog, funcs) = match authored_through {
-        Some(last_line) => parser::parse_program_with_authored_ifs(src, path, &mut lx, strict, last_line)?,
-        None => parser::parse_program(src, path, &mut lx, strict)?,
+    let (mut prog, funcs) = match (authored_through, test_mock) {
+        (Some(last_line), None) => parser::parse_program_with_authored_ifs(src, path, &mut lx, strict, last_line)?,
+        (None, None) => parser::parse_program(src, path, &mut lx, strict)?,
+        (None, Some((target, source))) => parser::parse_test_program(src, path, &mut lx, target, source)?,
+        (Some(_), Some(_)) => return Err(EngError::new("Unset PLAIN_UNIT_COVERAGE before using --mock.", 0, path)),
     };
     let types = types::check(&mut prog, &funcs)?;
     if strict {
@@ -250,7 +259,7 @@ fn main() {
         if std::path::Path::new(path).is_dir() {
             if args.len() > 2 {
                 let option = args[2..].iter().map(String::as_str)
-                    .find(|arg| matches!(*arg, "--update-snapshot" | "--property"))
+                    .find(|arg| matches!(*arg, "--update-snapshot" | "--property" | "--mock"))
                     .unwrap_or("--fixtures");
                 report(EngError::new(format!("Project test accepts no file options. Use {option} with one file."), 0, path));
             }

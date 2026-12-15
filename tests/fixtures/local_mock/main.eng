@@ -1,0 +1,2 @@
+use "rates.eng" only rate.
+to find the quote of a region, give back rate of the region.

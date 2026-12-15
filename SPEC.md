@@ -1820,6 +1820,28 @@ explicit test file when collecting coverage. If a test worker times out or exits
 unsuccessfully, the report has `"complete": false` and an empty `points` list
 instead of partial counts. The test command still reports the test failure.
 
+#### Test-only local module replacements
+
+For a screenless file that imports `use "rates.eng".`, run
+`plain test suite.eng --mock '[["Unavailable","rates.eng","unavailable.eng"]]'`.
+The Python entry point accepts the same option. Each row names one test, one
+direct sibling import, and one sibling replacement source file. A named case
+must exist exactly once. Other cases and ordinary `run` and `build` always use
+the original source. A replacement is compiled under the imported module's
+logical name, so it must expose the same functions the test uses. Compiler
+diagnostics use that logical module name.
+
+This mode accepts 1–16 rows and at most one replacement per case. Module filenames
+use 1–60 ASCII letters, digits, underscores or hyphens plus `.eng`. Replacement
+files must be regular, non-symlink UTF-8 files of at most 16 KiB and cannot import
+other dependencies. Non-local and transitive import replacement is not supported.
+Use `--mock` by itself on one explicit test file, not with application snapshots,
+properties, fixtures, or project discovery. Unset `PLAIN_UNIT_COVERAGE` before
+using mocks: coverage rejects replacements because the replacement and the original
+share one logical source identity. Test setup and call logs still live
+in the case's temporary working directory. Replacements are ordinary Plain code,
+not a sandbox; use synthetic data and do not contact external services.
+
 #### Integer-list properties
 
 Use `plain test examples/property_tests/reverse.eng.in --property --seed 42 --cases 20`

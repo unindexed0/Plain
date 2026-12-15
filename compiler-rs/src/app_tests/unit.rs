@@ -1,7 +1,7 @@
 //! Screenless tests. Each program runs in its own process and working directory.
 use super::{equal_values, Action, Case};
 use crate::syntax::EngError;
-use crate::{compile_source, llvm};
+use crate::{compile_source, compile_with_test_options, llvm};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -45,11 +45,13 @@ that's all."#);
 }
 
 // Shared by the normal test runner and consumers that need authored IF metadata.
-fn compile_probe(source: &str, case: &Case, file: &str, authored_ifs: bool) -> Result<(crate::Program, String), EngError> {
+fn compile_probe(source: &str, case: &Case, file: &str, authored_ifs: bool, mock: Option<(&str, &str)>) -> Result<(crate::Program, String), EngError> {
     let (src, name, locations) = probe(source, case, file)?;
     let program = if authored_ifs {
         crate::compile_with_authored_ifs(&src, file, crate::syntax::LEXICON_JSON, false,
                                         Some(source.lines().count() as u32))
+    } else if mock.is_some() {
+        compile_with_test_options(&src, file, crate::syntax::LEXICON_JSON, false, None, mock)
     } else {
         compile_source(&src, file)
     }.map_err(|mut e| {
@@ -90,7 +92,7 @@ fn results(case: &Case, name: &str, output: std::fs::File) -> Result<(), String>
     Ok(())
 }
 
-pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files, mut outcomes: Option<&mut Vec<Result<(), String>>>) -> Result<bool, EngError> {
+pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files, mut outcomes: Option<&mut Vec<Result<(), String>>>, mocks: Option<&super::mocks::Mocks>) -> Result<bool, EngError> {
     // Property sampling captures outcomes and is not a normal screenless unit run.
     let coverage = outcomes.is_none().then(|| std::env::var_os("PLAIN_UNIT_COVERAGE"))
         .flatten().filter(|p| !p.is_empty());
@@ -104,7 +106,8 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
     let result = (|| {
         let mut failed = 0;
         let prepare = |i: usize, case: &Case| -> Result<_, EngError> {
-            let (program, name) = compile_probe(source, case, file, coverage.is_some())?;
+            let mock = mocks.and_then(|cases| cases.get(&case.name)).map(|(name, body)| (name.as_str(), body.as_str()));
+            let (program, name) = compile_probe(source, case, file, coverage.is_some(), mock)?;
             let binary = dir.join(format!("probe-{i}"));
             let log = dir.join(format!("output-{i}"));
             let working = dir.join(i.to_string());
@@ -267,8 +270,8 @@ mod coverage_precondition {
         let file = main.to_str().unwrap();
         let source = std::fs::read_to_string(file).unwrap();
         let (_, cases) = super::super::split_tests(split_sentences(&source, file).unwrap()).unwrap();
-        let (ordinary, _) = compile_probe(&source, &cases[0], file, false).unwrap();
-        let (traced, _) = compile_probe(&source, &cases[0], file, true).unwrap();
+        let (ordinary, _) = compile_probe(&source, &cases[0], file, false, None).unwrap();
+        let (traced, _) = compile_probe(&source, &cases[0], file, true, None).unwrap();
         assert!(walk(&ordinary.prog).iter().all(|s| s.authored_if.is_none()));
         let points: Vec<_> = walk(&traced.prog).iter().filter_map(|s| {
             s.authored_if.as_deref().map(|span| (s.file.clone(), *span))

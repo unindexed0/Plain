@@ -1,0 +1,5 @@
+test "unavailable"
+  expect the quote of "south" to be -1.
+  expect the quote of "offline" to raise "No synthetic rate.".
+  expect the lines of the file "calls.txt" to be "south" and "offline".
+that's all.

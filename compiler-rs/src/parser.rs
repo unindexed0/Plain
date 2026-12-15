@@ -4405,7 +4405,7 @@ fn accounts_source(text: &str) -> Option<String> {
 
 /// All sentences of a file, with "use" lines replaced by the used file's sentences.
 /// main: the program's own file (packages live next to it); url: where this file was downloaded from.
-fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexicon, main: &str, url: Option<&str>, modules: &mut Modules, authored_through: Option<u32>) -> Res<Vec<Sentence>> {
+fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexicon, main: &str, url: Option<&str>, modules: &mut Modules, authored_through: Option<u32>, mut mock: Option<(&str, &str, &mut bool)>) -> Res<Vec<Sentence>> {
     use crate::packages::{is_address, joined, locked_address, open_package};
     if std::env::var_os("PLAIN_OBJECT_CACHE").is_some() {
         modules.cache_sources.push(format!("{:?}", (file, url, crate::packages::sha256(src.as_bytes()))));
@@ -4457,7 +4457,7 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
                 continue;
             }
             let (path, used) = open_package(&dirname(&abspath(main)), main, &address, s.line, &s.file)?;
-            out.extend(load_sentences(&used, &path, seen, lx, main, Some(&address), modules, None)?);
+            out.extend(load_sentences(&used, &path, seen, lx, main, Some(&address), modules, None, None)?);
             continue;
         }
         let path = if file.is_empty() { target.clone() } else { join_path(&dirname(file), &target) };
@@ -4467,9 +4467,26 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
             continue;
         }
         seen.insert(key);
-        let used = std::fs::read_to_string(&path)
-            .map_err(|_| EngError::new(format!("I can't find the file \"{}\".", target), s.line, &s.file))?;
-        out.extend(load_sentences(&used, &path, seen, lx, main, None, modules, authored_through.map(|_| u32::MAX))?);
+        let replacement = mock.as_mut().and_then(|(name, body, used)| {
+            if *name == target {
+                **used = true;
+                Some(*body)
+            } else {
+                None
+            }
+        });
+        let used = if let Some(body) = replacement {
+            for row in split_sentences(body, &path)? {
+                if use_target(&row, lx)?.is_some() {
+                    return Err(EngError::new("Mock replacement modules cannot import dependencies.", row.line, &path));
+                }
+            }
+            body.to_string()
+        } else {
+            std::fs::read_to_string(&path)
+                .map_err(|_| EngError::new(format!("I can't find the file \"{}\".", target), s.line, &s.file))?
+        };
+        out.extend(load_sentences(&used, &path, seen, lx, main, None, modules, authored_through.map(|_| u32::MAX), None)?);
     }
     Ok(out)
 }
@@ -4529,28 +4546,39 @@ fn opens_group(text: &str) -> bool {
 }
 
 pub fn parse_program(src: &str, file: &str, lx: &mut Lexicon, strict: bool) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, strict, None)
+    read_program(src, file, lx, false, strict, None, None)
+}
+
+pub fn parse_test_program(src: &str, file: &str, lx: &mut Lexicon, target: &str, replacement: &str) -> Res<(Vec<S>, Funcs)> {
+    read_program(src, file, lx, false, false, None, Some((target, replacement)))
 }
 
 /// The sentences read into a tree, with an app's screens and taps kept as they are written (for fmt) instead of
 /// turned into the rules of a site.
 pub fn parse_as_written(src: &str, file: &str, lx: &mut Lexicon) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, true, false, None)
+    read_program(src, file, lx, true, false, None, None)
 }
 
 pub(crate) fn parse_program_with_authored_ifs(
     src: &str, file: &str, lx: &mut Lexicon, strict: bool, last_line: u32,
 ) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, strict, Some(last_line))
+    read_program(src, file, lx, false, strict, Some(last_line), None)
 }
 
-fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, strict: bool, authored_through: Option<u32>) -> Res<(Vec<S>, Funcs)> {
+fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, strict: bool, authored_through: Option<u32>, test_mock: Option<(&str, &str)>) -> Res<(Vec<S>, Funcs)> {
     let mut seen = HashSet::new();
     if !file.is_empty() {
         seen.insert(abspath(file));
     }
     let mut modules = Modules::default();
-    let sentences = load_sentences(src, file, &mut seen, lx, file, None, &mut modules, authored_through)?;
+    let mut replaced = false;
+    let mock = test_mock.map(|(name, body)| (name, body, &mut replaced));
+    let sentences = load_sentences(src, file, &mut seen, lx, file, None, &mut modules, authored_through, mock)?;
+    if let Some((name, _)) = test_mock {
+        if !replaced {
+            return Err(EngError::new(format!("Mock target \"{name}\" must be a direct local import not already loaded."), 0, file));
+        }
+    }
     let mut decls: Vec<KindInfo> = Vec::new();
     for s in &sentences {
         if is_kind_decl(&s.text) {

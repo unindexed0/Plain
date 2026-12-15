@@ -288,10 +288,15 @@ def site_address(process):
     return ready, reader
 
 
-def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None):
+def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None, *, mocks=None):
     from .app import is_screen_header
 
     code, cases = split_tests(split_sentences(source, path))
+    if mocks:
+        from .test_mocks import validate
+        if any(is_screen_header(s.text) for s in code):
+            raise EngError("Mocks require screenless tests.", 0, path)
+        validate(mocks, cases, path)
     names = [step.value for case in cases for step in case.steps if step.kind in ("snapshot", "json_snapshot")]
     snapshots = Snapshots(path, update_snapshot, names)
     if not cases:
@@ -301,7 +306,7 @@ def run_tests(source, path, compile_source, fixtures=(), update_snapshot=None):
         if names:
             raise EngError("Screen snapshots require an app with screens.", 0, path)
         from .unit_tests import run_units
-        return run_units(source, path, cases, compile_source, fixtures)
+        return run_units(source, path, cases, compile_source, fixtures, mocks=mocks)
     for case in cases:
         for step in case.steps:
             if step.kind == "raise":

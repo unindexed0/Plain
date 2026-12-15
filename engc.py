@@ -49,8 +49,8 @@ class Program:
         return is_bot(self.prog)
 
 
-def compile_source(src, file="", lx=None, *, strict=False, authored_through=None):
-    prog, funcs = parse_program(src, file, lx, strict=strict, authored_through=authored_through)
+def compile_source(src, file="", lx=None, *, strict=False, authored_through=None, test_mock=None):
+    prog, funcs = parse_program(src, file, lx, strict=strict, authored_through=authored_through, test_mock=test_mock)
     types = check(prog, funcs)
     if strict:
         from plainc.presence import check_presence
@@ -199,13 +199,19 @@ def main(argv):
             if os.path.isdir(path):
                 if argv[2:]:
                     option = next((flag for flag in argv[2:]
-                                   if flag in ("--update-snapshot", "--property")), "--fixtures")
+                                   if flag in ("--update-snapshot", "--property", "--mock")), "--fixtures")
                     raise EngError(f"Project test accepts no file options. Use {option} with one file.", 0, path)
                 from plainc.test_discovery import run_project
                 return run_project(path, compile_source)
             if argv[2:3] == ["--property"]:
                 from plainc.properties import run_property
                 return run_property(path, argv[3:], compile_source)
+            if argv[2:3] == ["--mock"]:
+                if os.environ.get("PLAIN_UNIT_COVERAGE"):
+                    raise EngError("Unset PLAIN_UNIT_COVERAGE before using --mock.", 0, path)
+                from plainc.test_mocks import parse
+                with open(path, encoding="utf-8") as f:
+                    return run_tests(f.read(), path, compile_source, mocks=parse(argv[3:], path))
             from plainc.fixtures import parse as parse_fixtures
             with open(path, encoding="utf-8") as f:
                 flags = argv[2:]
