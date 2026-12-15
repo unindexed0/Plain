@@ -1,0 +1,16 @@
+to find the delayed of a number
+  wait 500 milliseconds.
+  give back the number.
+that's all.
+set seed to 0.
+set jobs to an empty list.
+repeat 1000 times
+  add 1 to seed.
+  set task to the delayed of seed, in the background.
+  add task to jobs.
+that's all.
+set sentinel to seed + 1, in the background.
+say the result of sentinel.
+for each ticket in jobs
+  say the result of ticket.
+that's all.

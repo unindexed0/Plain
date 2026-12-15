@@ -111,6 +111,38 @@ class Fn:
         return "\n".join([self.header + " {", "entry:"] + self.allocas + self.prologue + self.lines + ["}"])
 
 
+def _timer_delay(lam, types):
+    """Only a single captured Int passed straight through a literal wait."""
+    call = lam.body
+    if lam.params or len(lam.captures) != 1 or not isinstance(call, Call) or len(call.args) != 1:
+        return None
+    inner, outer = lam.captures[0]
+    arg = call.args[0]
+    if not (isinstance(inner, Var) and isinstance(arg, Var) and arg.scope == "local"
+            and arg.func == lam.name and arg.name == inner.name
+            and types.of(arg).name == types.of(outer).name == "Int"):
+        return None
+    sig = call.func
+    if (len(sig.params) != 1 or sig.dispatch is not None or sig.member_of or not sig.returns
+            or sig.part or sig.uses_bot or len(sig.body) != 2
+            or types.ret_type(sig).name != "Int" or types.param_types(sig)[0].name != "Int"):
+        return None
+    first, last = sig.body
+    if not isinstance(first, Eval) or not isinstance(last, Return):
+        return None
+    wait, result = first.expr, last.expr
+    if not (isinstance(result, Var) and result.scope == "local" and result.func == sig.name
+            and result.name == sig.params[0] and isinstance(wait, Builtin)
+            and wait.name == "wait" and len(wait.args) == 2):
+        return None
+    amount, unit = wait.args
+    if isinstance(amount, Num) and isinstance(unit, Num) and unit.value in (1, 1000):
+        ms = amount.value * unit.value
+        if 1 <= ms <= 60_000:
+            return ms
+    return None
+
+
 class Gen:
     def __init__(self, prog, funcs, types, file):
         self.profile_line = None
@@ -136,6 +168,9 @@ class Gen:
                          if isinstance(t, AddTo) and t.kind == "text" and isinstance(t.target, Var)
                          for t in [t.target]}
         self.extra = []
+        self.timer_enabled = (sys.platform.startswith("linux") and not is_web(prog) and not is_bot(prog)
+                              and os.environ.get("PLAIN_EXPERIMENTAL_TIMER") == "1")
+        self.timers = {}
         self.cdecls = {}          # C functions the program calls: symbol -> declaration
         self.links = []           # their libraries
         files = {os.path.basename(getattr(s, "file", "") or file) for s in walk_all(prog)}
@@ -400,6 +435,11 @@ class Gen:
                 p = f.t()
                 f.emit(f"{p} = getelementptr inbounds i64, ptr {env}, i64 {k}")
                 f.emit(f"store i64 {v}, ptr {p}")
+            if lam.name in self.timers:
+                name = san(lam.name)
+                return self.call("ptr", "pl_job_start_timer",
+                                 f"ptr @plain.{name}.job, ptr {env}, ptr @plain.{name}.timer_capture, "
+                                 f"i64 {self.timers[lam.name]}")
             return self.call("ptr", "pl_job_start", f"ptr @plain.{san(lam.name)}.job, ptr {env}")
         if isinstance(e, Await):
             j = self.expr(e.job)
@@ -1589,10 +1629,23 @@ class Gen:
         f.start(stop)
 
     def module(self):
+        if self.timer_enabled and not self.cpu and not self.profile_line:
+            for lam in background_lambdas(self.prog):
+                ms = _timer_delay(lam, self.types)
+                if ms is not None:
+                    self.timers[lam.name] = ms
         fns = [self.function(s.sig) for s in self.prog if isinstance(s, FuncDef)]
         fns += [self.lambda_function(lam) for lam in lambdas_in(self.prog)]
         fns += [self.slot_function(lam) for lam in parallel_lambdas(self.prog)]
         fns += [self.job_function(lam) for lam in background_lambdas(self.prog)]
+        if self.timers:
+            self.cdecls["pl_job_start_timer"] = "declare ptr @pl_job_start_timer(ptr, ptr, ptr, i64)"
+            for name in self.timers:
+                fns.append(f"""define internal i64 @plain.{san(name)}.timer_capture(ptr %env) {{
+  %slot = getelementptr inbounds i64, ptr %env, i64 1
+  %value = load i64, ptr %slot
+  ret i64 %value
+}}""")
         fns += [self.foreign_function(node) for node in foreign_in(self.prog)]
         main = self.main()
         if is_web(self.prog):
@@ -1815,6 +1868,8 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
     if profile and profile != "cpu" and (target or sys.platform == "win32"):
         raise EngError("Profiles need a native build on a non-Windows host.", 0, file)
     gen = Gen(prog, funcs, types, file)
+    if profile in ("debug", "cpu") or target:
+        gen.timer_enabled = False
     point = os.environ.get("PLAIN_LIST_PROFILE_LINE")
     if profile == "cpu":
         if not sys.platform.startswith("linux") or target or is_web(prog) or is_bot(prog):

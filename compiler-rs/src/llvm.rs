@@ -123,6 +123,8 @@ struct Gen<'a> {
     debug: Option<Vec<(String, String)>>,
     imported_readings: HashMap<(String, u32), String>,
     cpu: bool,
+    timer_enabled: bool,
+    timers: IndexMap<String, i64>,
     coverage: Option<(String, Vec<BranchPoint>)>,
 }
 
@@ -171,6 +173,9 @@ impl<'a> Gen<'a> {
             debug: None,
             imported_readings: HashMap::new(),
             cpu: false,
+            timer_enabled: cfg!(target_os = "linux") && !web && !is_bot(prog)
+                && std::env::var("PLAIN_EXPERIMENTAL_TIMER").as_deref() == Ok("1"),
+            timers: IndexMap::new(),
             coverage: None,
         };
         g.main_locals = g.private_globals();
@@ -623,6 +628,11 @@ impl<'a> Gen<'a> {
                     let p = self.t();
                     self.emit(format!("{} = getelementptr inbounds i64, ptr {}, i64 {}", p, env, k + 1));
                     self.emit(format!("store i64 {}, ptr {}", v, p));
+                }
+                if let Some(ms) = self.timers.get(&name) {
+                    return Ok(self.call("ptr", "pl_job_start_timer", &format!(
+                        "ptr @plain.{}.job, ptr {}, ptr @plain.{}.timer_capture, i64 {}",
+                        san(&name), env, san(&name), ms)));
                 }
                 self.call("ptr", "pl_job_start", &format!("ptr @plain.{}.job, ptr {}", san(&name), env))
             }
@@ -2465,6 +2475,14 @@ impl<'a> Gen<'a> {
     }
 
     fn module(&mut self) -> Res<String> {
+        if self.timer_enabled && self.debug.is_none() && !self.cpu
+            && self.profile_line.is_none() && self.coverage.is_none() {
+            for lam in background_lambdas(&self.prog) {
+                if let (Ex::Lambda { name, .. }, Some(ms)) = (&lam.k, timer_shape::delay(&lam, self.types)) {
+                    self.timers.insert(name.clone(), ms);
+                }
+            }
+        }
         let mut fns = Vec::new();
         for s in self.prog.clone() {
             if let St::FuncDef(sig) = &s.k {
@@ -2479,6 +2497,10 @@ impl<'a> Gen<'a> {
         }
         for lam in background_lambdas(&self.prog.clone()) {
             fns.push(self.job_function(&lam));
+            let Ex::Lambda { name, .. } = &lam.k else { unreachable!() };
+            if self.timers.contains_key(name) {
+                fns.push(format!("define internal i64 @plain.{}.timer_capture(ptr %env) {{\n  %slot = getelementptr inbounds i64, ptr %env, i64 1\n  %value = load i64, ptr %slot\n  ret i64 %value\n}}", san(name)));
+            }
         }
         for node in foreign_in(&self.prog.clone()) {
             fns.push(self.foreign_function(&node));
@@ -2526,6 +2548,9 @@ impl<'a> Gen<'a> {
             out.push("declare void @pl_cpu_at(ptr, i32, ptr, i32)".into());
         }
         out.push(String::new());
+        if !self.timers.is_empty() {
+            out.push("declare ptr @pl_job_start_timer(ptr, ptr, ptr, i64)".into());
+        }
         out.push(DECLS.trim_end_matches('\n').to_string());
         if self.debug.is_some() {
             out.extend(["declare void @pl_debug_begin(ptr, i32, ptr, i32)",
@@ -2981,8 +3006,9 @@ fn build_for(ir: &str, target: &str, output: &Path) -> Res<()> {
 }
 
 pub fn build_target(prog: &[S], types: &Types, file: &str, output: &Path, target: &str) -> Res<()> {
-    let ir = emit(prog, types, file)?;
-    build_for(&ir, target, output)
+    let mut gen = Gen::new(prog, types, file);
+    gen.timer_enabled = false;
+    build_for(&gen.module()?, target, output)
 }
 
 pub fn build(prog: &[S], types: &Types, file: &str, output: &Path) -> Res<()> {
@@ -2991,6 +3017,9 @@ pub fn build(prog: &[S], types: &Types, file: &str, output: &Path) -> Res<()> {
 
 pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profile: Option<&str>, cache: Option<&str>) -> Res<()> {
     let mut gen = Gen::new(prog, types, file);
+    if profile == Some("debug") {
+        gen.timer_enabled = false;
+    }
     if profile == Some("cpu") {
         if !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog) {
             return Err(EngError::new("CPU profiling requires a native Linux console program.", 0, file));
@@ -3104,4 +3133,65 @@ fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Optio
     }
     let _ = std::fs::remove_dir_all(&dir);
     r
+}
+
+// Deliberately narrow timer preview for background lambdas after type checking. A match returns milliseconds; the result is always
+// the sole copied Int capture (environment slot 1), never a fresh evaluation.
+mod timer_shape {
+    use super::*;
+
+    pub(super) fn delay(lam: &E, types: &Types) -> Option<i64> {
+        let Ex::Lambda { name, params, captures, body } = &lam.k else { return None };
+        let [(inner, outer)] = captures.as_slice() else { return None };
+        let Ex::Call { func, args } = &body.k else { return None };
+        let [arg] = args.as_slice() else { return None };
+        let v = arg.var()?;
+        if !params.is_empty() || v.scope != "local" || &v.func != name || v.name != inner.var()?.name
+            || types.of(arg).name() != "Int" || types.of(outer).name() != "Int" {
+            return None;
+        }
+        let sig = func.borrow();
+        let [param] = sig.params.as_slice() else { return None };
+        if sig.dispatch.is_some() || !sig.member_of.borrow().is_empty()
+            || !sig.returns || sig.part || sig.uses_bot.get() || types.ret_type(&sig).name() != "Int"
+            || types.param_types(&sig)[0].name() != "Int" {
+            return None;
+        }
+        let stmts = sig.body.borrow();
+        let [first, last] = stmts.as_slice() else { return None };
+        let (St::Eval(wait), St::Return(Some(result))) = (&first.k, &last.k) else { return None };
+        let r = result.var()?;
+        if r.scope != "local" || r.func != sig.name || &r.name != param { return None; }
+        let Ex::Builtin(op, operands) = &wait.k else { return None };
+        let [amount, scale] = operands.as_slice() else { return None };
+        let (Ex::Num(n), Ex::Num(unit)) = (&amount.k, &scale.k) else { return None };
+        if op != "wait" || !matches!(unit, 1 | 1000) { return None; }
+        let ms = n.checked_mul(*unit)?;
+        (1..=60_000).contains(&ms).then_some(ms)
+    }
+
+    #[cfg(test)]
+    fn probe(duration: &str, result: &str, arg: &str) -> Option<i64> {
+        let src = format!("to find the delayed of a number\n  wait {duration}.\n  give back {result}.\nthat's all.\nset seed to 10.\nset timer to the delayed of {arg}, in the background.\nsay the result of timer.\n");
+        let (mut prog, funcs) = crate::parser::parse_program(&src, "timer.eng", &mut crate::Lexicon::load(), false).unwrap();
+        let types = crate::types::check(&mut prog, &funcs).unwrap();
+        let jobs = background_lambdas(&prog);
+        assert_eq!(jobs.len(), 1);
+        delay(&jobs[0], &types)
+    }
+
+    #[test]
+    fn captured_int() {
+        assert_eq!(probe("1 millisecond", "the number", "seed"), Some(1));
+        assert_eq!(probe("60 seconds", "the number", "seed"), Some(60000));
+    }
+
+    #[test]
+    fn fallback() {
+        for d in ["0 seconds", "60001 milliseconds", "0.5 seconds", "the number seconds", "1 second.\n  wait 1 second"] {
+            assert_eq!(probe(d, "the number", "seed"), None, "{d}");
+        }
+        assert_eq!(probe("1 second", "the number + 1", "seed"), None);
+        assert_eq!(probe("1 second", "the number", "10"), None);
+    }
 }
