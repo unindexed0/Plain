@@ -1995,11 +1995,14 @@ class Parser:
             return node
         if k == "FOREACH":
             node = self.for_each(toks)
-            if origins is not None and isinstance(node, ForEach):
+            if origins is not None and isinstance(node, (ForEach, ForRange)):
                 cut = next(iter(top_positions(toks, ("COMMA",))), len(toks))
                 span = self.authored_span(toks[:cut], origins)
                 if span is not None:
-                    node.authored_for_each = span
+                    if isinstance(node, ForRange):
+                        node.authored_for_range = span
+                    else:
+                        node.authored_for_each = span
             return node
         guard = next((i for i, t in enumerate(toks) if t.kind == "IF" and i > 0), None)
         if guard is not None:

@@ -66,7 +66,8 @@ class LoopControlPreview(unittest.TestCase):
             for extra, visited in (("", False), (SECOND, True)):
                 (root / "main.eng").write_text(MAIN + extra, encoding="utf-8")
                 self.assertIn("PASS All", run().stdout)
-                assign = [point([2, 3, 2, 17], "assign", True)]
+                assign = [point([2, 3, 2, 17], "assign", True),
+                          point([3, 3, 3, 26], "for_range", True)]
                 skips = [point([4, 36, 4, 49], "continue", visited)]
                 stops = [point([4, 82, 4, 95], "break", visited)]
                 first_if = [point([4, 5, 4, 34], "else", True), point([4, 5, 4, 34], "then", visited)]

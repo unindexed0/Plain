@@ -27,17 +27,17 @@ Use `--statement-coverage-preview` to also report authored `say`/print,
 simple single-target `set NAME to VALUE`, direct `add ... to ...` on a list,
 single-variable `double NAME`, explicit list or table removal, direct
 loop commands such as `stop the loop` and `skip this one`, direct
-`fail with`, and headers of counted `repeat`, collection `for every`,
-explicit `repeat until`, direct `while` (including `as long as`), direct
-file overwrite (`say ... to file ...`), and direct text-file reads
-(`read the file ... into ...`). A supported loop is marked on header entry
-even when its body runs zero times. A caught failure may count
-as a hit. An uncaught failure that stops a worker still makes the report
-incomplete.
+`fail with`, file overwrites (`say ... to file ...`) and text-file reads
+(`read the file ... into ...`). Supported loop
+headers include counted `repeat`, collection traversal and numeric ranges
+written with `for every`, explicit `repeat until`, and direct `while`
+(including `as long as`). The report marks a header on entry, even when
+the body never runs. A caught failure can count as a hit; an uncaught
+failure that stops the worker still makes the report incomplete.
 
 This option uses the same single-file and incomplete-run rules. Its format
 is `plain-statement-coverage-preview`. The `statement` values are `print`,
-`assign`, `remove`, `fail`, `repeat`, `for_each`, `until`, `while`,
+`assign`, `remove`, `fail`, `repeat`, `for_each`, `for_range`, `until`, `while`,
 `write_file`, `read_file`, `add`, `double`, `break`, `continue`, and
 `return`. Numeric or text additions, other numeric updates (such as `halve`),
 special assignment forms, implicit file reads, file append or removal, program

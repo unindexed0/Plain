@@ -3329,9 +3329,9 @@ impl<'a> Parser<'a> {
         }
         if k == "FOREACH" {
             let statement = self.for_each(toks)?;
-            // The first top-level comma separates an inline body, just as
-            // in for_each. A numeric range is a different grammar family.
-            if matches!(statement.k, St::ForEach { .. }) {
+            // Use the selected authored collection/range header. The same
+            // top-level comma as in for_each separates any inline body.
+            if matches!(statement.k, St::ForEach { .. } | St::ForRange { .. }) {
                 if let Some(span) = origins.and_then(|o| {
                     let cut = top_positions(toks, &["COMMA"]).first().copied().unwrap_or(toks.len());
                     o.authored_span(toks.first()?, toks.get(cut.checked_sub(1)?)?)

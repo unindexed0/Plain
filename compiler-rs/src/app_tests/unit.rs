@@ -818,7 +818,8 @@ for every entry in "g", say entry.
         let nodes = walk(&traced.prog);
         let explicit: Vec<_> = nodes.iter().filter(|s| matches!(s.k, St::ForEach { .. })).cloned().collect();
         assert_eq!(explicit.len(), 2);
-        assert!(nodes.iter().any(|s| matches!(s.k, St::ForRange { .. }) && return_sites::lookup(s).is_none()));
+        assert!(nodes.iter().any(|s| matches!(s.k, St::ForRange { .. })
+            && return_sites::lookup(s) == Some(AuthoredSpan { start: (1, 36), end: (1, 59) })));
         for nodes in [&explicit, &clone_body(&explicit, "old", "new")] {
             assert_eq!(return_sites::lookup(&nodes[0]), Some(AuthoredSpan { start: (1, 1), end: (1, 23) }));
             assert!(return_sites::lookup(&nodes[1]).is_none());
@@ -1372,6 +1373,7 @@ that's all.
             if !matches!(mode, llvm::CoveragePreview::Return) {
                 expected.extend([
                     (point(2, 3, 17, Assign), true),
+                    (point(3, 3, 26, ForRange), true),
                     (point(4, 36, 49, Continue), visits),
                     (point(4, 82, 95, Break), visits),
                 ]);
@@ -1384,6 +1386,104 @@ that's all.
             }
             assert_eq!(capture, Some(expected));
         }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_numeric_range_preview_counts_empty_single_and_descending_headers() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use crate::syntax::split_sentences;
+    use std::collections::BTreeSet;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("for-range-preview");
+    let local = dir.join("local.eng");
+    let main = dir.join("main.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&local, r#"to find score of a number
+  set tally to 0.
+  say "α". for every item from 1 to the number, add item to tally.
+  for every n from the number down to 1
+    set tally to tally plus n.
+  that's all.
+  set filtered to n for every n in (1 and 2) where n is more than 0.
+  if the number is 2, for every m from 1 to 2, say m.
+  give back tally plus the number of items in filtered.
+that's all.
+"#).unwrap();
+    let source = r#"use "local.eng".
+test "Empty": expect score of 0 to be 2.
+test "One bound": expect score of 1 to be 4.
+test "Nonempty": expect score of 2 to be 8.
+"#;
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    return_sites::scoped(|| {
+        let probe = "use \"local.eng\".\nsay score of 0.\nfor every n from 2 to 1, say n.\n";
+        let ordinary = crate::compile_source(probe, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(probe, file, crate::syntax::LEXICON_JSON, false, Some(2)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let ranges = walk(&traced.prog).into_iter().filter(|s| matches!(s.k, St::ForRange { .. })).collect::<Vec<_>>();
+        assert_eq!(ranges.len(), 4);
+        assert!(ranges.iter().any(|s| s.file == file && return_sites::lookup(s).is_none()));
+        for nodes in [&ranges, &clone_body(&ranges, "old", "new")] {
+            let spans = nodes.iter().filter_map(|s| {
+                let span = return_sites::lookup(s)?;
+                assert_eq!(s.file, local.to_str().unwrap());
+                Some((span.start, span.end))
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((3, 12), (3, 47)), ((4, 3), (4, 40)), ((8, 23), (8, 46))]));
+        }
+
+        for (cases, mode, body, guarded) in [
+            (&cases[..1], llvm::CoveragePreview::Source, false, false),
+            (&cases[1..2], llvm::CoveragePreview::Source, true, false),
+            (&cases[2..], llvm::CoveragePreview::Statement, true, true),
+            (&cases[..1], llvm::CoveragePreview::Return, false, false),
+        ] {
+            let mut capture = None;
+            assert!(run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), mode).unwrap());
+            let points = capture.unwrap();
+            let key = |line, start, end, role| ("local.eng".into(), (line, start), (line, end), role);
+            if matches!(mode, llvm::CoveragePreview::Return) {
+                assert!(points.keys().all(|(_, _, _, role)| *role == llvm::TraceArm::Return));
+            } else {
+                assert_eq!(points.get(&key(3, 12, 47, llvm::TraceArm::ForRange)), Some(&true));
+                assert_eq!(points.get(&key(4, 3, 40, llvm::TraceArm::ForRange)), Some(&true));
+                assert_eq!(points.get(&key(8, 23, 46, llvm::TraceArm::ForRange)), Some(&guarded));
+                assert_eq!(points.get(&key(5, 5, 30, llvm::TraceArm::Assign)), Some(&body));
+                assert_eq!(points.keys().filter(|(_, _, _, role)| *role == llvm::TraceArm::ForRange).count(), 3);
+                assert!(points.keys().all(|(_, _, _, role)| *role != llvm::TraceArm::ForEach));
+            }
+        }
+
+        let bounds = r#"to find boundary of a number
+  fail with "bound".
+  give back the number.
+that's all.
+to find score of a number
+  try the following
+    for each n from 1 down to boundary of the number, say n.
+  if something goes wrong
+    give back 7.
+  that's all.
+  give back 0.
+that's all.
+test "Bound": expect score of 1 to be 7.
+"#;
+        std::fs::write(&main, bounds).unwrap();
+        let (_, cases) = super::split_tests(split_sentences(bounds, file).unwrap()).unwrap();
+        let mut capture = None;
+        assert!(run_statement_preview(bounds, file, &cases, &vec![], None, None, Some(&mut capture),
+            llvm::CoveragePreview::Source).unwrap());
+        let points = capture.unwrap();
+        let key = |line, start, end, role| ("main.eng".into(), (line, start), (line, end), role);
+        assert_eq!(points.get(&key(7, 5, 53, llvm::TraceArm::ForRange)), Some(&true));
+        assert_eq!(points.get(&key(2, 3, 20, llvm::TraceArm::Fail)), Some(&true));
+        assert_eq!(points.get(&key(9, 5, 16, llvm::TraceArm::Return)), Some(&true));
+        assert_eq!(points.len(), 5); // no generated loop-edge or inline-body point
     });
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -1903,6 +1903,7 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::ForRange { var, start, end, body, down } => {
+                self.cover_full_statement(s, TraceArm::ForRange);
                 let a = self.expr(start)?;
                 let b = self.expr(end)?;
                 let ctr = self.counter_loop("%count", &a);
@@ -3151,6 +3152,7 @@ pub(crate) enum TraceArm {
     Double,
     Break,
     Continue,
+    ForRange,
 }
 
 #[derive(Clone, Copy)]
@@ -3184,6 +3186,7 @@ impl TraceArm {
             Self::Double => "double",
             Self::Break => "break",
             Self::Continue => "continue",
+            Self::ForRange => "for_range",
         }
     }
 }
