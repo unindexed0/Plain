@@ -103,11 +103,50 @@ int main(int argc, char **argv) {
     pthread_mutex_lock(&pool_mu);
     assert(calls == 4 + TIMER_LIMIT && timer_count == TIMER_LIMIT && timers == retained);
     pthread_mutex_unlock(&pool_mu);
-    pl_job_cancel(retained, "parked");
+    gate_entered = gate_open = 0;
+    blocked = pl_job_start(block_worker, NULL);
+    pthread_mutex_lock(&gate_mu);
+    while (!gate_entered) pthread_cond_wait(&gate_changed, &gate_mu);
+    pthread_mutex_unlock(&gate_mu);
+
+    BgJob *late = retained->next;
+    BgJob *middle = late->next;
+    pl_job_cancel(middle, "middle");
+    pl_job_cancel(retained, "head");
+    pl_job_cancel(retained, "head again");
+    pthread_mutex_lock(&pool_mu);
+    assert(timers == late && timer_count == TIMER_LIMIT - 2 && !queue_waiting);
+    assert(retained->done && retained->cancelled && !retained->next && !retained->env);
+    assert(middle->done && middle->cancelled && !middle->next && !middle->env);
+    /* No worker can publish late, so simulate a deadline that already passed. */
+    late->wake_at = (struct timespec){0, 0};
+    pthread_mutex_unlock(&pool_mu);
+    for (int i = 0; i < 2; i++) {
+        if (setjmp(*(jmp_buf *)pl_try_push()) == 0) {
+            pl_job_wait(retained, "head");
+            assert(0 && "cancelled result returned");
+        }
+        assert(!strcmp(error_kind, "cancelled"));
+    }
+    pl_job_cancel(late, "late");
+    assert(late->done && !late->cancelled);
+    assert(pl_job_wait(late, "late") == 42);
+    BgJob *queued = pl_job_start_timer(legacy, &value, evaluate, 60000);
+    pl_job_cancel(queued, "queued");
+    assert(queued->done && queued->cancelled && !queued->env);
+    pthread_mutex_lock(&gate_mu);
+    gate_open = 1;
+    pthread_cond_signal(&gate_changed);
+    pthread_mutex_unlock(&gate_mu);
+    assert(pl_job_wait(blocked, "blocked") == 18);
+    BgJob *replacement = pl_job_start_timer(legacy, &value, evaluate, 10);
+    assert(pl_job_wait(replacement, "reclaimed timer slot") == 42);
+    assert(calls == 5 + TIMER_LIMIT);
     pool_stop();
     pthread_mutex_lock(&pool_mu);
-    assert(!timers && !timer_count && !retained->next && !retained->done && !retained->cancelled);
+    assert(!timers && !timer_count && !queue_waiting);
     pthread_mutex_unlock(&pool_mu);
+    puts("queued, head, middle, repeated, and late cancellation; timer slot reclaimed");
     puts("capacity fallback and shutdown unlink OK");
     puts("one worker: quick, nested, zero, failure, short, slow, repeated join OK");
 }

@@ -48,6 +48,11 @@ Its interpreter still uses the normal wait.
   the ordinary blocking job instead. Nested submissions from a background
   job run inline. Without monotonic clock support, parking is unavailable.
 
+A successfully parked timer can be removed with `cancel pending job.`
+before its wait has elapsed. This releases its timer slot and all waits
+on that handle report `cancelled`. Repeating cancellation is harmless.
+The preview does not interrupt jobs executing a blocking wait.
+
 For a capacity check, change only `repeat 1000 times` to `repeat 1025 times`
 in a copy and rebuild with the flag. In one Linux run using the settings
 above, the first line moved from 1001 at about 6 ms to 1026 at about

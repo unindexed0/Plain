@@ -31,6 +31,16 @@ set firstjob to the delayed of seed, in the background.
 set ignored to the adjusted of seed, in the background.
 say the result of firstjob.
 """
+# One worker runs the FIFO sentinel only after parking the earlier timer.
+CANCEL = DELAY.replace("500 milliseconds", "60 seconds") + """set seed to 10.
+set task to the delayed of seed, in the background.
+set sentinel to seed + 1, in the background.
+say the result of sentinel.
+cancel pending task.
+cancel pending task.
+try to say the result of task, and if that fails, say the error kind.
+try to say the result of task, and if that fails, say the error kind.
+"""
 MANY = (ROOT / "bench/timers/preview.eng").read_text(encoding="utf-8")
 
 
@@ -63,6 +73,7 @@ if __name__ == "__main__":
     results = b"1001\n" + b"".join(b"%d\n" % n for n in range(1, 1001))
     with tempfile.TemporaryDirectory() as tmp:
         for label, command in (("rust", [rust]), ("python", [sys.executable, ROOT / "engc.py"])):
+            check(command, Path(tmp), label + "-cancel", CANCEL, True, b"11\ncancelled\ncancelled\n", (1,), timeout=8)
             check(command, Path(tmp), label + "-blocked", BLOCKED, True, b"10\n", (1,), timeout=8)
             check(command, Path(tmp), label + "-default", JOIN, False, b"12\n10\n", (1,))
             check(command, Path(tmp), label + "-join", JOIN, True, b"12\n10\n", (1,))

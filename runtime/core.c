@@ -1031,11 +1031,37 @@ static int pool_withdraw_pending(BgJob *j) {
     return 1;
 }
 
+#if PL_TIMER_CLOCK
+static void resume_due(void);
+
+/* A reserved timer slot may still be evaluating its argument. Only
+ * the parked list confers ownership to a canceller, under pool_mu. */
+static int timer_withdraw_pending(BgJob *j) {
+    if (pool_stopping || j->done || !j->before_wait || !timers) return 0;
+    /* An already elapsed wait succeeds, even if no worker published it yet. */
+    resume_due();
+    if (j->done) return 0;
+    BgJob **slot = &timers;
+    while (*slot && *slot != j) slot = &(*slot)->next;
+    if (!*slot) return 0;
+    *slot = j->next;
+    j->next = NULL;
+    timer_count--;
+    /* Recalculate the earliest deadline if the head was removed. */
+    if (slot == &timers) pthread_cond_broadcast(pool_work);
+    return 1;
+}
+#endif
+
 void pl_job_cancel(void *job, const char *what) {
     BgJob *j = job;
     if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
     pthread_mutex_lock(&pool_mu);
-    if (pool_withdraw_pending(j)) {
+    int withdrawn = pool_withdraw_pending(j);
+#if PL_TIMER_CLOCK
+    if (!withdrawn) withdrawn = timer_withdraw_pending(j);
+#endif
+    if (withdrawn) {
         j->env = NULL;
         j->cancelled = j->done = 1;
         pthread_cond_broadcast(pool_done);
@@ -1057,7 +1083,7 @@ static int monotonic_now(struct timespec *now) {
 }
 
 /* Publish a previously evaluated integer while holding pool_mu.
- * No user code runs here, and cancellation stays queued-only. */
+ * No user code runs here. */
 static void resume_due(void) {
     struct timespec now;
     if (!timers || !monotonic_now(&now) || earlier(now, timers->wake_at)) return;
