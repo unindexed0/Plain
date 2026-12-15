@@ -1990,7 +1990,13 @@ class Parser:
             return self.authored_if(node(cond, [self.sentence(strip_commas(toks[cut + 1:]), origins)]),
                                     toks[:cut], origins)
         if k == "FOREACH":
-            return self.for_each(toks)
+            node = self.for_each(toks)
+            if origins is not None and isinstance(node, ForEach):
+                cut = next(iter(top_positions(toks, ("COMMA",))), len(toks))
+                span = self.authored_span(toks[:cut], origins)
+                if span is not None:
+                    node.authored_for_each = span
+            return node
         guard = next((i for i, t in enumerate(toks) if t.kind == "IF" and i > 0), None)
         if guard is not None:
             body = self.sentence(strip_commas(toks[:guard]), origins)

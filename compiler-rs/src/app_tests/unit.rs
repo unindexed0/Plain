@@ -779,3 +779,74 @@ test "Optional": expect score of 0 to be 0.
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_for_each_preview_reports_empty_entry_and_no_synthetic_branch() {
+    use crate::core::{clone_body, return_sites, walk, AuthoredSpan, St};
+    use crate::syntax::split_sentences;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("for-each-preview");
+    let local = dir.join("local.eng");
+    let main = dir.join("main.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&local, r#"to find tally of a text
+  set count to 0.
+  for every item in the text
+    if item is "α", set count to count plus 1.
+    say item.
+  that's all.
+  give back count.
+that's all.
+"#).unwrap();
+    let source = r#"use "local.eng".
+test "Empty text": expect tally of "" to be 0.
+test "Only alpha": expect tally of "αα" to be 2.
+"#;
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    return_sites::scoped(|| {
+        let probe = r#"for every entry in "α", say entry. for every n from 1 to 1, say n.
+for every entry in "g", say entry.
+"#;
+        let ordinary = crate::compile_source(probe, file).unwrap();
+        assert!(walk(&ordinary.prog).iter().all(|s| return_sites::lookup(s).is_none()));
+        let traced = crate::compile_with_authored_ifs(probe, file, crate::syntax::LEXICON_JSON, false, Some(1)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let nodes = walk(&traced.prog);
+        let explicit: Vec<_> = nodes.iter().filter(|s| matches!(s.k, St::ForEach { .. })).cloned().collect();
+        assert_eq!(explicit.len(), 2);
+        assert!(nodes.iter().any(|s| matches!(s.k, St::ForRange { .. }) && return_sites::lookup(s).is_none()));
+        for nodes in [&explicit, &clone_body(&explicit, "old", "new")] {
+            assert_eq!(return_sites::lookup(&nodes[0]), Some(AuthoredSpan { start: (1, 1), end: (1, 23) }));
+            assert!(return_sites::lookup(&nodes[1]).is_none());
+        }
+
+        let point = |line, start, end, arm| ("local.eng".into(), (line, start), (line, end), arm);
+        use llvm::TraceArm::*;
+        for (cases, mode, entered) in [
+            (&cases[..1], llvm::CoveragePreview::Source, false),
+            (&cases[1..], llvm::CoveragePreview::Source, true),
+            (&cases[..1], llvm::CoveragePreview::Statement, false),
+            (&cases[..1], llvm::CoveragePreview::Return, false),
+        ] {
+            let mut capture = None;
+            assert!(run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), mode).unwrap());
+            let mut expected = BTreeMap::from([(point(7, 3, 18, Return), true)]);
+            if !matches!(mode, llvm::CoveragePreview::Return) {
+                expected.extend([
+                    (point(2, 3, 17, Assign), true),
+                    (point(3, 3, 29, ForEach), true),
+                    (point(4, 21, 46, Assign), entered),
+                    (point(5, 5, 13, Print), entered),
+                ]);
+            }
+            if matches!(mode, llvm::CoveragePreview::Source) {
+                expected.extend([(point(4, 5, 19, Else), false), (point(4, 5, 19, Then), entered)]);
+            }
+            assert_eq!(capture, Some(expected));
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

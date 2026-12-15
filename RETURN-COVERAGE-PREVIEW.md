@@ -25,12 +25,13 @@ local modules, not generated statements, app tests, or other statements.
 
 To also report authored `say`/print statements, simple single-target
 `set NAME to VALUE` assignments, explicit list or table removals, direct
-`fail with` statements, and counted `repeat N times` headers, use
+`fail with` statements, counted `repeat N times` headers, and direct collection `for every` headers, use
 `--statement-coverage-preview` instead.
 It follows the same single-file and incomplete-run rules. Its format is
 `plain-statement-coverage-preview`, and its `statement` values are `print`,
-`assign`, `remove`, `fail`, `repeat`, and `return`. A direct counted loop is
-marked when its header runs, even if its body runs zero times. A caught failure may count as
+`assign`, `remove`, `fail`, `repeat`, `for_each`, and `return`. An authored
+loop of either supported kind is marked on header entry, even if its body
+runs zero times. A caught failure may count as
 a hit; an uncaught failure that stops a worker still makes the report
 incomplete. The return-only flag keeps its previous output. This does not
 cover numeric updates (such as `double`), special assignment forms, file

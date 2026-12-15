@@ -1853,6 +1853,7 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::ForEach { var, items, body, kind } => {
+                self.cover_full_statement(s, TraceArm::ForEach);
                 let mut it = self.expr(items)?;
                 let kind = kind.borrow().clone();
                 if kind == "text" {
@@ -3118,6 +3119,7 @@ pub(crate) enum TraceArm {
     Remove,
     Fail,
     Repeat,
+    ForEach,
 }
 
 #[derive(Clone, Copy)]
@@ -3142,6 +3144,7 @@ impl TraceArm {
             Self::Remove => "remove",
             Self::Fail => "fail",
             Self::Repeat => "repeat",
+            Self::ForEach => "for_each",
         }
     }
 }

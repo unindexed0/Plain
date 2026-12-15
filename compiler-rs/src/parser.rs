@@ -3323,7 +3323,18 @@ impl<'a> Parser<'a> {
             }));
         }
         if k == "FOREACH" {
-            return Ok(Node::Stmt(self.for_each(toks)?));
+            let statement = self.for_each(toks)?;
+            // The first top-level comma separates an inline body, just as
+            // in for_each. A numeric range is a different grammar family.
+            if matches!(statement.k, St::ForEach { .. }) {
+                if let Some(span) = origins.and_then(|o| {
+                    let cut = top_positions(toks, &["COMMA"]).first().copied().unwrap_or(toks.len());
+                    o.authored_span(toks.first()?, toks.get(cut.checked_sub(1)?)?)
+                }) {
+                    crate::core::return_sites::record(&statement, span);
+                }
+            }
+            return Ok(Node::Stmt(statement));
         }
         if let Some(guard) = (1..n).find(|&i| toks[i].kind == "IF") {
             let b = self.inline_with_origins(strip_commas(&toks[..guard]), origins)?;
