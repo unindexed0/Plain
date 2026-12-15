@@ -2727,6 +2727,8 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False, *, auth
     """The sentences read into a tree. as_written keeps an app's screens and taps as they are written (for fmt)
     instead of turning them into the rules of a site."""
     lx = lx or Lexicon()
+    # Field words are derived from this program, not an earlier check.
+    lx.protected.clear()
     modules = Modules()
     mock = [*test_mock, False] if test_mock is not None else None
     sentences = load_sentences(src, file, {os.path.abspath(file)} if file else set(), lx, modules=modules,

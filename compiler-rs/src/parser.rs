@@ -4704,6 +4704,8 @@ pub(crate) fn parse_program_with_authored_ifs(
 }
 
 fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, strict: bool, authored_through: Option<u32>, test_mock: Option<(&str, &str)>) -> Res<(Vec<S>, Funcs)> {
+    // Field words are derived from this program, not an earlier check.
+    lx.protected.clear();
     let mut seen = HashSet::new();
     if !file.is_empty() {
         seen.insert(abspath(file));
@@ -8069,6 +8071,25 @@ mod authored_if_tests {
             assert_eq!(clone_body(&[stmt], "a", "b")[0].authored_if.as_deref(), Some(&expected));
             let Node::Stmt(plain) = parser.sentence(&tokens).unwrap() else { panic!("expected If") };
             assert!(plain.authored_if.is_none());
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod program_lexicon_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn reused_vocabulary_starts_each_program_without_old_field_words() {
+        let mut lx = Lexicon::load();
+        for _ in 0..2 {
+            assert!(parse_program("a marker has a text.\n", "first.eng", &mut lx, false).is_ok());
+            assert!(lx.protected.contains("text"));
+            assert!(parse_test_program(
+                "use the text \"helper.eng\".\n", "second.eng", &mut lx, "helper.eng", "say 42.\n",
+            ).is_ok());
+            assert!(!lx.protected.contains("text"));
         }
     }
 }
