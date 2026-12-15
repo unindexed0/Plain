@@ -65,6 +65,7 @@ class DirectWhilePreview(unittest.TestCase):
                             ([4, 3, 4, 34], "while", True),
                             ([5, 5, 5, 22], "print", False),
                             ([9, 3, 9, 45], "until", True),
+                            ([9, 47, 9, 58], "print", False),
                             ([10, 3, 10, 18], "return", True),
                         ]]
 

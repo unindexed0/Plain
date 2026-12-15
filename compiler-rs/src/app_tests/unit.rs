@@ -995,6 +995,7 @@ test "More": expect score of 2 to be 2.
                     (point(3, 12, 47, While), true), (point(3, 49, 74, Assign), entered),
                     (point(4, 3, 34, While), true), (point(5, 5, 22, Print), false),
                     (point(9, 3, 45, Until), true),
+                    (point(9, 47, 58, Print), false),
                 ]);
             }
             assert_eq!(capture, Some(expected));

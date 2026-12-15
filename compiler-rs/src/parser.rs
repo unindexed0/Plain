@@ -3495,7 +3495,11 @@ impl<'a> Parser<'a> {
                 Some(c) => strip_commas(&toks[c + 1..]),
                 None => &toks[0..0],
             };
-            let b = if rest.is_empty() { vec![] } else { vec![self.inline(rest)?] };
+            // Only explicit UNTIL receives physical statement origins;
+            // lowered REPEAT WHILE and legacy IF/RETURN stay unchanged.
+            let statements = origins.filter(|_| toks[1].kind == "UNTIL")
+                .map(|source| SentenceOrigins { legacy: false, ..*source });
+            let b = if rest.is_empty() { vec![] } else { vec![self.inline_with_origins(rest, statements.as_ref())?] };
             return Ok(self.at(St::While { cond, body: body(b) }));
         }
         let t = match toks.iter().position(|t| t.kind == "TIMES") {

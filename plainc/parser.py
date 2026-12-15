@@ -2116,7 +2116,10 @@ class Parser:
             if toks[1].kind == "UNTIL":
                 cond = Logic("not", [cond])
             rest = strip_commas(toks[cut + 1:]) if cut is not None else []
-            return self.at(While(cond, [self.sentence(rest)] if rest else []))
+            # Only the explicit UNTIL form carries the original body offsets.
+            # REPEAT WHILE and legacy IF/RETURN sites keep their old shape.
+            body_origins = origins if toks[1].kind == "UNTIL" else None
+            return self.at(While(cond, [self.sentence(rest, body_origins, legacy_origins=False)] if rest else []))
         t = next((i for i, t in enumerate(toks) if t.kind == "TIMES"), None)
         if t is None:
             self.err('Say how many times, for example: repeat 3 times, or: do the following until x is 10.')

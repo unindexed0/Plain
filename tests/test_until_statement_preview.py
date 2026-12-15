@@ -45,6 +45,8 @@ class UntilStatementPreview(unittest.TestCase):
             expected = [dict(file="local.eng", span=span, kind="statement", statement=kind, hit=True)
                         for span, kind in [([1, 1, 1, 15], "assign"), ([2, 1, 2, 8], "print"),
                                            ([2, 10, 2, 43], "until")]]
+            expected.append(dict(file="local.eng", span=[2, 45, 2, 62], kind="statement",
+                                 statement="print", hit=False))
             for mode, points in [("source", expected), ("statement", expected), ("return", [])]:
                 result = subprocess.run([*compiler, "test", "main.eng", f"--{mode}-coverage-preview"],
                                         cwd=root, env=env, capture_output=True, text=True, timeout=60)
