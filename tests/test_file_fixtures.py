@@ -8,7 +8,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-NATIVE = ROOT / "compiler-rs" / "target" / "release" / ("plain.exe" if os.name == "nt" else "plain")
+NATIVE = Path(os.environ.get("PLAIN_TEST_BINARY", ROOT / "compiler-rs" / "target" / "release" /
+                            ("plain.exe" if os.name == "nt" else "plain"))).resolve()
 SOURCE = '''read the file "state.txt" into original.
 write "changed" to the file "state.txt".
 test "first": expect original to be "wrong".
@@ -56,6 +57,33 @@ class FileFixtures(unittest.TestCase):
             result = run(valid)
             self.assertEqual(result.returncode, 0, result)
             self.assertIn("PASS first", result.stdout)
+            assert_clean()
+            self.assertEqual(sentinel.read_bytes(), b"untouched")
+
+            # Exercise the separate loopback app runner: the first case must
+            # see its actual mutation before deliberately failing. The next
+            # app process must get a fresh seed, not just a new visitor.
+            source.write_text('''on the "Home" screen
+  show a button "Change".
+  say the contents of the file "state.txt".
+that's all.
+when someone taps "Change"
+  write "mutated value" to the file "state.txt".
+that's all.
+test "mutating app case"
+  tap "Change".
+  expect the screen to show "mutated value".
+  expect the screen to show "intentional mismatch".
+that's all.
+test "fresh app case"
+  expect the screen to show "fresh".
+that's all.
+''', encoding="utf-8")
+            app = run(valid)
+            self.assertEqual(app.returncode, 1, app)
+            self.assertIn("FAIL mutating app case", app.stdout)
+            self.assertIn("intentional mismatch", app.stdout)
+            self.assertIn("PASS fresh app case", app.stdout)
             assert_clean()
             self.assertEqual(sentinel.read_bytes(), b"untouched")
 
