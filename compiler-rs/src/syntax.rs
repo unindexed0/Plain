@@ -416,14 +416,42 @@ fn tokenize_impl<T>(
     Ok(toks)
 }
 
+type AuthoredToken = (Tok, std::ops::Range<usize>);
+
+// Plain Tok is the zero-overhead specialization. The authored form carries
+// a range through the same transforms without altering canonical token indices.
+trait TokenForm: Clone {
+    fn token(&self) -> &Tok;
+    fn token_mut(&mut self) -> &mut Tok;
+    fn cover(token: Tok, first: &Self, last: &Self) -> Self;
+}
+
+impl TokenForm for Tok {
+    fn token(&self) -> &Tok { self }
+    fn token_mut(&mut self) -> &mut Tok { self }
+    fn cover(token: Tok, _: &Self, _: &Self) -> Self { token }
+}
+
+impl TokenForm for AuthoredToken {
+    fn token(&self) -> &Tok { &self.0 }
+    fn token_mut(&mut self) -> &mut Tok { &mut self.0 }
+    fn cover(token: Tok, first: &Self, last: &Self) -> Self {
+        (token, first.1.start..last.1.end)
+    }
+}
+
 /// Contractions, number words, possessives, articles and filler. Pure and deterministic.
 pub fn normalize(toks: &[Tok], lx: &Lexicon) -> Vec<Tok> {
-    let mut out: Vec<Tok> = Vec::new();
+    normalize_impl(toks, lx)
+}
+
+fn normalize_impl<T: TokenForm>(toks: &[T], lx: &Lexicon) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
     for t in toks {
-        if t.kind == "WORD" {
-            if let Some(c) = lx.contractions.get(&t.value) {
+        if t.token().kind == "WORD" {
+            if let Some(c) = lx.contractions.get(&t.token().value) {
                 for w in c.split_whitespace() {
-                    out.push(Tok::word(w, w));
+                    out.push(T::cover(Tok::word(w, w), t, t));
                 }
                 continue;
             }
@@ -433,35 +461,35 @@ pub fn normalize(toks: &[Tok], lx: &Lexicon) -> Vec<Tok> {
     let toks = out;
 
     // number words: "twenty-one" -> 21, "twice" -> 2 times
-    let mut out: Vec<Tok> = Vec::new();
+    let mut out: Vec<T> = Vec::new();
     let mut i = 0;
     while i < toks.len() {
         let t = &toks[i];
-        if t.kind == "WORD" {
-            if let Some(&n) = lx.repeat_words.get(&t.value) {
-                out.push(Tok::int(n, &t.text));
-                out.push(Tok::word("times", "times"));
+        if t.token().kind == "WORD" {
+            if let Some(&n) = lx.repeat_words.get(&t.token().value) {
+                out.push(T::cover(Tok::int(n, &t.token().text), t, t));
+                out.push(T::cover(Tok::word("times", "times"), t, t));
                 i += 1;
                 continue;
             }
         }
         let mut parts: Vec<String> = Vec::new();
         let mut j = i;
-        while j < toks.len() && toks[j].kind == "WORD" {
-            let pieces: Vec<&str> = toks[j].value.split('-').collect();
+        while j < toks.len() && toks[j].token().kind == "WORD" {
+            let pieces: Vec<&str> = toks[j].token().value.split('-').collect();
             if pieces == ["one"]
-                && ((j + 1 < toks.len() && toks[j + 1].value == "of")
-                    || (j > 0 && ["next", "this", "that", "each", "any"].contains(&toks[j - 1].value.as_str())))
+                && ((j + 1 < toks.len() && toks[j + 1].token().value == "of")
+                    || (j > 0 && ["next", "this", "that", "each", "any"].contains(&toks[j - 1].token().value.as_str())))
             {
                 break;
             }
             if pieces.iter().all(|p| lx.numbers.contains_key(*p)) {
                 parts.extend(pieces.iter().map(|p| p.to_string()));
                 j += 1;
-            } else if toks[j].value == "and"
+            } else if toks[j].token().value == "and"
                 && !parts.is_empty()
                 && j + 1 < toks.len()
-                && lx.numbers.contains_key(&toks[j + 1].value)
+                && lx.numbers.contains_key(&toks[j + 1].token().value)
                 && (parts.last().unwrap() == "hundred" || parts.last().unwrap() == "thousand")
             {
                 j += 1;
@@ -482,8 +510,8 @@ pub fn normalize(toks: &[Tok], lx: &Lexicon) -> Vec<Tok> {
                     cur += n;
                 }
             }
-            let text: Vec<&str> = toks[i..j].iter().map(|x| x.text.as_str()).collect();
-            out.push(Tok::int(total + cur, &text.join(" ")));
+            let text: Vec<&str> = toks[i..j].iter().map(|x| x.token().text.as_str()).collect();
+            out.push(T::cover(Tok::int(total + cur, &text.join(" ")), t, &toks[j - 1]));
             i = j;
         } else {
             out.push(t.clone());
@@ -493,23 +521,23 @@ pub fn normalize(toks: &[Tok], lx: &Lexicon) -> Vec<Tok> {
     let toks = out;
 
     // possessives: "the user's score" -> one name, user.score
-    let mut out: Vec<Tok> = Vec::new();
+    let mut out: Vec<T> = Vec::new();
     let mut i = 0;
     while i < toks.len() {
         let t = &toks[i];
-        if t.kind == "WORD" && t.value.ends_with("'s") && i + 1 < toks.len() && toks[i + 1].kind == "WORD" {
-            let base = &t.value[..t.value.len() - 2];
+        if t.token().kind == "WORD" && t.token().value.ends_with("'s") && i + 1 < toks.len() && toks[i + 1].token().kind == "WORD" {
+            let base = &t.token().value[..t.token().value.len() - 2];
             let fld = &toks[i + 1];
-            out.push(Tok::word(&format!("{}.{}", base, fld.value), &format!("{} {}", t.text, fld.text)));
+            out.push(T::cover(Tok::word(&format!("{}.{}", base, fld.token().value), &format!("{} {}", t.token().text, fld.token().text)), t, fld));
             i += 2;
         } else {
             out.push(t.clone());
             i += 1;
         }
     }
-    let toks: Vec<Tok> = out
+    let toks: Vec<T> = out
         .into_iter()
-        .filter(|t| !(t.kind == "WORD" && (lx.articles.contains(&t.value) || lx.filler.contains(&t.value))))
+        .filter(|t| !(t.token().kind == "WORD" && (lx.articles.contains(&t.token().value) || lx.filler.contains(&t.token().value))))
         .collect();
 
     // label words: "print the word 'Hello'", "say the number 5"
@@ -517,12 +545,12 @@ pub fn normalize(toks: &[Tok], lx: &Lexicon) -> Vec<Tok> {
     for (i, t) in toks.iter().enumerate() {
         let nxt = toks.get(i + 1);
         let prev = if i > 0 { toks.get(i - 1) } else { None };
-        if t.kind == "WORD" && lx.label_words.contains(&t.value) && !lx.protected.contains(&t.value) {
+        if t.token().kind == "WORD" && lx.label_words.contains(&t.token().value) && !lx.protected.contains(&t.token().value) {
             if let Some(nxt) = nxt {
-                let literal = ["STR", "NUM", "DEC"].contains(&nxt.kind.as_str());
-                let after_print = prev.is_some_and(|p| p.kind == "WORD" && lx.print_forms.contains(&p.value))
-                    && nxt.kind == "WORD"
-                    && !lx.phrase_starts.contains(&(t.value.clone(), nxt.value.clone()));
+                let literal = ["STR", "NUM", "DEC"].contains(&nxt.token().kind.as_str());
+                let after_print = prev.is_some_and(|p| p.token().kind == "WORD" && lx.print_forms.contains(&p.token().value))
+                    && nxt.token().kind == "WORD"
+                    && !lx.phrase_starts.contains(&(t.token().value.clone(), nxt.token().value.clone()));
                 if literal || after_print {
                     continue;
                 }
@@ -537,30 +565,34 @@ pub const USER: &str = "their."; // prefix of per-user variables: "their score" 
 
 /// Map surface words and symbols to canonical keywords, longest phrase first.
 pub fn apply_lexicon(toks: &[Tok], lx: &Lexicon) -> Vec<Tok> {
-    let mut out: Vec<Tok> = Vec::new();
+    apply_lexicon_impl(toks, lx)
+}
+
+fn apply_lexicon_impl<T: TokenForm>(toks: &[T], lx: &Lexicon) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
     let mut i = 0;
     while i < toks.len() {
         let t = &toks[i];
-        if t.kind == "SYM" {
-            let mut k = Tok::new(&lx.symbols[&t.value], &t.value, &t.text);
+        if t.token().kind == "SYM" {
+            let mut k = Tok::new(&lx.symbols[&t.token().value], &t.token().value, &t.token().text);
             k.sym = true;
-            out.push(k);
+            out.push(T::cover(k, t, t));
             i += 1;
             continue;
         }
-        if t.kind == "WORD" {
+        if t.token().kind == "WORD" {
             let mut matched = false;
             let mut n = lx.max_phrase.min(toks.len() - i);
             while n > 0 {
                 let window = &toks[i..i + n];
-                if window.iter().all(|w| w.kind == "WORD") {
-                    let key: Vec<String> = window.iter().map(|w| w.value.clone()).collect();
+                if window.iter().all(|w| w.token().kind == "WORD") {
+                    let key: Vec<String> = window.iter().map(|w| w.token().value.clone()).collect();
                     if let Some(kw) = lx.phrases.get(&key) {
                         // "x is the number of items in y": "is number" is the test only when no "of" follows
-                        let of_next = i + n < toks.len() && toks[i + n].kind == "WORD" && toks[i + n].value == "of";
+                        let of_next = i + n < toks.len() && toks[i + n].token().kind == "WORD" && toks[i + n].token().value == "of";
                         if !(n == 2 && lx.protected.contains(&key[0]) && key[1] == "of") && !((kw == "ISNUMBER" || kw == "ISNOTNUMBER") && of_next) {
-                            let text: Vec<&str> = window.iter().map(|w| w.text.as_str()).collect();
-                            out.push(Tok::new(kw, &key.join(" "), &text.join(" ")));
+                            let text: Vec<&str> = window.iter().map(|w| w.token().text.as_str()).collect();
+                            out.push(T::cover(Tok::new(kw, &key.join(" "), &text.join(" ")), &window[0], &window[n - 1]));
                             i += n;
                             matched = true;
                             break;
@@ -581,8 +613,9 @@ pub fn apply_lexicon(toks: &[Tok], lx: &Lexicon) -> Vec<Tok> {
     let mut i = 0;
     while i < out.len() {
         let t = &out[i];
-        if t.kind == "WORD" && t.value == "their" && i + 1 < out.len() && out[i + 1].kind == "WORD" {
-            merged.push(Tok::word(&format!("{}{}", USER, out[i + 1].value), &format!("{} {}", t.text, out[i + 1].text)));
+        if t.token().kind == "WORD" && t.token().value == "their" && i + 1 < out.len() && out[i + 1].token().kind == "WORD" {
+            let other = &out[i + 1];
+            merged.push(T::cover(Tok::word(&format!("{}{}", USER, other.token().value), &format!("{} {}", t.token().text, other.token().text)), t, other));
             i += 2;
         } else {
             merged.push(t.clone());
@@ -590,13 +623,19 @@ pub fn apply_lexicon(toks: &[Tok], lx: &Lexicon) -> Vec<Tok> {
         }
     }
     for (k, t) in merged.iter_mut().enumerate() {
-        t.pos = k;
+        t.token_mut().pos = k;
     }
     merged
 }
 
 pub fn canonical(text: &str, line: u32, file: &str, lx: &Lexicon) -> Res<Vec<Tok>> {
     Ok(apply_lexicon(&normalize(&tokenize(text, line, file)?, lx), lx))
+}
+
+/// Canonical tokens paired with zero-based source scalar ranges [start, end).
+#[allow(dead_code)] // Parser provenance is not wired yet.
+pub fn canonical_with_offsets(text: &str, line: u32, file: &str, lx: &Lexicon) -> Res<Vec<AuthoredToken>> {
+    Ok(apply_lexicon_impl(&normalize_impl(&tokenize_with_offsets(text, line, file)?, lx), lx))
 }
 
 pub fn show(toks: &[Tok]) -> String {
@@ -657,5 +696,47 @@ mod raw_token_offset_tests {
         }
         assert_eq!(mapped[1].0.value, "Қ\n😀");
         assert_eq!(mapped[1].0.text, r#""Қ\n😀""#);
+    }
+}
+
+#[cfg(test)]
+mod canonical_offset_tests {
+    use super::*;
+
+    fn check(text: &str, expected: &[(&str, &str, std::ops::Range<usize>)]) {
+        let lx = Lexicon::load();
+        let legacy = canonical(text, 1, "sample.eng", &lx).unwrap();
+        let mapped = canonical_with_offsets(text, 1, "sample.eng", &lx).unwrap();
+        assert_eq!(mapped.len(), expected.len());
+        assert_eq!(mapped.len(), legacy.len());
+        for (((token, span), (kind, value, range)), reference) in mapped.iter().zip(expected).zip(legacy) {
+            assert_eq!((token.kind.as_str(), token.value.as_str(), span), (*kind, *value, range));
+            assert_eq!((&token.kind, &token.value, token.num, token.dec, &token.text, token.sym, token.pos),
+                       (&reference.kind, &reference.value, reference.num, reference.dec, &reference.text,
+                        reference.sym, reference.pos));
+        }
+    }
+
+    #[test]
+    fn joined_synonyms_possessives_numbers_and_gaps() {
+        let mapped = split_sentences_with_origins("  tell the user’s score and  \n    then twenty one.", "sample.eng").unwrap();
+        let (sentence, origins) = &mapped[0];
+        check(&sentence.text, &[
+            ("PRINT", "tell", 0..4), ("WORD", "user.score", 9..21),
+            ("CONCAT", "and then", 22..30), ("NUM", "21", 31..41),
+        ]);
+        assert_eq!(origins[22..30], [Some((1, 25)), Some((1, 26)), Some((1, 27)), None,
+                                     Some((2, 5)), Some((2, 6)), Some((2, 7)), Some((2, 8))]);
+        check("print the number 5", &[("PRINT", "print", 0..5), ("NUM", "5", 17..18)]);
+    }
+
+    #[test]
+    fn expansions_merges_and_symbols() {
+        check("do this twice", &[("REPEAT", "do this", 0..7), ("NUM", "2", 8..13), ("TIMES", "times", 8..13)]);
+        check("if their score isn't greater than one hundred and five", &[
+            ("IF", "if", 0..2), ("WORD", "their.score", 3..14), ("NE", "is not", 15..20),
+            ("WORD", "greater", 21..28), ("WORD", "than", 29..33), ("NUM", "105", 34..54),
+        ]);
+        check("if 3 >= 2", &[("IF", "if", 0..2), ("NUM", "3", 3..4), ("GE", ">=", 5..7), ("NUM", "2", 8..9)]);
     }
 }
