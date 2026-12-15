@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import Lock
 
 from .branch_coverage import Tracer
-from .core import Assign, Fail, ForEach, Print, RemoveAt, RemoveKey, RemoveValue, Repeat, Return, While, WriteFile, walk_stmts
+from .core import AddTo, Assign, Fail, ForEach, Print, RemoveAt, RemoveKey, RemoveValue, Repeat, Return, While, WriteFile, walk_stmts
 
 
 class AppTrace(Tracer):
@@ -27,6 +27,8 @@ class AppTrace(Tracer):
                     arm = "write_file"
                 elif statements and isinstance(statement, Assign):
                     arm = "read_file" if hasattr(statement, "authored_read_file") else "assign"
+                elif statements and isinstance(statement, AddTo) and statement.kind == "list":
+                    arm = "add"
                 elif statements and isinstance(statement, (RemoveAt, RemoveKey, RemoveValue)):
                     arm = "remove"
                 elif statements and isinstance(statement, Fail):
@@ -39,7 +41,7 @@ class AppTrace(Tracer):
                     arm = "while" if hasattr(statement, "authored_while") else "until"
                 else:
                     continue
-                span = getattr(statement, f"authored_{arm}", None)
+                span = getattr(statement, "authored_add_candidate" if arm == "add" else f"authored_{arm}", None)
                 if span is None:
                     continue
                 source = Path(statement.file).resolve()

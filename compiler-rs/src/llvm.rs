@@ -1739,6 +1739,10 @@ impl<'a> Gen<'a> {
                 let (t, vt) = (self.ty(target), self.ty(expr));
                 let kind = kind.borrow().clone();
                 if kind == "list" {
+                    if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source))
+                        && crate::core::return_sites::is_authored_list_add(s) {
+                        self.cover_full_statement(s, TraceArm::Add);
+                    }
                     let lst = self.read_target(target)?;
                     let v = self.expr(expr)?;
                     let el = t.arg(0).clone();
@@ -3139,6 +3143,7 @@ pub(crate) enum TraceArm {
     While,
     WriteFile,
     ReadFile,
+    Add,
 }
 
 #[derive(Clone, Copy)]
@@ -3168,6 +3173,7 @@ impl TraceArm {
             Self::While => "while",
             Self::WriteFile => "write_file",
             Self::ReadFile => "read_file",
+            Self::Add => "add",
         }
     }
 }

@@ -2053,6 +2053,9 @@ class Parser:
                 kind = "assign"
             elif k == "REMOVE" and isinstance(node, (RemoveAt, RemoveKey, RemoveValue)):
                 kind = "remove"
+            elif k == "ADD" and isinstance(node, AddTo):
+                # Only a finalized list AddTo can later report this candidate.
+                kind = "add_candidate"
             if kind is not None:
                 span = self.authored_span(toks, origins)
                 if span is not None:

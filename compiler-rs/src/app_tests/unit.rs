@@ -1150,3 +1150,81 @@ read the file "generated.txt" into tail.
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_add_preview_admits_only_explicit_add_with_finalized_list_kind() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use crate::syntax::split_sentences;
+    use std::collections::BTreeSet;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("list-add-preview");
+    let local = dir.join("local.eng");
+    let main = dir.join("main.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&local, r#"to find score of a number
+  set guests to "α" and "β".
+  set total to 0. set note to "x".
+  add "γ" to guests. add 1 to total. add "y" to note.
+  add "file only" to file "out.txt".
+  add "δ" to guests if the number is 2.
+  give back the number of items in guests plus total.
+that's all.
+"#).unwrap();
+    let source = r#"use "local.eng".
+test "Small": expect score of 1 to be 4.
+test "Large": expect score of 2 to be 5.
+"#;
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    return_sites::scoped(|| {
+        let probe = r#"use "local.eng".
+say score of 1.
+set generated to "x" and "y".
+add "tail" to generated.
+"#;
+        let ordinary = crate::compile_source(probe, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(probe, file, crate::syntax::LEXICON_JSON, false, Some(2)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        assert!(walk(&ordinary.prog).iter().all(|s| !return_sites::is_authored_list_add(s)));
+        let nodes = walk(&traced.prog);
+        assert!(nodes.iter().any(|s| matches!(s.k, St::WriteFile { append: true, .. }) && return_sites::lookup(s).is_none()));
+        assert!(nodes.iter().any(|s| s.line == 4 && s.file == file
+            && matches!(&s.k, St::AddTo { kind, .. } if kind.borrow().as_str() == "list")
+            && !return_sites::is_authored_list_add(s)));
+        for excluded in ["num", "text"] {
+            assert!(nodes.iter().any(|s| matches!(&s.k, St::AddTo { kind, .. } if kind.borrow().as_str() == excluded)
+                && !return_sites::is_authored_list_add(s)));
+        }
+        let adds: Vec<_> = nodes.into_iter().filter(|s| matches!(s.k, St::AddTo { .. })).collect();
+        for nodes in [&adds, &clone_body(&adds, "old", "new")] {
+            let spans = nodes.iter().filter(|s| return_sites::is_authored_list_add(s)).map(|s| {
+                assert_eq!(s.file, local.to_str().unwrap());
+                let span = return_sites::lookup(s).unwrap();
+                (span.start, span.end)
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((4, 3), (4, 20)), ((6, 3), (6, 20))]));
+        }
+        for (cases, mode, second) in [
+            (&cases[..1], llvm::CoveragePreview::Statement, false),
+            (&cases[..], llvm::CoveragePreview::Source, true),
+            (&cases[..1], llvm::CoveragePreview::Return, false),
+        ] {
+            let mut capture = None;
+            assert!(run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), mode).unwrap());
+            let points = capture.unwrap().into_iter().filter_map(|((path, start, end, arm), hit)| {
+                (arm == llvm::TraceArm::Add).then(|| {
+                    assert_eq!(path, "local.eng");
+                    ((start, end), hit)
+                })
+            }).collect::<BTreeMap<_, _>>();
+            if matches!(mode, llvm::CoveragePreview::Return) {
+                assert!(points.is_empty());
+            } else {
+                assert_eq!(points, BTreeMap::from([(((4, 3), (4, 20)), true), (((6, 3), (6, 20)), second)]));
+            }
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

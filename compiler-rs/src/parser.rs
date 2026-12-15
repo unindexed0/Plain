@@ -3416,10 +3416,15 @@ impl<'a> Parser<'a> {
         let authored_read = k == "READ" && is_word(toks.get(1), &["file"])
             && matches!(&statement.k, St::Assign { expr, .. }
                 if matches!(&expr.k, Ex::Builtin(name, _) if name == "file_text"));
-        if authored_print || authored_write || authored_set || authored_remove || authored_read {
+        // The selected ADD form may be list, numeric, or text after
+        // type checking. Carry the source candidate without assuming list.
+        let authored_add = k == "ADD" && matches!(&statement.k, St::AddTo { .. });
+        if authored_print || authored_write || authored_set || authored_remove || authored_read || authored_add {
             if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
-                use crate::core::return_sites::{record, record_read_file};
-                if authored_read { record_read_file(&statement, span); } else { record(&statement, span); }
+                use crate::core::return_sites::{record, record_add_candidate, record_read_file};
+                if authored_read { record_read_file(&statement, span); }
+                else if authored_add { record_add_candidate(&statement, span); }
+                else { record(&statement, span); }
             }
         }
         Ok(Node::Stmt(statement))
