@@ -3447,10 +3447,13 @@ impl<'a> Parser<'a> {
             && matches!(&statement.k, St::Assign { target, expr } if target.var().is_some()
                 && matches!(&expr.k, Ex::Bin(op, _, amount) if op == "*" && matches!(&amount.k, Ex::Num(2))));
         let authored_sort = k == "SORT" && matches!(statement.k, St::Sort { .. });
+        // WAIT also selects Await for jobs, which must not get this role.
+        let authored_wait = k == "WAIT" && matches!(&statement.k,
+            St::Eval(expr) if matches!(&expr.k, Ex::Builtin(name, _) if name == "wait"));
         // A selected statement-command call is distinct from a value call.
         let authored_call = matches!(statement.k, St::CallStmt(_));
         let authored_reverse = k == "REVERSE" && matches!(statement.k, St::Reverse(_));
-        if authored_print || authored_write || authored_append || authored_copy || authored_set || authored_delete || authored_remove || authored_read || authored_add || authored_double || authored_sort || authored_reverse || authored_field_set || authored_call {
+        if authored_print || authored_write || authored_append || authored_copy || authored_set || authored_delete || authored_remove || authored_read || authored_add || authored_double || authored_sort || authored_reverse || authored_field_set || authored_call || authored_wait {
             if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
                 use crate::core::return_sites::{record, record_add_candidate, record_double, record_field_set, record_read_file};
                 if authored_read { record_read_file(&statement, span); }

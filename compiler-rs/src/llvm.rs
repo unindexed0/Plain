@@ -2010,6 +2010,9 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::Eval(e) => {
+                if matches!(&e.k, Ex::Builtin(name, _) if name == "wait") {
+                    self.cover_full_statement(s, TraceArm::Wait);
+                }
                 self.expr(e)?;
             }
             St::Fail(parts, kind) => {
@@ -3173,6 +3176,7 @@ pub(crate) enum TraceArm {
     DeleteFile,
     AddNumber,
     Call,
+    Wait,
 }
 
 #[derive(Clone, Copy)]
@@ -3216,6 +3220,7 @@ impl TraceArm {
             Self::DeleteFile => "delete_file",
             Self::AddNumber => "add_number",
             Self::Call => "call",
+            Self::Wait => "wait",
         }
     }
 }

@@ -1966,3 +1966,54 @@ describe pet.
             .map(|span| (span.start, span.end)).collect::<Vec<_>>(), [((6, 1), (6, 13))]);
     });
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_timed_wait_origin_excludes_await_and_generated_or_called_waits() {
+    use crate::core::{clone_body, return_sites, walk, Ex, St};
+    use std::collections::BTreeSet;
+    let authored = r#"to measure wait.
+  say "Command".
+that's all.
+to find score of a number
+  set job to 42, in the background.
+  wait for job.
+  measure wait.
+  say "α". wait 0 milliseconds. pause for 0 milliseconds if the number is 1.
+  try the following
+    if the number is 2, wait (1 divided by (the number minus 2)) milliseconds.
+  if something goes wrong
+    give back 9.
+  that's all.
+  give back the result of job.
+that's all.
+say score of 0.
+"#;
+    let source = format!("{}wait 0 milliseconds.\n", authored);
+    let file = "timed-wait.eng";
+    return_sites::scoped(|| {
+        let ordinary = crate::compile_source(&source, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(&source, file, crate::syntax::LEXICON_JSON, false, Some(authored.lines().count() as u32)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let is_timed_wait = |s: &crate::core::S| matches!(&s.k, St::Eval(expr)
+            if matches!(&expr.k, Ex::Builtin(name, _) if name == "wait"));
+        assert!(walk(&ordinary.prog).iter().filter(|s| is_timed_wait(s)).all(|s| return_sites::lookup(s).is_none()));
+        let nodes = walk(&traced.prog);
+        assert!(nodes.iter().any(|s| matches!(&s.k, St::Eval(e) if matches!(&e.k, Ex::Await(_)))
+            && return_sites::lookup(s).is_none()));
+        assert!(nodes.iter().any(|s| matches!(&s.k, St::CallStmt(_)) && return_sites::lookup(s).is_some()));
+        let waits = nodes.into_iter().filter(is_timed_wait).collect::<Vec<_>>();
+        assert_eq!(waits.len(), 4);
+        assert!(waits.iter().any(|s| s.line == authored.lines().count() as u32 + 1
+            && return_sites::lookup(s).is_none()));
+        for nodes in [&waits, &clone_body(&waits, "old", "new")] {
+            let spans = nodes.iter().filter_map(|s| {
+                let span = return_sites::lookup(s)?;
+                assert_eq!(s.file, file);
+                Some((span.start, span.end))
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((8, 12), (8, 31)), ((8, 33), (8, 57)), ((10, 25), (10, 78))]));
+        }
+    });
+}

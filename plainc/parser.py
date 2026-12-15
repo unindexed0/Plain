@@ -2084,6 +2084,9 @@ class Parser:
                   and isinstance(node.target, Var) and isinstance(node.expr, Bin)
                   and node.expr.op == "*" and isinstance(node.expr.right, Num) and node.expr.right.value == 2):
                 kind = "double"
+            elif (k == "WAIT" and isinstance(node, Eval) and isinstance(node.expr, Builtin)
+                  and node.expr.name == "wait"):
+                kind = "wait"
             elif isinstance(node, CallStmt):
                 # Command matching selected a whole statement, not a value call.
                 kind = "call"
