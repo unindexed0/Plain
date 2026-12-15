@@ -26,6 +26,8 @@ class JobQueue(unittest.TestCase):
                         env["PLAIN_QUEUE_LIMIT"] = limit
                     command = [exe] if limit == "1" else [exe, "unlimited"]
                     subprocess.run(command, env=env, check=True, timeout=10)
+                    if limit is None:
+                        subprocess.run([exe, "shutdown"], env=env, check=True, timeout=10)
                     if limit == "1":
                         for scenario in ("contention", "contention-cancel"):
                             subprocess.run([exe, scenario], env=env, check=True, timeout=10)

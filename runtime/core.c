@@ -1004,12 +1004,19 @@ static void pool_unlink(BgJob *j) {
     queue_waiting--;
 }
 
+/* pool_mu is held. After pool_stop detaches the queue, retained handles
+ * can still carry queued links; those jobs are no longer members. */
+static int pool_withdraw_pending(BgJob *j) {
+    if (pool_stopping || !j->queued) return 0;
+    pool_unlink(j);
+    return 1;
+}
+
 void pl_job_cancel(void *job, const char *what) {
     BgJob *j = job;
     if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
     pthread_mutex_lock(&pool_mu);
-    if (j->queued) {
-        pool_unlink(j);
+    if (pool_withdraw_pending(j)) {
         j->env = NULL;
         j->cancelled = j->done = 1;
         pthread_cond_broadcast(&pool_done);

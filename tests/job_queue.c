@@ -145,8 +145,33 @@ static void contention(int cancel_winner) {
            execution_order[1] == next && execution_order[2] == 3);
 }
 
+static void *shutdown_head, *shutdown_tail;
+
+static void check_shutdown_handles(void) {
+    /* atexit callbacks run in reverse order; pool_stop has already run.
+     * This callback uses the same job handles and metric API as a caller. */
+    pl_job_cancel(shutdown_head, "retained shutdown head");
+    pl_job_cancel(shutdown_tail, "retained shutdown tail");
+    check_metrics(0, 0);
+}
+
+static void shutdown_with_outstanding_handles(void) {
+    static int ids[] = {1, 2, 3};
+    assert(atexit(check_shutdown_handles) == 0);
+    pl_job_start(controlled, &ids[0]);
+    advance(0, 1);
+    shutdown_head = pl_job_start(controlled, &ids[1]);
+    shutdown_tail = pl_job_start(controlled, &ids[2]);
+    check_metrics(2, 0);
+    /* Leave the worker blocked. Exiting still must not wait. */
+}
+
 int main(int argc, char **argv) {
     pl_init(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "shutdown")) {
+        shutdown_with_outstanding_handles();
+        return 0;
+    }
     if (argc > 1 && !strcmp(argv[1], "contention")) {
         contention(0);
         return 0;
