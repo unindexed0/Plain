@@ -1695,6 +1695,14 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn cover_full_statement(&mut self, s: &S, arm: TraceArm) {
+        if self.statement_coverage_preview {
+            if let Some(span) = crate::core::return_sites::lookup(s) {
+                self.cover_point(s, &span, arm);
+            }
+        }
+    }
+
     fn cover_point(&mut self, s: &S, span: &AuthoredSpan, arm: TraceArm) {
         let Some((prefix, points)) = &mut self.coverage else { return };
         let id = points.len();
@@ -1718,11 +1726,7 @@ impl<'a> Gen<'a> {
     fn stmt(&mut self, s: &S) -> Res<()> {
         match &s.k {
             St::Assign { target, expr } => {
-                if self.statement_coverage_preview {
-                    if let Some(span) = crate::core::return_sites::lookup(s) {
-                        self.cover_point(s, &span, TraceArm::Assign);
-                    }
-                }
+                self.cover_full_statement(s, TraceArm::Assign);
                 let v = self.expr(expr)?;
                 let et = self.ty(expr);
                 self.write_target(target, v, &et)?;
@@ -1776,11 +1780,7 @@ impl<'a> Gen<'a> {
                 self.write_target(target, r, &t)?;
             }
             St::Print(parts) => {
-                if self.statement_coverage_preview {
-                    if let Some(span) = crate::core::return_sites::lookup(s) {
-                        self.cover_point(s, &span, TraceArm::Print);
-                    }
-                }
+                self.cover_full_statement(s, TraceArm::Print);
                 let mut vals = Vec::new();
                 for p in parts {
                     let pt = self.ty(p);
@@ -2015,6 +2015,7 @@ impl<'a> Gen<'a> {
                 }
             }
             St::RemoveValue { items, value } => {
+                self.cover_full_statement(s, TraceArm::Remove);
                 let lst = self.expr(items)?;
                 let el = self.ty(items).arg(0).clone();
                 let v = self.expr(value)?;
@@ -2025,11 +2026,13 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_list_remove_value", &format!("ptr {}, i64 {}, ptr {}", lst, v, d));
             }
             St::RemoveAt { items, index } => {
+                self.cover_full_statement(s, TraceArm::Remove);
                 let l = self.expr(items)?;
                 let i = self.expr(index)?;
                 self.call("void", "pl_list_remove_at", &format!("ptr {}, i64 {}", l, i));
             }
             St::RemoveKey { table, key } => {
+                self.cover_full_statement(s, TraceArm::Remove);
                 let m = self.expr(table)?;
                 let k = self.expr(key)?;
                 let kt = self.ty(key);
@@ -3078,6 +3081,7 @@ pub(crate) enum TraceArm {
     Return,
     Print,
     Assign,
+    Remove,
 }
 
 impl TraceArm {
@@ -3088,6 +3092,7 @@ impl TraceArm {
             Self::Return => "return",
             Self::Print => "print",
             Self::Assign => "assign",
+            Self::Remove => "remove",
         }
     }
 }

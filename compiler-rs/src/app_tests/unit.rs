@@ -560,3 +560,56 @@ test "Four": expect score of 4 to be 6.
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_statement_preview_records_collection_remove_but_not_file_remove() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use crate::syntax::split_sentences;
+    use std::collections::BTreeSet;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("remove-unit");
+    let source = r#"set guests to "α" and "Bob" and "Dana".
+remove "α" from guests. remove item 1 from guests if 1 is 2.
+set totals to an empty table.
+set totals of "x" to 3.
+remove totals of "x".
+remove file "missing" if 1 is 2.
+test "List": expect item 1 of guests to be "Bob".
+"#;
+    let main = dir.join("remove-preview.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    return_sites::scoped(|| {
+        let (program, _) = compile_probe(source, &cases[0], file, true, None).unwrap();
+        let nodes = walk(&program.prog);
+        assert!(nodes.iter().any(|s| matches!(s.k, St::DeleteFile(_)) && return_sites::lookup(s).is_none()));
+        let removes = nodes.into_iter().filter(|s| {
+            matches!(s.k, St::RemoveValue { .. } | St::RemoveAt { .. } | St::RemoveKey { .. })
+        }).collect::<Vec<_>>();
+        assert_eq!(removes.len(), 3);
+        for nodes in [&removes, &clone_body(&removes, "old", "new")] {
+            let spans = nodes.iter().map(|s| {
+                let span = return_sites::lookup(s).unwrap();
+                assert_eq!(s.file, file);
+                (span.start, span.end)
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((2, 1), (2, 23)), ((2, 25), (2, 50)), ((5, 1), (5, 21))]));
+        }
+    });
+    let mut capture = None;
+    assert!(return_sites::scoped(|| {
+        run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut capture), true)
+    }).unwrap());
+    let removed = capture.unwrap().into_iter().filter_map(|((path, start, end, arm), hit)| {
+        (arm == llvm::TraceArm::Remove).then(|| {
+            assert_eq!(path, "remove-preview.eng");
+            ((start, end), hit)
+        })
+    }).collect::<BTreeMap<_, _>>();
+    assert_eq!(removed, BTreeMap::from([
+        (((2, 1), (2, 23)), true), (((2, 25), (2, 50)), false), (((5, 1), (5, 21)), true),
+    ]));
+    std::fs::remove_dir_all(dir).unwrap();
+}

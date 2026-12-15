@@ -2018,6 +2018,8 @@ class Parser:
             elif (k == "SET" and len(toks) >= 4 and toks[1].kind == "WORD"
                   and toks[2].kind == "TO" and isinstance(node, Assign)):
                 kind = "assign"
+            elif k == "REMOVE" and isinstance(node, (RemoveAt, RemoveKey, RemoveValue)):
+                kind = "remove"
             if kind is not None:
                 span = self.authored_span(toks, origins)
                 if span is not None:

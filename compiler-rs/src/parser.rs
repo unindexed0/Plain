@@ -3358,12 +3358,15 @@ impl<'a> Parser<'a> {
             return Ok(Node::Stmt(statement));
         }
         let statement = self.simple(toks)?;
-        // Record only direct prints and explicit, single-target SET ... TO.
+        // Record direct prints, explicit single-target SET ... TO, and collection REMOVE.
         // Other syntax can lower to Assign without an authored SET.
         let authored_print = k == "PRINT" && matches!(statement.k, St::Print(_));
         let authored_set = k == "SET" && n >= 4 && toks[1].kind == "WORD" && toks[2].kind == "TO"
             && matches!(statement.k, St::Assign { .. });
-        if authored_print || authored_set {
+        let authored_remove = k == "REMOVE" && matches!(
+            statement.k, St::RemoveValue { .. } | St::RemoveAt { .. } | St::RemoveKey { .. }
+        );
+        if authored_print || authored_set || authored_remove {
             if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
                 crate::core::return_sites::record(&statement, span);
             }

@@ -24,9 +24,9 @@ This preview covers explicitly written returns in the entry file and its
 local modules, not generated statements, app tests, or other statements.
 
 To also report authored `say`/print statements and simple single-target
-`set NAME to VALUE` assignments, use `--statement-coverage-preview` instead.
+`set NAME to VALUE` assignments, and explicit list or table removals, use `--statement-coverage-preview` instead.
 It follows the same single-file and incomplete-run rules, with the independent
 format `plain-statement-coverage-preview` and `statement` values `print`,
-`assign` and `return`. The return-only flag keeps its previous output.
+`assign`, `remove` and `return`. The return-only flag keeps its previous output.
 This does not cover numeric updates (such as `double`), special assignment
-forms, loops or other statement types.
+forms, file removal, loops or other statement types.
