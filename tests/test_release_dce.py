@@ -78,3 +78,23 @@ class ReleaseDCE(unittest.TestCase):
                 self.assertIn('formaction="/tap/add"', before[2])
                 self.assertNotIn("tap-kept-0304", before[2])
                 self.assertIn("tap-kept-0304", after[2])
+
+    @native
+    def test_imported_dead(self):
+        for tool in TOOLS:
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "math.eng").write_text('use export leftover.\n' + LIB + f'to find leftover of a number, give back "{MARKER}".\n', encoding="utf-8")
+                (root / "case.eng").write_text('use "math.eng".\nto report leftovers, say leftover of 1.\nsay score of 41.\n', encoding="utf-8")
+
+                def run(*args):
+                    return subprocess.check_output([*tool, *args], cwd=folder, timeout=120,
+                                                   env=dict(os.environ, PLAIN_NO_UPDATE_CHECK="1"))
+
+                self.assertIn(MARKER.encode(), run("ir", "case.eng"))
+                for profile in ("debug", "release"):
+                    run("build", "case.eng", "--profile", profile)
+                for profile in ("debug", "release"):
+                    exe = root / ("case." + profile)
+                    self.assertEqual(subprocess.check_output([exe], cwd=folder, timeout=10), b"42\n")
+                    self.assertEqual(MARKER.encode() in exe.read_bytes(), profile == "debug")
