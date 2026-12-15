@@ -27,9 +27,19 @@ fn options(args: &[String], file: &str) -> Result<(u32, usize, Option<Vec<i32>>)
             "--seed" => seed = number().ok_or_else(invalid)?,
             "--cases" => count = number().filter(|v| (2..=100).contains(v)).ok_or_else(invalid)? as usize,
             "--replay" => {
-                replay = Some(serde_json::from_str::<Vec<i32>>(raw).ok()
-                    .filter(|v| v.len() <= 12 && v.iter().all(|x| (-99..=99).contains(x)))
-                    .ok_or_else(invalid)?);
+                // Validate JSON syntax before parsing the integer lexemes. serde_json's
+                // integer deserializer treats JSON negative zero as floating point.
+                let values: Vec<&serde_json::value::RawValue> =
+                    serde_json::from_str(raw).map_err(|_| invalid())?;
+                if values.len() > 12 {
+                    return Err(invalid());
+                }
+                let mut row = Vec::with_capacity(values.len());
+                for value in values {
+                    row.push(value.get().parse::<i32>().ok()
+                        .filter(|v| (-99..=99).contains(v)).ok_or_else(invalid)?);
+                }
+                replay = Some(row);
             }
             _ => return Err(invalid()),
         }

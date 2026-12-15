@@ -34,6 +34,13 @@ class PropertyRunner(unittest.TestCase):
                 self.assertEqual((good.returncode, good.stdout), (0, "PASS Property: 4 cases (seed 42)\n"), good.stderr)
                 empty = run(EXAMPLE, "--replay", "[]")
                 self.assertEqual((empty.returncode, empty.stdout), (0, "PASS Property: 1 cases (seed 0)\n"), empty.stderr)
+                for replay in ("[-0]", "[ 0, -0, 99, -99 ]"):
+                    allowed = run(EXAMPLE, "--replay", replay)
+                    self.assertEqual((allowed.returncode, allowed.stdout), (0, empty.stdout), allowed.stderr)
+                for replay in ("[-0.0]", "[0e0]", "[+0]", "[00]", '["0"]', "[true]", "[100]", "[-100]"):
+                    rejected = run(EXAMPLE, "--replay", replay)
+                    self.assertEqual((rejected.returncode, rejected.stdout), (1, ""))
+                    self.assertIn("Property options", rejected.stderr)
                 broken = Path(folder) / "wrong ' property.eng.in"
                 broken.write_text(EXAMPLE.read_text().replace("  reverse the copy.\n", "", 1), encoding="utf-8")
                 bad = run(broken, "--seed", "42", "--cases", "4")
