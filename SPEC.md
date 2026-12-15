@@ -1846,6 +1846,11 @@ explicit test file when collecting coverage. If a test worker times out or exits
 unsuccessfully, the report has `"complete": false` and an empty `points` list
 instead of partial counts. The test command still reports the test failure.
 
+This is the legacy version-1 branch report. For the separate version-2 reports
+of selected statements and captured IF arms, see
+[Authored screenless coverage previews](RETURN-COVERAGE-PREVIEW.md). Use one
+preview flag at a time, with `PLAIN_UNIT_COVERAGE` unset.
+
 #### Test-only local module replacements
 
 For a screenless file that imports `use "rates.eng".`, run

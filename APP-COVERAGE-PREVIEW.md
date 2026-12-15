@@ -4,7 +4,8 @@ Use one local app with screens and scenarios, no additional flags.
 Normal test output stays on stdout. Read the final stderr line as JSON
 only after a scenario run. Compilation and usage errors may have no report.
 
-Format plain-app-branches-preview is separate from screenless coverage v1.
+Format plain-app-branches-preview is separate from screenless coverage v1 and
+the [screenless statement and source previews](RETURN-COVERAGE-PREVIEW.md).
 Cases follow declaration order. Each point records file, source span,
 then/else arm and a per-case hit boolean. File names are relative to
 the physical entry directory. Branches outside that tree (including
