@@ -49,6 +49,17 @@ class Screenless(unittest.TestCase):
         self.assertIn('Expected 1, got error "Division by zero.".',
                       self.cli('test "Unexpected": expect 1 divided by 0 to be 1.', 1))
 
+    def test_setup_failure_is_not_an_expected_error(self):
+        src = ('fail with "setup broke".\n'
+               'test "Setup": expect 1 divided by 0 to raise "setup broke".\n'
+               'test "Also setup": expect 1 to be 1.\n')
+        self.assertEqual(
+            self.cli(src, 1),
+            "FAIL Setup\n  line 2: The test did not return both values.\n"
+            "FAIL Also setup\n  line 3: The test did not return both values.\n"
+            "2 tests, 0 passed, 2 failed.\n",
+        )
+
     def test_case_state_and_noise(self):
         src = '''set total to 0.
 to find the tally of a number
