@@ -77,7 +77,11 @@ otherwise) and no RSS sample; it is not a timeout.
 Timeout applies per compiler invocation; large native builds can take many
 minutes and substantial RAM. Compare results only on similar machines.
 
-The manual workflow is separate from ordinary push and pull-request tests.
+The manual workflow is separate from ordinary push and pull-request tests. The default
+`large-default` selects 3,000 parts and 600 seconds per scenario. To check a smaller
+Debug workload in the same workflow, select `bounded-debug` (1,000 parts and
+90 seconds per scenario). This is a separate measurement, not a substitute for
+the default workload; the artifact name records which one ran.
 For local harness checks without building a compiler, run
 `python3 -m unittest discover -s tests -p test_compile_bench.py`.
 
