@@ -1757,3 +1757,51 @@ say stored of 1.
         }
     });
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_direct_file_copy_origin_matches_only_physical_copy_sentences() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use std::collections::BTreeSet;
+    let authored = r#"to find stored of a number
+  say "abcdef" to file "source.txt".
+  say "α". copy file "source.txt" to new file "partial.txt" in blocks of 2 bytes up to 3 bytes.
+  copy file "source.txt" to new file "full.txt" in blocks of 2 bytes if the number is 1.
+  if the number is 1
+    read the file "full.txt" into fullcopy.
+    give back fullcopy.
+  that's all.
+  try the following
+    if the number is 2, copy file "absent.txt" to new file "never.txt" in blocks of 2 bytes.
+  if something goes wrong
+    give back the error kind.
+  that's all.
+  read the file "partial.txt" into partcopy.
+  give back partcopy.
+that's all.
+say stored of 0.
+"#;
+    let source = format!(r#"{}copy file "source.txt" to new file "generated.txt" in blocks of 2 bytes.
+"#, authored);
+    let file = "file-copy.eng";
+    return_sites::scoped(|| {
+        let ordinary = crate::compile_source(&source, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(&source, file, crate::syntax::LEXICON_JSON, false, Some(authored.lines().count() as u32)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let is_copy = |s: &crate::core::S| matches!(&s.k, St::CopyFile(_));
+        assert!(walk(&ordinary.prog).iter().filter(|s| is_copy(s)).all(|s| return_sites::lookup(s).is_none()));
+        let copies = walk(&traced.prog).into_iter().filter(is_copy).collect::<Vec<_>>();
+        assert_eq!(copies.len(), 4);
+        assert!(copies.iter().any(|s| s.line == authored.lines().count() as u32 + 1
+            && return_sites::lookup(s).is_none()));
+        for nodes in [&copies, &clone_body(&copies, "old", "new")] {
+            let spans = nodes.iter().filter_map(|s| {
+                let span = return_sites::lookup(s)?;
+                assert_eq!(s.file, file);
+                Some((span.start, span.end))
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((3, 12), (3, 95)), ((4, 3), (4, 69)), ((10, 25), (10, 92))]));
+        }
+    });
+}

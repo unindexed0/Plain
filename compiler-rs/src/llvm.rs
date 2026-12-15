@@ -1811,6 +1811,7 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_file_write", &format!("ptr {}, ptr {}, i32 {}", p, text, *append as i32));
             }
             St::CopyFile(xs) => {
+                self.cover_full_statement(s, TraceArm::CopyFile);
                 let a = self.expr(&xs[0])?;
                 let b = self.expr(&xs[1])?;
                 let size = self.expr(&xs[2])?;
@@ -3162,6 +3163,7 @@ pub(crate) enum TraceArm {
     Try,
     FieldSet,
     AppendFile,
+    CopyFile,
 }
 
 #[derive(Clone, Copy)]
@@ -3201,6 +3203,7 @@ impl TraceArm {
             Self::Try => "try",
             Self::FieldSet => "set_field",
             Self::AppendFile => "append_file",
+            Self::CopyFile => "copy_file",
         }
     }
 }

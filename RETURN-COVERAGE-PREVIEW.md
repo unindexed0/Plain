@@ -43,7 +43,7 @@ This option uses the same single-file and incomplete-run rules. Its format
 is `plain-statement-coverage-preview`. The `statement` values are `print`,
 `assign`, `remove`, `fail`, `repeat`, `for_each`, `for_range`, `until`, `while`,
 `write_file`, `read_file`, `add`, `double`, `break`, `continue`, `sort`,
-`reverse`, `try`, `set_field`, `append_file`, and `return`. Numeric or text additions, other numeric
+`reverse`, `try`, `set_field`, `append_file`, `copy_file`, and `return`. Numeric or text additions, other numeric
 updates (such as `halve`),
 special assignment forms, implicit file reads, file removal, program
 exit, and other loop headers and statement types are not covered. The
