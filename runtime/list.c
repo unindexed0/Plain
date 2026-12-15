@@ -73,9 +73,9 @@ int32_t pl_list_contains(List *l, int64_t v, const char *desc) {
 }
 
 /* insertion sort keeps equal items in order, like Python's sort; merge for long lists */
-static void merge_sort(int64_t *a, int64_t *tmp, int64_t n, char kind) {
+static void merge_sort(int64_t *a, int64_t *tmp, int64_t n, char kind, int32_t descending) {
     if (n < 2) return;
-    if (n <= 16) {
+    if (!descending && n <= 16) {
         for (int64_t i = 1; i < n; i++) {
             int64_t v = a[i], j = i;
             while (j > 0 && pl_slot_compare(a[j - 1], v, kind) > 0) a[j] = a[j - 1], j--;
@@ -84,10 +84,15 @@ static void merge_sort(int64_t *a, int64_t *tmp, int64_t n, char kind) {
         return;
     }
     int64_t h = n / 2;
-    merge_sort(a, tmp, h, kind);
-    merge_sort(a + h, tmp, n - h, kind);
+    /* Keep descending comparisons in the same order as the position sort,
+       including small runs and unordered decimal operands. */
+    merge_sort(a, tmp, h, kind, descending);
+    merge_sort(a + h, tmp, n - h, kind, descending);
     int64_t i = 0, j = h, k = 0;
-    while (i < h && j < n) tmp[k++] = pl_slot_compare(a[j], a[i], kind) < 0 ? a[j++] : a[i++];
+    while (i < h && j < n) {
+        int c = pl_slot_compare(a[j], a[i], kind);
+        tmp[k++] = (descending ? c > 0 : c < 0) ? a[j++] : a[i++];
+    }
     while (i < h) tmp[k++] = a[i++];
     while (j < n) tmp[k++] = a[j++];
     memcpy(a, tmp, n * sizeof *a);
@@ -129,12 +134,8 @@ void pl_list_sort_by(List *l, List *keys, const char *key_desc, int32_t descendi
 
 void pl_list_sort(List *l, const char *desc, int32_t descending) {
     if (l->len < 2) return;
-    if (descending) {
-        pl_list_sort_by(l, l, desc, 1);
-        return;
-    }
     int64_t *tmp = l->plain ? (int64_t *)pl_alloc_text(l->len * sizeof *tmp) : pl_alloc(l->len * sizeof *tmp);
-    merge_sort(l->items, tmp, l->len, *desc);
+    merge_sort(l->items, tmp, l->len, *desc, descending);
 }
 
 int64_t pl_list_best(List *l, List *keys, const char *key_desc, int32_t largest) {

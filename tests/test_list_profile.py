@@ -1,6 +1,8 @@
 """Opt-in native list-growth snapshots. Conservative roots vary with optimization."""
+from hashlib import sha256
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -56,6 +58,23 @@ class ListProfile(unittest.TestCase):
     @unittest.skipUnless(PLAIN.is_file(), "build the Rust compiler first")
     def test_rust_native(self):
         self.verify([PLAIN])
+
+    @unittest.skipUnless(shutil.which("clang"), "needs clang")
+    def test_descending_sort_uses_one_stable_scratch_buffer(self):
+        runtime = ROOT / "runtime"
+        fixture = Path(__file__).with_name("list_sort_scratch.c")
+        sources = [runtime / (name + ".c") for name in ("list", "core", "map", "text", "crypto", "json", "time")]
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / "sort"
+            subprocess.run(["clang", "-O2", "-I", runtime, "-ffunction-sections", "-fdata-sections",
+                            "-Wl,--gc-sections", "-Wl,--wrap=pl_alloc,--wrap=pl_alloc_text",
+                            fixture, *sources, "-lgc", "-lm", "-ldl", "-o", exe],
+                           check=True, timeout=60, capture_output=True)
+            result = subprocess.run([exe], cwd=folder, check=True, timeout=10, capture_output=True)
+        self.assertEqual(result.stderr, b"")
+        # Preserve the old comparison outcome even for unordered decimal values.
+        self.assertEqual(sha256(result.stdout).hexdigest(),
+                         "d3a68e428769d2813691164dc55e98e596b835165f0442c381cd0287c75f9302")
 
     def test_sample_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
