@@ -13,7 +13,22 @@ from plainc.errors import EngError
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = os.environ.get("PLAIN_BUFFER_BIN")
 BASE = "set data to a byte buffer of size 3.\nset byte 2 of data to 128.\n"
+LIMIT_CASE = """set data to a byte buffer of size 1048576.
+set byte 1 of data to 0.
+set byte 2 of data to 128.
+set byte 1048576 of data to 255.
+set last to bytes 1048576 to 1048576 of data.
+try to set data to a byte buffer of size 1048577, and if that fails, say the error kind.
+set byte 1 of last to 7.
+say byte 1 of data.
+say byte 2 of data.
+say byte 1048576 of data.
+say byte 1 of last.
+try to say byte 2 of last, and if that fails, say the error kind.
+"""
+LIMIT_OUTPUT = "buffer\n0\n128\n255\n7\nbuffer\n"
 CASES = [
+    (LIMIT_CASE, LIMIT_OUTPUT),
     (BASE + """set saved to data.
 set (copy) draft to data.
 set (snapshot) original to data.
@@ -64,6 +79,23 @@ class ByteBuffers(unittest.TestCase):
         for text, expected in INVALID:
             with self.subTest(text=text), self.assertRaisesRegex(EngError, expected):
                 engc.compile_source(text)
+
+    @unittest.skipUnless(BINARY, "set PLAIN_BUFFER_BIN for extra native checks")
+    def test_limit_case_native_executables(self):
+        env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "bytes.eng"
+            path.write_text(LIMIT_CASE, encoding="utf-8")
+            tools = ([sys.executable, "-B", str(ROOT / "engc.py")], [BINARY])
+            for i, cmd in enumerate(tools):
+                with self.subTest(tool=cmd):
+                    exe = Path(folder) / f"limit-{i}"
+                    result = subprocess.run([*cmd, "build", str(path), "-o", str(exe)],
+                                            text=True, capture_output=True, env=env, timeout=90)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    result = subprocess.run([exe], text=True, capture_output=True, env=env, timeout=30)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, LIMIT_OUTPUT, ""))
 
     @unittest.skipUnless(BINARY, "set PLAIN_BUFFER_BIN for extra native checks")
     def test_native(self):
