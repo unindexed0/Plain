@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import Lock
 
 from .branch_coverage import Tracer
-from .core import Assign, Fail, Print, RemoveAt, RemoveKey, RemoveValue, Return, walk_stmts
+from .core import Assign, Fail, Print, RemoveAt, RemoveKey, RemoveValue, Repeat, Return, walk_stmts
 
 
 class AppTrace(Tracer):
@@ -29,6 +29,8 @@ class AppTrace(Tracer):
                     arm = "remove"
                 elif statements and isinstance(statement, Fail):
                     arm = "fail"
+                elif statements and isinstance(statement, Repeat):
+                    arm = "repeat"
                 else:
                     continue
                 span = getattr(statement, f"authored_{arm}", None)

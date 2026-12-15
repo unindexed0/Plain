@@ -3331,7 +3331,18 @@ impl<'a> Parser<'a> {
             return Ok(Node::Stmt(self.authored_if(cond, vec![b], &toks[guard..], origins)));
         }
         if k == "REPEAT" {
-            return Ok(Node::Stmt(self.repeat(toks)?));
+            let statement = self.repeat(toks)?;
+            // A counted loop is an authored entry at its header, not at the
+            // comma-separated body. PRINT lowering and UNTIL do not qualify.
+            if matches!(statement.k, St::Repeat { .. }) {
+                if let Some(span) = origins.and_then(|o| {
+                    let times = toks.iter().find(|token| token.kind == "TIMES")?;
+                    o.authored_span(toks.first()?, times)
+                }) {
+                    crate::core::return_sites::record(&statement, span);
+                }
+            }
+            return Ok(Node::Stmt(statement));
         }
         if k == "KEEP" {
             let stop = toks.iter().position(|t| t.kind == "UNTIL" || t.kind == "WHILE");

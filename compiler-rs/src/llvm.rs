@@ -1827,6 +1827,7 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_out_reply", "");
             }
             St::Repeat { count, body } => {
+                self.cover_full_statement(s, TraceArm::Repeat);
                 let n = self.expr(count)?;
                 let ctr = self.counter_loop("%rep", "0");
                 let (cond, b, step, done) = (self.label("repeat.cond"), self.label("repeat.body"), self.label("repeat.next"), self.label("repeat.end"));
@@ -3116,6 +3117,7 @@ pub(crate) enum TraceArm {
     Assign,
     Remove,
     Fail,
+    Repeat,
 }
 
 #[derive(Clone, Copy)]
@@ -3139,6 +3141,7 @@ impl TraceArm {
             Self::Assign => "assign",
             Self::Remove => "remove",
             Self::Fail => "fail",
+            Self::Repeat => "repeat",
         }
     }
 }

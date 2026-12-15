@@ -719,3 +719,63 @@ test "Caught": expect score of 7 to be 4.
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_repeat_preview_records_header_entry_including_zero_trips() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use crate::syntax::split_sentences;
+    use std::collections::BTreeSet;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("repeat-preview");
+    let local = dir.join("local.eng");
+    let main = dir.join("main.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&local, r#"to find score of a number
+  set tally to 0.
+  repeat 0 times, set tally to 100. repeat 2 times, add the number to tally.
+  say "other" 3 times.
+  if the number is 0, repeat 4 times, say "unused".
+  give back tally.
+that's all.
+"#).unwrap();
+    let source = r#"use "local.eng".
+test "Loop": expect score of 4 to be 8.
+test "Optional": expect score of 0 to be 0.
+"#;
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    return_sites::scoped(|| {
+        let probe = "use \"local.eng\".\nsay score of 4.\nrepeat 0 times, say \"tail\".\n";
+        let compiled = crate::compile_with_authored_ifs(probe, file, crate::syntax::LEXICON_JSON, false, Some(2)).unwrap();
+        let repeats = walk(&compiled.prog).into_iter().filter(|s| matches!(s.k, St::Repeat { .. })).collect::<Vec<_>>();
+        assert_eq!(repeats.len(), 5);
+        assert!(repeats.iter().any(|s| s.line == 4 && s.file == local.to_str().unwrap() && return_sites::lookup(s).is_none()));
+        assert!(repeats.iter().any(|s| s.line == 3 && s.file == file && return_sites::lookup(s).is_none()));
+        for nodes in [&repeats, &clone_body(&repeats, "old", "new")] {
+            let spans = nodes.iter().filter_map(|s| {
+                let span = return_sites::lookup(s)?;
+                assert_eq!(s.file, local.to_str().unwrap());
+                Some((span.start, span.end))
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((3, 3), (3, 17)), ((3, 37), (3, 51)), ((5, 23), (5, 37))]));
+        }
+        for (cases, mode, optional) in [
+            (&cases[..1], llvm::CoveragePreview::Statement, false),
+            (&cases[..], llvm::CoveragePreview::Source, true),
+        ] {
+            let mut capture = None;
+            assert!(run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), mode).unwrap());
+            let points = capture.unwrap().into_iter().filter_map(|((path, start, end, arm), hit)| {
+                (arm == llvm::TraceArm::Repeat).then(|| {
+                    assert_eq!(path, "local.eng");
+                    ((start, end), hit)
+                })
+            }).collect::<BTreeMap<_, _>>();
+            assert_eq!(points, BTreeMap::from([
+                (((3, 3), (3, 17)), true), (((3, 37), (3, 51)), true), (((5, 23), (5, 37)), optional),
+            ]));
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -1996,7 +1996,13 @@ class Parser:
             body = self.sentence(strip_commas(toks[:guard]), origins)
             return self.authored_if(If(self.one_cond(toks[guard + 1:]), [body]), toks[guard:], origins)
         if k == "REPEAT":
-            return self.repeat(toks)
+            node = self.repeat(toks)
+            if origins is not None and isinstance(node, Repeat):
+                times = next(i for i, tok in enumerate(toks) if tok.kind == "TIMES")
+                span = self.authored_span(toks[:times + 1], origins)
+                if span is not None:
+                    node.authored_repeat = span
+            return node
         if k == "KEEP":
             stop = next((i for i, t in enumerate(toks) if t.kind in ("UNTIL", "WHILE")), None)
             if stop is None:
