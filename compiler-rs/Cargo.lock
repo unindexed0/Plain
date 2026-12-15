@@ -47,6 +47,7 @@ name = "plain"
 version = "0.3.0"
 dependencies = [
  "indexmap",
+ "serde_core",
  "serde_json",
 ]
 

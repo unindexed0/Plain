@@ -1,5 +1,7 @@
 use crate::pyfmt::json_str;
-use std::collections::HashSet;
+use serde_core::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
+use serde_json::value::RawValue;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -11,11 +13,127 @@ pub(super) fn valid(name: &str) -> bool {
         && !matches!(lower.as_bytes(), [b'c', b'o', b'm', b'0'..=b'9'] | [b'l', b'p', b't', b'0'..=b'9'])
 }
 
+fn canonical_number(raw: &str, out: &mut String) -> Result<(), ()> {
+    let (mantissa, power) = raw.split_once(['e', 'E']).unwrap_or((raw, ""));
+    let unsigned = mantissa.strip_prefix('-').unwrap_or(mantissa);
+    let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    let combined = format!("{whole}{fraction}");
+    let digits = combined.trim_start_matches('0');
+    let power = power.strip_prefix('+').unwrap_or(power);
+    let magnitude = power.strip_prefix('-').unwrap_or(power).trim_start_matches('0');
+    if magnitude.len() > 6 {
+        return Err(());
+    }
+    let exponent: i32 = if magnitude.is_empty() { 0 } else { magnitude.parse().map_err(|_| ())? };
+    let exponent = if power.starts_with('-') { -exponent } else { exponent };
+    if digits.is_empty() {
+        out.push('0');
+        return Ok(());
+    }
+    let point = digits.len() as i32 + exponent - fraction.len() as i32;
+    if (point - 1).abs() > 999999 {
+        return Err(());
+    }
+    let digits = digits.trim_end_matches('0');
+    if mantissa.starts_with('-') { out.push('-'); }
+    match point {
+        -5..=0 => {
+            out.push_str("0.");
+            for _ in point..0 { out.push('0'); }
+            out.push_str(digits);
+        }
+        1..=16 => {
+            let pos = point as usize;
+            if pos >= digits.len() {
+                out.push_str(digits);
+                for _ in digits.len()..pos { out.push('0'); }
+            } else {
+                out.push_str(&digits[..pos]);
+                out.push('.');
+                out.push_str(&digits[pos..]);
+            }
+        }
+        _ => {
+            out.push_str(&digits[..1]);
+            if digits.len() > 1 {
+                out.push('.');
+                out.push_str(&digits[1..]);
+            }
+            out.push('e');
+            out.push_str(&(point - 1).to_string());
+        }
+    }
+    Ok(())
+}
+
+struct UniqueObject<'a>(BTreeMap<String, &'a RawValue>);
+
+impl<'de> Deserialize<'de> for UniqueObject<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor;
+        impl<'de> Visitor<'de> for ObjectVisitor {
+            type Value = UniqueObject<'de>;
+
+            fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                fmt.write_str("a JSON object with unique keys")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut access: M) -> Result<Self::Value, M::Error> {
+                let mut map = BTreeMap::new();
+                while let Some(key) = access.next_key::<String>()? {
+                    let value = access.next_value::<&'de RawValue>()?;
+                    if map.insert(key, value).is_some() {
+                        return Err(de::Error::custom("duplicate JSON object key"));
+                    }
+                }
+                Ok(UniqueObject(map))
+            }
+        }
+        deserializer.deserialize_map(ObjectVisitor)
+    }
+}
+
+fn encode_json(value: &serde_json::value::RawValue, depth: usize, out: &mut String) -> Result<(), ()> {
+    if depth > 127 { return Err(()); }
+    let raw = value.get();
+    match raw.as_bytes().first() {
+        Some(b'{') => {
+            let UniqueObject(map) = serde_json::from_str(raw).map_err(|_| ())?;
+            out.push('{');
+            for (i, (name, child)) in map.into_iter().enumerate() {
+                if i > 0 { out.push(','); }
+                out.push_str(&json_str(&name));
+                out.push(':');
+                encode_json(child, depth + 1, out)?;
+            }
+            out.push('}');
+        }
+        Some(b'[') => {
+            let values: Vec<&RawValue> = serde_json::from_str(raw).map_err(|_| ())?;
+            out.push('[');
+            for (i, child) in values.into_iter().enumerate() {
+                if i > 0 { out.push(','); }
+                encode_json(child, depth + 1, out)?;
+            }
+            out.push(']');
+        }
+        Some(b'"') => {
+            let text: String = serde_json::from_str(raw).map_err(|_| ())?;
+            out.push_str(&json_str(&text));
+        }
+        Some(b'-' | b'0'..=b'9') => canonical_number(raw, out)?,
+        _ => out.push_str(raw),
+    }
+    Ok(())
+}
+
 fn normalized_json(raw: &str, name: &str) -> Result<String, String> {
-    let mut value: serde_json::Value = serde_json::from_str(raw)
-        .map_err(|_| format!("Snapshot {name} requires valid JSON."))?;
-    value.sort_all_objects();
-    Ok(format!("{value}\n"))
+    let error = |_| format!("Snapshot {name} requires valid JSON.");
+    let value: &serde_json::value::RawValue = serde_json::from_str(raw).map_err(|_| error(()))?;
+    let mut out = String::new();
+    encode_json(value, 0, &mut out).map_err(error)?;
+    out.push('\n');
+    Ok(out)
 }
 
 pub(super) struct Snapshots<'a> {
@@ -73,6 +191,9 @@ impl<'a> Snapshots<'a> {
             .map_err(|_| format!("Snapshot {name} must be UTF-8."))?;
         if kind == "json" {
             expected = normalized_json(&expected, name)?;
+            if expected.len() > 1048576 {
+                return Err(format!("Snapshot {name} is larger than 1 MiB."));
+            }
         }
         if expected == actual {
             return Ok(());

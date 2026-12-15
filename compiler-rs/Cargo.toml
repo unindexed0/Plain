@@ -10,7 +10,8 @@ name = "plain"
 path = "src/main.rs"
 
 [dependencies]
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_core = "1"
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 indexmap = "2"
 
 [profile.release]

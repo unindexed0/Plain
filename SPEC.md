@@ -1879,7 +1879,13 @@ and scripts outside the fragment are excluded. For a JSON response, write
 `expect JSON at "/items" to match the snapshot "items".` The runner sends a
 GET to the app under test over loopback and compares the JSON body with
 `items.snapshot.json`. Object keys are sorted recursively and insignificant
-whitespace is ignored; array order matters. This checks the body, not its
+whitespace is ignored; array order matters. Equivalent decimal spellings (such as
+`1`, `1.0`, and `1e0`) compare equal without rounding. Nonzero numbers
+with absolute values in `[1e-6, 1e16)` use fixed decimal notation; others use
+scientific notation. Negative zero is written as `0`. Escaped Unicode is
+decoded to characters. Duplicate object keys, nonfinite values, unpaired
+surrogates, and input or canonical exponents with magnitude above 999999
+are rejected. This checks the body, not its
 Content-Type header. Names within a test file must be unique across formats,
 ignoring case. Give tests in the same directory different names when they need
 independently updated snapshots.

@@ -209,12 +209,72 @@ class ScreenSnapshots(unittest.TestCase):
             self.assertIn("outside the test site", result.stdout)
             self.assertEqual(items.read_bytes(), expected)
 
+    def check_json_number_unicode(self, command):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            shutil.copytree(EXAMPLE / "json", root, dirs_exist_ok=True)
+            source = root / "app.eng"
+            items = root / "items.snapshot.json"
+            original = source.read_text(encoding="utf-8")
+
+            def reply(json_text):
+                quoted = json_text.replace("\\", "\\\\")
+                replacement = f"  reply '{quoted}'."
+                return "\n".join(replacement if line.lstrip().startswith("reply ") else line
+                                 for line in original.splitlines()) + "\n"
+
+            def run(*flags):
+                return subprocess.run([*command, "test", "app.eng", *flags], cwd=root,
+                                      capture_output=True, encoding="utf-8", timeout=75)
+
+            wire = r'{"whole":1.0,"tiny":1e-07,"large":18446744073709551617,"emoji":"\ud83d\ude03","zero":-0.0}'
+            expected = '{"emoji":"😃","large":1.8446744073709551617e19,"tiny":1e-7,"whole":1,"zero":0}\n'
+            source.write_text(reply(wire), encoding="utf-8")
+            result = run("--update-snapshot", "items")
+            self.assertEqual(result.returncode, 0, result)
+            self.assertEqual(items.read_bytes(), expected.encode())
+
+            equivalent = wire.replace("1.0", "10e-1").replace("1e-07", "0.00000010").replace("-0.0", "0e2")
+            source.write_text(reply(equivalent), encoding="utf-8")
+            result = run()
+            self.assertEqual(result.returncode, 0, result)
+            source.write_text(reply(wire.replace("18446744073709551617", "18446744073709551616")), encoding="utf-8")
+            result = run()
+            self.assertEqual(result.returncode, 1, result)
+            self.assertIn("1.8446744073709551617e19", result.stdout)
+            self.assertIn("1.8446744073709551616e19", result.stdout)
+            self.assertEqual(items.read_bytes(), expected.encode())
+
+            edge = '{"positive":10e999998,"negative":0.1e-999998}'
+            source.write_text(reply(edge), encoding="utf-8")
+            result = run("--update-snapshot", "items")
+            self.assertEqual(result.returncode, 0, result)
+            expected = '{"negative":1e-999999,"positive":1e999999}\n'
+            self.assertEqual(items.read_bytes(), expected.encode())
+            result = run()
+            self.assertEqual(result.returncode, 0, result)
+            result = run("--update-snapshot", "items")
+            self.assertEqual(result.returncode, 0, result)
+            self.assertEqual(items.read_bytes(), expected.encode())
+
+            for bad in [
+                r'{"x":"\ud800"}', '{"x":NaN}', '{"x":1e1000000}',
+                '{"x":10e999999}', '{"x":0.1e-999999}',
+                r'{"x":"\ud800","x":"good"}', r'{"outer":{"x":1,"\u0078":2}}',
+            ]:
+                source.write_text(reply(bad), encoding="utf-8")
+                result = run("--update-snapshot", "items")
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn("Snapshot items requires valid JSON.", result.stdout)
+                self.assertEqual(items.read_bytes(), expected.encode())
+
     def test_reference(self):
         command = [sys.executable, str(ROOT / "engc.py")]
         self.check_cli(command)
         self.check_html_cli(command)
         self.check_json_cli(command)
         self.check_input_guards(command)
+        self.check_json_number_unicode(command)
 
     @unittest.skipUnless(os.getenv("PLAIN_TEST_BINARY") or NATIVE.is_file(), "build the release compiler first")
     def test_native(self):
@@ -223,3 +283,4 @@ class ScreenSnapshots(unittest.TestCase):
         self.check_html_cli(command)
         self.check_json_cli(command)
         self.check_input_guards(command)
+        self.check_json_number_unicode(command)
