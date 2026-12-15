@@ -130,3 +130,9 @@ has been validated locally only; no hosted measurements are available.
 The multi-app report records SHA-256 digests of the part generator and
 the partition/edit harness under `generator`. These complement the input
 manifest hashes without storing local source paths.
+
+Both reports include a top-level `measurement_sha256` for the shared
+`measure.py` file, even on a failed scenario. Compare it alongside the
+input hashes: the timeout or RSS implementation can change independently
+of the generated program. Older reports without this field have unknown
+measurement code provenance.

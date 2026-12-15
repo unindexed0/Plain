@@ -1,5 +1,6 @@
 """Bounded checks for the Linux benchmark; do not time a large compile in normal CI."""
 import errno
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -56,6 +57,7 @@ else:
             self.assertNotIn(tmp, raw)
             self.assertNotIn(os.getcwd(), raw)
             report = json.loads(raw)
+            self.assertEqual(report["measurement_sha256"], sha256(Path(measure.__file__).read_bytes()).hexdigest())
             rows = report["scenarios"]
             self.assertEqual(tuple(row["name"] for row in rows), measure.SCENARIOS)
             self.assertTrue(all(r["peak_rss_kib"] > 0 and r["seconds"] >= 0 for r in rows))

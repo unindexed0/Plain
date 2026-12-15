@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from make_big import part
-from measure import DEFAULT_PLAIN, digest, measure
+from measure import DEFAULT_PLAIN, digest, measure, measurement_sha256
 
 SCHEMA = 1
 SCENARIOS = ("check_all", "clean_build_all", "edit_one_build")
@@ -103,6 +103,7 @@ def benchmark(plain, apps, parts, seed, invocation_limit, overall_limit, profile
     report = {
         "schema": SCHEMA, "workload": "independent-app-entries", "profile": profile,
         "apps": apps, "parts_per_app": parts, "seed": seed,
+        "measurement_sha256": measurement_sha256(),
         "generator": {"part_sha256": digest(Path(__file__).with_name("make_big.py").read_bytes()),
                       "partition_sha256": digest(Path(__file__).read_bytes())},
         "total_lines": sum(row["lines"] for row in rows),

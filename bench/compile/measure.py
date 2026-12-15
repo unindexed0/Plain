@@ -23,6 +23,10 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def measurement_sha256():
+    return digest(Path(__file__).read_bytes())
+
+
 def inputs(parts, seed):
     # Keep the original corpus byte-for-byte. Only the edited part depends on the seed.
     original = subprocess.check_output([sys.executable, HERE / "make_big.py", str(parts)])
@@ -89,6 +93,7 @@ def benchmark(plain, parts, seed, timeout, output, profile=None, application_cac
     report = {
         "schema": 1, "profile": profile or "default", "application_cache": application_cache, "parts": parts, "seed": seed, "edit_line": line, "timeout_seconds": timeout,
         "generator_sha256": digest((HERE / "make_big.py").read_bytes()),
+        "measurement_sha256": measurement_sha256(),
         "machine": {"os": "Linux", "arch": platform.machine(), "cpu_count": len(os.sched_getaffinity(0)),
                     "python": platform.python_version()},
         "compiler": {"sha256": digest(plain.read_bytes()),

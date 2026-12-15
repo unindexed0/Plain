@@ -82,6 +82,7 @@ else:
             self.assertEqual(report["compiler"]["plain_default_edition"], 2026)
             self.assertEqual(report["profile"], "debug")
             harness = Path(measure_apps.__file__)
+            self.assertEqual(report["measurement_sha256"], sha256(harness.with_name("measure.py").read_bytes()).hexdigest())
             self.assertEqual(report["generator"], {
                 "part_sha256": sha256(harness.with_name("make_big.py").read_bytes()).hexdigest(),
                 "partition_sha256": sha256(harness.read_bytes()).hexdigest(),
