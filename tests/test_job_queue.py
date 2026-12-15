@@ -1,5 +1,7 @@
 """Exercise backpressure and aggregate metrics without starting a web server."""
+import ctypes.util
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -106,6 +108,23 @@ long long queuegate(long long action) {
                     result = subprocess.run([exe], env=env, check=True, capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.stdout, "2\noverload\nThe background queue is full.\ncancelled\ncancelled\n3\n1\n1\n20\n40\n")
                     self.assertEqual(result.stderr, "")
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("clang"),
+                         "needs Linux and clang")
+    def test_timer_progress_during_sqlite_contention(self):
+        if not ctypes.util.find_library("sqlite3"):
+            self.skipTest("needs SQLite")
+        root = Path(__file__).resolve().parents[1]
+        fixture = Path(__file__).with_name("timer_during_sqlite_busy.c")
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder) / "timer"
+            runtime = [root / "runtime" / (name + ".c") for name in ("map", "list", "json")]
+            subprocess.run(["clang", "-O2", "-ffunction-sections", "-fdata-sections",
+                            "-Wl,--gc-sections", fixture, *runtime, "-lgc", "-lm", "-ldl", "-o", exe],
+                           check=True, timeout=60, capture_output=True)
+            env = dict(os.environ, PLAIN_WORKERS="1", PLAIN_QUEUE_LIMIT="0", GC_MARKERS="1")
+            result = subprocess.run([exe], cwd=folder, env=env, timeout=5, capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
 
     def test_eager_interpreter_metrics(self):
         lines = Operations(None).metrics().splitlines()
