@@ -186,11 +186,23 @@ def time_of_day(s, i, j, line, file):
 
 
 def tokenize(s, line, file=""):
+    return _tokenize(s, line, file, None)
+
+
+def tokenize_with_offsets(s, line, file=""):
+    """Pair each raw token with zero-based scalar offsets [start, end)."""
+    offsets = []
+    return list(zip(_tokenize(s, line, file, offsets), offsets))
+
+
+def _tokenize(s, line, file, offsets):
     toks, i = [], 0
     while i < len(s):
+        start = i
         ch = s[i]
         if ch.isspace():
             i += 1
+            continue
         elif ch == '"' or (ch == "'" and not (i > 0 and s[i - 1].isalnum())):
             j, text = i + 1, ""
             while j < len(s) and not (s[j] == ch and not (ch == "'" and is_apostrophe(s, j))):
@@ -209,6 +221,8 @@ def tokenize(s, line, file=""):
             if j - i <= 2 and s[j:j + 1] == ":" and re.fullmatch(r"\d\d", s[j + 1:j + 3]) and not s[j + 3:j + 4].isdigit():
                 toks.append(time_of_day(s, i, j, line, file))
                 i += len(toks[-1].text)
+                if offsets is not None:
+                    offsets.append((start, i))
                 continue
             if j + 1 < len(s) and s[j] == "." and s[j + 1].isdigit():
                 j += 1
@@ -240,6 +254,8 @@ def tokenize(s, line, file=""):
         else:
             raise EngError(f'I don\'t understand the symbol "{ch}". Put it inside quotes if it is part of a text.',
                            line, file)
+        if offsets is not None:
+            offsets.append((start, min(i, len(s))))
     return toks
 
 

@@ -306,6 +306,18 @@ fn escape(c: char) -> char {
 }
 
 pub fn tokenize(text: &str, line: u32, file: &str) -> Res<Vec<Tok>> {
+    tokenize_impl(text, line, file, |token, _, _| token)
+}
+
+/// Pair each raw token with zero-based scalar offsets [start, end).
+#[allow(dead_code)] // Canonical provenance is not wired yet.
+pub fn tokenize_with_offsets(text: &str, line: u32, file: &str) -> Res<Vec<(Tok, std::ops::Range<usize>)>> {
+    tokenize_impl(text, line, file, |token, start, end| (token, start..end))
+}
+
+fn tokenize_impl<T>(
+    text: &str, line: u32, file: &str, project: impl Fn(Tok, usize, usize) -> T,
+) -> Res<Vec<T>> {
     let s: Vec<char> = text.chars().collect();
     let mut toks = Vec::new();
     let mut i = 0;
@@ -326,7 +338,8 @@ pub fn tokenize(text: &str, line: u32, file: &str) -> Res<Vec<Tok>> {
                 value.push(s[j]);
                 j += 1;
             }
-            toks.push(Tok::new("STR", &value, &slice(i, (j + 1).min(s.len()))));
+            let end = (j + 1).min(s.len());
+            toks.push(project(Tok::new("STR", &value, &slice(i, end)), i, end));
             i = j + 1;
         } else if ch.is_ascii_digit() {
             let mut j = i;
@@ -351,7 +364,7 @@ pub fn tokenize(text: &str, line: u32, file: &str) -> Res<Vec<Tok>> {
                     ));
                 }
                 let value: Vec<String> = parts.iter().map(|p| format!("{:02}", p)).collect();
-                toks.push(Tok::new("STR", &value.join(":"), &raw));
+                toks.push(project(Tok::new("STR", &value.join(":"), &raw), i, end));
                 i = end;
                 continue;
             }
@@ -362,11 +375,11 @@ pub fn tokenize(text: &str, line: u32, file: &str) -> Res<Vec<Tok>> {
                 }
                 let t = slice(i, j);
                 let x: f64 = t.parse().unwrap();
-                toks.push(Tok { kind: "DEC".into(), value: float_repr(x), num: 0, dec: x, text: t, sym: false, pos: 0 });
+                toks.push(project(Tok { kind: "DEC".into(), value: float_repr(x), num: 0, dec: x, text: t, sym: false, pos: 0 }, i, j));
             } else {
                 let t = slice(i, j);
                 let n: i64 = t.parse().unwrap_or(i64::MAX);
-                toks.push(Tok::int(n, &t));
+                toks.push(project(Tok::int(n, &t), i, j));
             }
             i = j;
         } else if ch.is_alphabetic() || ch == '_' {
@@ -377,20 +390,20 @@ pub fn tokenize(text: &str, line: u32, file: &str) -> Res<Vec<Tok>> {
                 j += 1;
             }
             let t = slice(i, j);
-            toks.push(Tok::word(&t.to_lowercase(), &t));
+            toks.push(project(Tok::word(&t.to_lowercase(), &t), i, j));
             i = j;
         } else if i + 1 < s.len() && [">=", "<=", "!="].contains(&slice(i, i + 2).as_str()) {
             let t = slice(i, i + 2);
-            toks.push(Tok::new("SYM", &t, &t));
+            toks.push(project(Tok::new("SYM", &t, &t), i, i + 2));
             i += 2;
         } else if "+-*×/<>=%^".contains(ch) {
-            toks.push(Tok::new("SYM", &ch.to_string(), &ch.to_string()));
+            toks.push(project(Tok::new("SYM", &ch.to_string(), &ch.to_string()), i, i + 1));
             i += 1;
         } else if ch == ',' {
-            toks.push(Tok::new("COMMA", ",", ","));
+            toks.push(project(Tok::new("COMMA", ",", ","), i, i + 1));
             i += 1;
         } else if ch == '(' || ch == ')' {
-            toks.push(Tok::new(if ch == '(' { "LP" } else { "RP" }, &ch.to_string(), &ch.to_string()));
+            toks.push(project(Tok::new(if ch == '(' { "LP" } else { "RP" }, &ch.to_string(), &ch.to_string()), i, i + 1));
             i += 1;
         } else {
             return Err(EngError::new(
@@ -619,5 +632,30 @@ mod source_origin_tests {
         assert_eq!(mapped.len(), 2);
         assert_eq!(mapped[0].1, (1..12).map(|col| Some((1, col))).collect::<Vec<_>>());
         assert_eq!(mapped[1].1, (14..21).map(|col| Some((1, col))).collect::<Vec<_>>());
+    }
+}
+
+#[cfg(test)]
+mod raw_token_offset_tests {
+    use super::*;
+
+    #[test]
+    fn unicode_escapes_and_multiple_clauses() {
+        let text = r#"say "Қ\n😀", then say 09:30:15 >= 2.5"#;
+        let plain = tokenize(text, 1, "").unwrap();
+        let mapped = tokenize_with_offsets(text, 1, "").unwrap();
+        let expected = [0..3, 4..10, 10..11, 12..16, 17..20, 21..29, 30..32, 33..36];
+        assert_eq!(mapped.len(), expected.len());
+        assert_eq!(mapped.len(), plain.len());
+        let chars = text.chars().collect::<Vec<_>>();
+        for (((token, range), expected), original) in mapped.iter().zip(expected).zip(plain) {
+            assert_eq!(*range, expected);
+            assert_eq!(token.text, chars[range.clone()].iter().collect::<String>());
+            assert_eq!((&token.kind, &token.value, token.num, token.dec, token.sym, token.pos),
+                       (&original.kind, &original.value, original.num, original.dec, original.sym, original.pos));
+            assert_eq!(token.pos, 0);
+        }
+        assert_eq!(mapped[1].0.value, "Қ\n😀");
+        assert_eq!(mapped[1].0.text, r#""Қ\n😀""#);
     }
 }
