@@ -18,7 +18,7 @@ import urllib.request
 from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, DeleteFile,
                    EmptyMap, Exit, ForEach, ForRange, FuncDef, Handler, If, Index, IsNum, ListLit, Logic, Lookup,
                    Msg, MsgNum, Name, Num, OneOf, Persist, Print, Random, RandomItem, RemoveAt, RemoveKey,
-                   RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, Truth, Var, While, WriteFile,
+                   RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
                    english, New, Field, Nothing, Try, Fail, ErrorText, Comprehension, BestBy, FromJson, Eval,
                    Lambda, Apply, IsKind, Parallel, ToMoney, Foreign, PY_RUNNER, spec_phrase, Background,
                    Await, stored_lists, is_as_one, as_one_names, rule_temporaries, is_job, job_timing, job_first_run,
@@ -304,6 +304,8 @@ class Interpreter:
 
     def ev(self, e):
         if isinstance(e, (Num, Dec, Text)):
+            return e.value
+        if isinstance(e, BoolLit):
             return e.value
         if isinstance(e, Truth):
             return True

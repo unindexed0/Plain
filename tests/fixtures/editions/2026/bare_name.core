@@ -1,0 +1,2 @@
+Assign(Var(orchard total), Int(4))
+Print(Bin(+, Var(orchard total), Int(1)))

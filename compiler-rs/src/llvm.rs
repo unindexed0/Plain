@@ -422,6 +422,7 @@ impl<'a> Gen<'a> {
             Ex::Num(n) => n.to_string(),
             Ex::Dec(x) => fconst(*x),
             Ex::Text(s) => self.string(s),
+            Ex::BoolLit(b) => b.to_string(),
             Ex::Truth => "true".into(),
             Ex::Var(v) => {
                 let a = self.addr(v);

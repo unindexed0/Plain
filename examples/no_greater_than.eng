@@ -1,0 +1,6 @@
+set x to 4.
+repeat 3 times
+  if x is no greater than 5, say "yes".
+  otherwise, say "no".
+  set x to x plus 1.
+done.

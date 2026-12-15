@@ -13,7 +13,7 @@ import re
 from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, DeleteFile,
                    ElseMark, EmptyMap, End, Exit, ForEach, ForRange, FuncDef, FuncSig, Handler, If, Index, IsNum,
                    ListLit, Logic, Lookup, Msg, MsgNum, Name, Num, OneOf, Persist, Print, Random, RandomItem,
-                   RemoveAt, RemoveKey, RemoveValue, Repeat, Reply, Return, Reverse, Seq, Slice, Sort, Text, Truth,
+                   RemoveAt, RemoveKey, RemoveValue, Repeat, Reply, Return, Reverse, Seq, Slice, Sort, Text, BoolLit, Truth,
                    Var, While, WriteFile, english, KindInfo, New, Field, Nothing, Try, Fail, ErrorText,
                    ErrorMark, Comprehension, BestBy, FromJson, Eval, Lambda, Apply, walk_expr, IsKind, Parallel,
                    ToMoney, Foreign, Background, Await, is_as_one, is_job, walk_stmts, WEEKDAYS, PERIODS)
@@ -690,7 +690,8 @@ def fill_families(funcs):
 # ───────────── the parser ─────────────
 
 class Parser:
-    def __init__(self, lx, funcs, kinds=None):
+    def __init__(self, lx, funcs, kinds=None, strict=False):
+        self.strict = strict
         self.lx = lx
         self.funcs = funcs
         self.kinds = kinds or Kinds()
@@ -812,6 +813,8 @@ class Parser:
     def word_atoms(self, toks, i):
         t = toks[i]
         k = t.kind
+        if k in ("TRUE", "FALSE"):
+            return [(BoolLit(k == "TRUE"), i + 1)]
         if is_word(t, USER + "time") and i + 1 < len(toks) and is_word(toks[i + 1], "zone"):
             return [(Builtin("visitor_zone", []), i + 2)]
         if is_word(t, "form") and i + 1 < len(toks) and is_word(toks[i + 1], "token") and self.scope_of("form token") is None:
@@ -1013,7 +1016,15 @@ class Parser:
             return res
         if any(isinstance(e, Call) for e, _ in res):
             return res
-        return res + [(Text(t.text), i + 1)]   # an unknown single word is just text
+        # A longer reading may win. Diagnose only if this fallback survives.
+        literal = Text(t.text)
+        if self.strict:
+            names = set(self.locals) | set(self.globals)
+            visible = sorted(n for n in names if self.scope_of(n) is not None)
+            close = difflib.get_close_matches(t.value, visible, n=1, cutoff=0.7)
+            hint = f' Did you mean "{close[0]}"?' if close else ""
+            literal.strict_error = f'Unknown name "{t.text}".{hint} For text, write "{t.text}".'
+        return res + [(literal, i + 1)]
 
     def function_value(self, toks, i):
         """a function that turns x into x times 2 / a function that takes a and b and gives back a plus b"""
@@ -2096,6 +2107,10 @@ class Parser:
                 if len(head) == 1 and head[0].kind not in ("WORD", "IT"):
                     self.err(f'"{head[0].text}" is a word the language already uses, so it can\'t be a name. '
                              f'Pick another name for this value.')
+                if len(head) + 1 == len(toks) and toks[-1].kind == "TO":
+                    raw = self.raw_text.rstrip()
+                    where = f" (character {len(raw) + 1} of this sentence)" if raw.lower().endswith(" to") else ""
+                    self.err(f'Expected a value after "to"{where}. Write it like: set age to 18.')
                 self.err(self.hint(toks).strip() or 'Write it like: set age to 18.')
             return None
         target, v = self.choose(cands, "this", toks, key=lambda c: f"{describe(c[0])}|{c[1]}",
@@ -2318,7 +2333,7 @@ def opens_group(text):
     return "," not in outside and ":" not in outside
 
 
-def parse_program(src, file="", lx=None, as_written=False):
+def parse_program(src, file="", lx=None, as_written=False, strict=False):
     """The sentences read into a tree. as_written keeps an app's screens and taps as they are written (for fmt)
     instead of turning them into the rules of a site."""
     lx = lx or Lexicon()
@@ -2348,7 +2363,7 @@ def parse_program(src, file="", lx=None, as_written=False):
         if is_adjective_decl(s.text) and not is_kind_decl(s.text):
             funcs.add(adjective_header(s, lx, len(funcs.sigs), kinds))
     make_families(funcs, kinds)
-    p = Parser(lx, funcs, kinds)
+    p = Parser(lx, funcs, kinds, strict)
     if any(is_screen_header(s.text) for s in sentences):
         p.app = new_app()
     for sig in funcs.sigs:

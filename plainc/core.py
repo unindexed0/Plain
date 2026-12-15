@@ -27,7 +27,13 @@ class Dec:
 @dataclass(eq=False)
 class Text:
     value: str
+    strict_error: str = ""
     def __str__(self): return f"Text({json.dumps(self.value, ensure_ascii=False)})"
+
+@dataclass(eq=False)
+class BoolLit:
+    value: bool
+    def __str__(self): return f"Bool({str(self.value).lower()})"
 
 @dataclass(eq=False)
 class Truth:
@@ -716,6 +722,8 @@ def english(e, top=True):
         return str(e.value)
     if isinstance(e, Dec):
         return repr(e.value)
+    if isinstance(e, BoolLit):
+        return str(e.value).lower()
     if isinstance(e, Text):
         return json.dumps(e.value, ensure_ascii=False)
     if isinstance(e, Var):

@@ -13,7 +13,7 @@ only automatic conversion.
 from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, DeleteFile,
                    EmptyMap, Exit, ForEach, ForRange, FuncDef, Handler, If, Index, IsNum, ListLit, Logic, Lookup,
                    Msg, MsgNum, Name, Num, OneOf, Persist, Print, Random, RandomItem, RemoveAt, RemoveKey,
-                   RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, Truth, Var, While, WriteFile,
+                   RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
                    english, New, Field, Nothing, FuncSig, clone_body, Try, Fail, ErrorText, Comprehension, BestBy,
                    FromJson, Eval, spec_words, Lambda, Apply, IsKind, Parallel, stmt_exprs, walk_expr,
                    lambdas_in, walk_stmts, ToMoney, Foreign, Background, Await)
@@ -514,7 +514,11 @@ class Checker:
         if isinstance(e, Dec):
             return FLOAT
         if isinstance(e, Text):
+            if e.strict_error:
+                self.fail(e.strict_error)
             return TEXT
+        if isinstance(e, BoolLit):
+            return BOOL
         if isinstance(e, Truth):
             return BOOL
         if isinstance(e, Var):

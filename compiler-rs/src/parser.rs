@@ -1146,6 +1146,7 @@ pub enum Node {
 type Cands = Vec<(E, usize)>;
 
 struct Parser<'a> {
+    strict: bool,
     lx: &'a Lexicon,
     funcs: &'a Funcs,
     kinds: &'a Kinds,
@@ -1342,6 +1343,9 @@ impl<'a> Parser<'a> {
         let t = &toks[i];
         let k = t.kind.as_str();
         let one = |e: E| Ok(vec![(e, i + 1)]);
+        if matches!(k, "TRUE" | "FALSE") {
+            return one(ex(Ex::BoolLit(k == "TRUE")));
+        }
         if t.is_word(&["their.time"]) && is_word(toks.get(i + 1), &["zone"]) {
             return Ok(vec![(builtin("visitor_zone", vec![]), i + 2)]);
         }
@@ -1699,7 +1703,15 @@ impl<'a> Parser<'a> {
         if res.iter().any(|(e, _)| matches!(e.k, Ex::Call { .. })) {
             return Ok(res);
         }
-        res.push((text(&t.text), i + 1)); // an unknown single word is just text
+        // A longer reading may win. Diagnose only if this fallback survives.
+        let mut literal = text(&t.text);
+        if self.strict {
+            let names = self.locals.keys().chain(self.globals.keys()).filter(|n| self.scope_of(n).is_some());
+            let hint = did_you_mean(&t.value, names);
+            let message = format!("Unknown name \"{}\".{} For text, write \"{}\".", t.text, hint, t.text);
+            Rc::get_mut(&mut literal).unwrap().strict_error = Some(message.into_boxed_str());
+        }
+        res.push((literal, i + 1));
         Ok(res)
     }
 
@@ -3505,6 +3517,15 @@ impl<'a> Parser<'a> {
                         head[0].text
                     ));
                 }
+                if head.len() + 1 == toks.len() && toks[head.len()].kind == "TO" {
+                    let raw = self.raw_text.trim_end();
+                    let where_ = if raw.to_ascii_lowercase().ends_with(" to") {
+                        format!(" (character {} of this sentence)", raw.chars().count() + 1)
+                    } else {
+                        String::new()
+                    };
+                    return self.err(format!("Expected a value after \"to\"{where_}. Write it like: set age to 18."));
+                }
                 let hint = self.hint(toks);
                 return self.err(if hint.is_empty() { "Write it like: set age to 18.".to_string() } else { hint.trim().to_string() });
             }
@@ -4081,17 +4102,17 @@ fn opens_group(text: &str) -> bool {
     !outside.contains(',') && !outside.contains(':')
 }
 
-pub fn parse_program(src: &str, file: &str, lx: &mut Lexicon) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false)
+pub fn parse_program(src: &str, file: &str, lx: &mut Lexicon, strict: bool) -> Res<(Vec<S>, Funcs)> {
+    read_program(src, file, lx, false, strict)
 }
 
 /// The sentences read into a tree, with an app's screens and taps kept as they are written (for fmt) instead of
 /// turned into the rules of a site.
 pub fn parse_as_written(src: &str, file: &str, lx: &mut Lexicon) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, true)
+    read_program(src, file, lx, true, false)
 }
 
-fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool) -> Res<(Vec<S>, Funcs)> {
+fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, strict: bool) -> Res<(Vec<S>, Funcs)> {
     let mut seen = HashSet::new();
     if !file.is_empty() {
         seen.insert(abspath(file));
@@ -4166,6 +4187,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool) -> Re
     let kept_as_written;
     {
         let mut p = Parser {
+            strict,
             lx,
             funcs: &funcs,
             kinds: &kinds,

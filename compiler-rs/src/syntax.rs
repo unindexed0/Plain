@@ -61,7 +61,11 @@ pub struct Lexicon {
 
 impl Lexicon {
     pub fn load() -> Lexicon {
-        let data: serde_json::Value = serde_json::from_str(LEXICON_JSON).expect("lexicon.json");
+        Self::from_json(LEXICON_JSON)
+    }
+
+    pub fn from_json(json: &str) -> Lexicon {
+        let data: serde_json::Value = serde_json::from_str(json).expect("lexicon.json");
         let strings = |k: &str| -> HashSet<String> {
             data[k].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect()
         };

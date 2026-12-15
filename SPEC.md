@@ -47,6 +47,11 @@ Before reading a sentence, the compiler simplifies it mechanically, in this orde
 
 ## 2. Types
 
+In edition 2026, a single unknown word still counts as text by default.
+Use `plain check FILE --strict` to reject that fallback in expressions.
+After `set score to 5.`, `say scroe.` suggests `score`. Write `say "scroe".`
+for literal text. Strict checking also works with `--json`.
+
 | Type | How it appears | How it prints |
 |---|---|---|
 | whole number | `18`, `five`, arithmetic with whole numbers | `18` |
@@ -709,7 +714,7 @@ use the package "colours".
 | more | `is more than`, `is greater than`, `is bigger than`, `is larger than`, `is higher than`, `is above`, `is over`, `exceeds`, `>` |
 | less | `is less than`, `is smaller than`, `is fewer than`, `is lower than`, `is below`, `is under`, `<` |
 | at least | `is at least`, `is not less than`, `>=` |
-| at most | `is at most`, `is not more than`, `<=` |
+| at most | `is at most`, `is no greater than`, `is not more than`, `<=` |
 | contains | `contains`, `contain`, `includes` (text, a list, a table by key) |
 | starts with | `starts with`, `begins with` |
 | password | `matches the password hash` (section 9.7.1) |
@@ -1647,6 +1652,17 @@ The rules of an edition:
 - within an edition no phrase changes its meaning or disappears; articles, polite words, label words, number words, contractions, symbols and currencies don't change at all;
 - new phrases can be added within an edition only if no program that compiled before is read differently (the examples and tests guard this);
 - anything else is a new edition with its own snapshot.
+
+The default edition is 2026. To preview 2027, put `--edition 2027` **before** `check`, `run`,
+`build`, `ir`, `core` or `explain` in either CLI. For example: `plain --edition 2027 run flags.eng`.
+These commands also accept explicit `--edition 2026`. Other commands do not accept the selector.
+Arguments after the file in `run` and `debug` belong to the program. The selection applies to the
+whole compilation, including imported sentences. It does not change the default or the package lock.
+
+The 2027 snapshot (`editions/2027.json`) reserves the words `true` and `false` as yes/no literals.
+They follow ordinary keyword capitalization rules. Quoted spellings are still text. For example,
+`set enabled to true. if enabled, say "On".` prints `On`. In 2026 the bare words are not literals
+and can still be used as names.
 
 The snapshot of the edition is `editions/2026.json`; the `Editions` test checks the vocabulary against it.
 

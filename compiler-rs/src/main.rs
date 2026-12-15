@@ -25,6 +25,7 @@ use crate::syntax::{EngError, Lexicon};
 const USAGE: &str = "plain: compiler for Plain, a programming language written as plain English.
 
 Usage:
+    plain --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
     plain --version                 the version and the edition of the vocabulary
     plain update                    install the latest verified release
     plain run   FILE [ARGS...]      build the program and run it right away
@@ -33,7 +34,7 @@ Usage:
     plain deploy FILE user@host     install a site as a systemd service and check its health
     plain test  FILE                run the app's tests with fresh state for each case
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
-    plain check FILE [--json]       only check the program, build nothing
+    plain check FILE [--strict] [--json]       only check the program, build nothing
     plain ir    FILE                print the LLVM IR
     plain core  FILE                print the Core IR
     plain get   FILE                download the packages FILE uses; write plain.lock
@@ -55,14 +56,18 @@ struct Program {
     file: String,
 }
 
-fn compile(path: &str) -> Result<Program, EngError> {
+fn compile(path: &str, vocabulary: &str, strict: bool) -> Result<Program, EngError> {
     let src = std::fs::read_to_string(path).map_err(|_| EngError::new(format!("I can't find the file {}.", path), 0, ""))?;
-    compile_source(&src, path)
+    compile_with(&src, path, vocabulary, strict)
 }
 
 fn compile_source(src: &str, path: &str) -> Result<Program, EngError> {
-    let mut lx = Lexicon::load();
-    let (mut prog, funcs) = parser::parse_program(src, path, &mut lx)?;
+    compile_with(src, path, syntax::LEXICON_JSON, false)
+}
+
+fn compile_with(src: &str, path: &str, vocabulary: &str, strict: bool) -> Result<Program, EngError> {
+    let mut lx = Lexicon::from_json(vocabulary);
+    let (mut prog, funcs) = parser::parse_program(src, path, &mut lx, strict)?;
     let types = types::check(&mut prog, &funcs)?;
     Ok(Program { prog, types, funcs, file: path.to_string() })
 }
@@ -70,7 +75,35 @@ fn compile_source(src: &str, path: &str) -> Result<Program, EngError> {
 fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
     let as_json = all.iter().any(|a| a == "--json");
-    let args: Vec<String> = all.into_iter().filter(|a| a != "--json").collect();
+    let mut args: Vec<String> = all.into_iter().filter(|a| a != "--json").collect();
+    let mut vocabulary = syntax::LEXICON_JSON;
+    if args.first().map(String::as_str) == Some("--edition") {
+        match args.get(1).map(String::as_str) {
+            Some("2026") => {}
+            Some("2027") => vocabulary = include_str!("../../editions/2027.json"),
+            _ => {
+                eprintln!("Expected --edition 2026 or --edition 2027.");
+                exit(2);
+            }
+        }
+        args.drain(..2);
+        if !matches!(args.first().map(String::as_str), Some("check" | "run" | "build" | "ir" | "core" | "explain")) {
+            eprintln!("Use --edition before check, run, build, ir, core or explain.");
+            exit(2);
+        }
+    }
+    let options = match args.first().map(String::as_str) {
+        Some("run" | "debug") => &args[..args.len().min(2)],
+        _ => args.as_slice(),
+    };
+    if options.iter().any(|a| a == "--edition") {
+        eprintln!("Write --edition before the command.");
+        exit(2);
+    }
+    let strict = args.first().is_some_and(|a| a == "check") && args.iter().any(|a| a == "--strict");
+    if strict {
+        args.retain(|a| a != "--strict");
+    }
     if args.first().is_some_and(|a| a == "--version" || a == "version") {
         let lexicon: serde_json::Value = serde_json::from_str(syntax::LEXICON_JSON).unwrap_or_default();
         println!("plain {} (edition {})", update::version(), lexicon["edition"].as_str().unwrap_or("?"));
@@ -145,7 +178,7 @@ fn main() {
     if cmd == "check" && as_json {
         update::notify();
         let name = pyfmt::basename(path);
-        match compile(path) {
+        match compile(path, vocabulary, strict) {
             Ok(_) => {
                 println!("{{\"ok\": true, \"file\": {}}}", pyfmt::json_str(&name));
                 exit(0)
@@ -180,7 +213,7 @@ fn main() {
         let passed = app_tests::run_tests(&source, path).unwrap_or_else(|e| report(e));
         exit(if passed { 0 } else { 1 });
     }
-    let program = compile(path).unwrap_or_else(|e| report(e));
+    let program = compile(path, vocabulary, strict).unwrap_or_else(|e| report(e));
     match cmd {
         "check" => println!("{}: no problems found.", pyfmt::basename(path)),
         "core" => println!("{}", core::dump_program(&program.prog)),

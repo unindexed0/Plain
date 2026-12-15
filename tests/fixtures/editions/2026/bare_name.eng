@@ -1,0 +1,2 @@
+set orchard total to 4.
+say orchard total plus 1.

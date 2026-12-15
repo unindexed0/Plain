@@ -125,7 +125,7 @@ that's all.
 repeat 3 times: say "hi"
 ```
 
-Comparisons: `is`, `is not`, `is more than`, `is less than`, `is at least`, `is at most`,
+Comparisons: `is`, `is not`, `is more than`, `is less than`, `is at least`, `is at most` (also `is no greater than`),
 `contains`, `starts with`, `is empty` (a text, list or table; also `are empty`, `is not empty`). Join conditions with `and`, `or`, `not` (`and` binds tighter).
 A group (`if`, `while`, `for every`, `repeat`, `to …`) without a comma is closed by `that's all`.
 `stop the loop` and `skip to the next one` work inside loops.

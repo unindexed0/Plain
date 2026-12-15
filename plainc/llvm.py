@@ -13,7 +13,7 @@ import tempfile
 from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, DeleteFile,
                    EmptyMap, Exit, ForEach, ForRange, FuncDef, Handler, If, Index, IsNum, ListLit, Logic, Lookup,
                    Msg, MsgNum, Name, Num, OneOf, Persist, Print, Random, RandomItem, RemoveAt, RemoveKey,
-                   RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, Truth, Var, While, WriteFile,
+                   RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
                    english, is_bot, walk_stmts, New, Field, Nothing, Try, Fail, ErrorText, Comprehension, BestBy,
                    FromJson, Eval, Lambda, Apply, lambdas_in, IsKind, Parallel, walk_expr, stmt_exprs, ToMoney,
                    Foreign, foreign_in, spec_phrase, Background, Await, english, stored_lists, is_as_one, as_one_names, rule_temporaries, rule_kinds, is_job, job_timing)
@@ -262,6 +262,8 @@ class Gen:
             return fconst(e.value)
         if isinstance(e, Text):
             return self.string(e.value)
+        if isinstance(e, BoolLit):
+            return str(e.value).lower()
         if isinstance(e, Truth):
             return "true"
         if isinstance(e, Var):

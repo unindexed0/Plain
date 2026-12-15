@@ -227,6 +227,7 @@
     ],
     "LE": [
       "is at most",
+      "is no greater than",
       "is less than or equal to",
       "is not more than"
     ],

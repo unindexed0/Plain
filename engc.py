@@ -2,6 +2,7 @@
 """engc: compiler for Plain, a programming language written as plain English.
 
 Usage:
+    engc.py --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
     engc.py run   FILE [ARGS...]      run the program right away
     engc.py build FILE [-o OUT] [--target wasm|windows]
                                       compile to a native executable (LLVM + clang), or to WebAssembly
@@ -9,7 +10,7 @@ Usage:
     engc.py core  FILE                print the Core IR       (alias: --dump-core)
     engc.py explain FILE              show how each sentence was read, with brackets
     engc.py fmt   FILE [--check]      lay the program out the one standard way (the words stay)
-    engc.py check FILE [--json]       only check the program
+    engc.py check FILE [--strict] [--json]       only check the program
     engc.py test  FILE                run the app's tests with fresh state for each case
     engc.py get   FILE                download the packages FILE uses; write plain.lock
     engc.py search WORD               find packages in the registry
@@ -45,14 +46,14 @@ class Program:
         return is_bot(self.prog)
 
 
-def compile_source(src, file=""):
-    prog, funcs = parse_program(src, file)
+def compile_source(src, file="", lx=None, *, strict=False):
+    prog, funcs = parse_program(src, file, lx, strict=strict)
     return Program(prog, funcs, check(prog, funcs), file)
 
 
-def compile_file(path):
+def compile_file(path, lx=None, *, strict=False):
     with open(path, encoding="utf-8") as f:
-        return compile_source(f.read(), path)
+        return compile_source(f.read(), path, lx, strict=strict)
 
 
 def run(program, argv=(), out=sys.stdout, inp=sys.stdin):
@@ -101,6 +102,24 @@ def check_report(path, error=None):
 def main(argv):
     as_json = "--json" in argv
     argv = [a for a in argv if a != "--json"]
+    lx = None
+    if argv[:1] == ["--edition"]:
+        if len(argv) < 2 or argv[1] not in ("2026", "2027"):
+            print("Expected --edition 2026 or --edition 2027.", file=sys.stderr)
+            return 2
+        if len(argv) < 3 or argv[2] not in ("check", "run", "build", "ir", "core", "explain"):
+            print("Use --edition before check, run, build, ir, core or explain.", file=sys.stderr)
+            return 2
+        if argv[1] == "2027":
+            from plainc.syntax import HERE, Lexicon
+            lx = Lexicon(os.path.join(HERE, "editions", "2027.json"))
+        argv = argv[2:]
+    if "--edition" in (argv[:2] if argv[:1] in (["run"], ["debug"]) else argv):
+        print("Write --edition before the command.", file=sys.stderr)
+        return 2
+    strict = argv[:1] == ["check"] and "--strict" in argv
+    if strict:
+        argv = [a for a in argv if a != "--strict"]
     if argv[:1] == ["mcp"]:
         from plainc import mcp
         mcp.serve()
@@ -144,7 +163,7 @@ def main(argv):
         return 0
     if cmd == "check" and as_json:
         try:
-            compile_file(path)
+            compile_file(path, lx, strict=strict)
             print(check_report(path))
             return 0
         except EngError as e:
@@ -157,7 +176,7 @@ def main(argv):
             from plainc.app_tests import run_tests
             with open(path, encoding="utf-8") as f:
                 return run_tests(f.read(), path, compile_source)
-        program = compile_file(path)
+        program = compile_file(path, lx, strict=strict)
         if cmd == "run":
             run(program, argv[2:])
         elif cmd == "debug":

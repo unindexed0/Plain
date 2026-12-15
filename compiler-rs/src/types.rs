@@ -921,8 +921,11 @@ impl Checker {
         match &e.k {
             Ex::Num(_) => Ok(int()),
             Ex::Dec(_) => Ok(float()),
-            Ex::Text(_) => Ok(text_t()),
-            Ex::Truth => Ok(boolean()),
+            Ex::Text(_) => match e.strict_error.as_deref() {
+                Some(message) => self.fail(message),
+                None => Ok(text_t()),
+            },
+            Ex::Truth | Ex::BoolLit(_) => Ok(boolean()),
             Ex::Var(v) => {
                 if v.scope == "user" {
                     if let Some(f) = &self.func {

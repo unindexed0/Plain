@@ -83,6 +83,7 @@ pub enum Ex {
     Num(i64),
     Dec(f64),
     Text(String),
+    BoolLit(bool),
     Truth,
     Var(VarRef),
     Bin(String, E, E),
@@ -131,12 +132,13 @@ pub enum Ex {
 
 #[derive(Debug)]
 pub struct Expr {
+    pub strict_error: Option<Box<str>>,
     pub id: usize,
     pub k: Ex,
 }
 
 pub fn ex(k: Ex) -> E {
-    Rc::new(Expr { id: NEXT_ID.fetch_add(1, Ordering::Relaxed), k })
+    Rc::new(Expr { strict_error: None, id: NEXT_ID.fetch_add(1, Ordering::Relaxed), k })
 }
 
 pub fn num(n: i64) -> E {
@@ -189,6 +191,7 @@ impl fmt::Display for Expr {
             Ex::Num(n) => format!("Int({})", n),
             Ex::Dec(x) => format!("Dec({})", float_repr(*x)),
             Ex::Text(s) => format!("Text({})", json_str(s)),
+            Ex::BoolLit(b) => format!("Bool({b})"),
             Ex::Truth => "Always".into(),
             Ex::Var(v) => format!("Var({})", v.name),
             Ex::Bin(op, l, r) => format!("Bin({}, {}, {})", op, l, r),
@@ -745,6 +748,7 @@ pub fn english(e: &Expr, top: bool) -> String {
     match &e.k {
         Ex::Num(n) => n.to_string(),
         Ex::Dec(x) => float_repr(*x),
+        Ex::BoolLit(b) => b.to_string(),
         Ex::Text(s) => json_str(s),
         Ex::Var(v) => if v.display.is_empty() { v.name.clone() } else { v.display.clone() },
         Ex::Bin(op, l, r) => wrap(format!("{} {} {}", english(l, false), op_words(op), english(r, false))),
@@ -922,6 +926,7 @@ fn ce(e: &E, old: &str, new: &str) -> E {
         Ex::Num(n) => Ex::Num(*n),
         Ex::Dec(x) => Ex::Dec(*x),
         Ex::Text(s) => Ex::Text(s.clone()),
+        Ex::BoolLit(b) => Ex::BoolLit(*b),
         Ex::Truth => Ex::Truth,
         Ex::Var(v) => {
             let mut v = v.clone();

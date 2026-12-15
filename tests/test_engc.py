@@ -60,6 +60,13 @@ def interpreted(text, argv=(), inp="", cwd=None, file="prog.eng"):
 
 
 class SameMeaning(unittest.TestCase):
+    def test_no_greater_than_is_inclusive(self):
+        for x, expected in ((4, "yes"), (5, "yes"), (6, "no")):
+            with self.subTest(x=x):
+                text = f'set x to {x}.\nif x is no greater than 5, say "yes".\notherwise, say "no".\n'
+                self.assertEqual(core(text), core(text.replace("is no greater than", "is at most")))
+                self.assertEqual(run_text(text), expected + "\n")
+
     def test_hello_variants_share_core_ir(self):
         expected = 'Repeat(Int(5))\n  Print(Text("Hello"))'
         for name in ("hello_print.eng", "hello_repeat.eng", "hello_say.eng", "hello_plain.eng"):
@@ -2687,6 +2694,16 @@ class Tools(unittest.TestCase):
                     for part in parts:
                         self.assertIn(part, b.stderr)
 
+    def test_missing_assignment_value(self):
+        for text, position in (("set score to", 13), ("set totalcost TO", 17)):
+            with self.assertRaises(EngError) as caught:
+                engc.compile_source(text)
+            error = caught.exception
+            report = json.loads(engc.check_report("score.eng", error))
+            self.assertEqual(report["line"], 1)
+            self.assertIn(f'Expected a value after "to" (character {position} of this sentence)', report["message"])
+            self.assertIn(report["message"], error.report("score.eng"))
+
     def test_check_json(self):
         import json
         path = os.path.join(BUILD, "checkme.eng")
@@ -3672,8 +3689,53 @@ class WindowsBuild(unittest.TestCase):
                 self.assertEqual(f.read(2), b"MZ")
 
 
+def legacy_name_case():
+    path = os.path.join(ROOT, "tests", "fixtures", "editions", "2026", "bare_name.eng")
+    with open(path, encoding="utf-8") as f:
+        source = f.read()
+    with open(path[:-4] + ".core", encoding="utf-8") as f:
+        expected = f.read().rstrip("\n")
+    phrase = source.split(" to ", 1)[0].split(" ", 1)[1]
+    return path, source, expected, f'{path}: legacy name "{phrase}"'
+
+
+def check_legacy_name(vocabulary):
+    from plainc.parser import parse_program
+    from plainc.syntax import Lexicon
+    from plainc.types import check
+    path, source, expected, context = legacy_name_case()
+    try:
+        prog, funcs = parse_program(source, path, lx=Lexicon(vocabulary))
+        check(prog, funcs)
+    except EngError as exc:
+        raise AssertionError(f"{context}: {exc}") from exc
+    actual = dump_program(prog)
+    if actual != expected:
+        raise AssertionError(f"{context}: expected {expected}, got {actual}")
+
+
 class Editions(unittest.TestCase):
     """Within an edition the meaning of words never changes: phrases may be added, never changed or removed."""
+
+    def test_legacy_name_core(self):
+        for vocabulary in ("editions/2026.json", "lexicon.json"):
+            with self.subTest(vocabulary=vocabulary):
+                check_legacy_name(os.path.join(ROOT, vocabulary))
+
+    def test_synonym_collision_reports_legacy_phrase(self):
+        with open(os.path.join(ROOT, "editions", "2026.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        with tempfile.TemporaryDirectory() as directory:
+            candidate = os.path.join(directory, "lexicon.json")
+            for synonym in ("is no greater than", "orchard total"):
+                data["words"]["LE"].append(synonym)
+                with open(candidate, "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+                if synonym == "orchard total":
+                    with self.assertRaisesRegex(AssertionError, r'bare_name\.eng: legacy name "orchard total"'):
+                        check_legacy_name(candidate)
+                else:
+                    check_legacy_name(candidate)
 
     def test_vocabulary_of_the_edition(self):
         import json
@@ -3910,7 +3972,36 @@ APP_ERRORS = [
 ]
 
 
+PAYMENT_KINDS = """a card has a number (text).
+a cash has an amount (number).
+a transfer has an iban (text).
+a payment is either a card, a cash or a transfer.
+to describe a card, say "card:" and then the number of the card.
+to describe a cash, say "cash:" and then the amount of the cash.
+"""
+PAYMENT_COMPLETE = PAYMENT_KINDS + """to describe a transfer, say "transfer:" and then the iban of the transfer.
+set payments to (a new transfer with iban "T7") and (a new card with number "1234") and (a new cash with amount 3).
+for every payment in payments, describe payment.
+"""
+PAYMENT_WRONG_FIELD = PAYMENT_KINDS + 'to describe a transfer, say the number of the transfer.\n'
+PAYMENT_OUTPUT = "transfer: T7\ncard: 1234\ncash: 3\n"
+
+
+class PaymentDispatch(unittest.TestCase):
+    def test_missing_transfer(self):
+        with self.assertRaisesRegex(EngError, 'There is no "describe a transfer"'):
+            engc.compile_source(PAYMENT_KINDS)
+
+    def test_only_matching_handler_runs(self):
+        self.assertEqual(run_text(PAYMENT_COMPLETE), PAYMENT_OUTPUT)
+
+    def test_transfer_cannot_read_card_field(self):
+        with self.assertRaisesRegex(EngError, "A transfer has no number"):
+            engc.compile_source(PAYMENT_WRONG_FIELD)
+
+
 BAD_PROGRAMS = [
+    "set score to",
     'say their time zone.\n',
     'every 5 minutes, say their time zone.\nwhen someone opens "/", reply "Hi".\n',
     'on the "Home" screen, say "Hi".\ntest "Invalid": expect the popup.\n',
@@ -4043,6 +4134,24 @@ class RustCompiler(unittest.TestCase):
         a = subprocess.run([sys.executable, os.path.join(ROOT, "engc.py"), cmd, path], capture_output=True, text=True, cwd=cwd)
         b = subprocess.run([PLAIN_RS, cmd, path], capture_output=True, text=True, cwd=cwd)
         return (a.stdout, a.stderr, a.returncode), (b.stdout, b.stderr, b.returncode)
+
+    def test_payment_dispatch(self):
+        for text, status in ((PAYMENT_KINDS, 1), (PAYMENT_WRONG_FIELD, 1), (PAYMENT_COMPLETE, 0)):
+            path = os.path.join(BUILD, "payment.eng")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            for cmd in (("check",) if status else ("check", "core", "ir", "explain", "run")):
+                with self.subTest(program=text, cmd=cmd):
+                    a, b = self.both(cmd, path, BUILD)
+                    self.assertEqual(a, b)
+                    self.assertEqual(b[2], status)
+                    if cmd == "run":
+                        self.assertEqual(b[0], PAYMENT_OUTPUT)
+    def test_legacy_name_core(self):
+        path, _, expected, context = legacy_name_case()
+        for compiler, result in zip(("Python", "Rust"), self.both("core", os.path.basename(path), os.path.dirname(path))):
+            with self.subTest(compiler=compiler, case=context):
+                self.assertEqual(result, (expected + "\n", "", 0), context)
 
     def test_same_core_and_ir(self):
         paths = sorted(glob.glob(os.path.join(EX, "**", "*.eng"), recursive=True) +
