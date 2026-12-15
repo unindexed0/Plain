@@ -2,6 +2,7 @@
 
 mod api;
 mod app_tests;
+mod project_tests;
 mod core;
 mod dates;
 mod deploy;
@@ -37,7 +38,8 @@ Usage:
     plain build FILE [-o OUT] [--profile debug|release | --target wasm|windows]
                                     compile to a native executable (LLVM + clang), or to WebAssembly
     plain deploy FILE user@host     install a site as a systemd service and check its health
-    plain test  FILE [--fixtures JSON]  run app or function tests with fresh state for each case
+    plain test  [FILE|DIR]        run app or function tests with fresh state for each case
+    plain test  FILE --fixtures JSON  run one test file with isolated fixtures
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
     plain check FILE [--strict] [--json]       only check the program, build nothing
     plain ir    FILE                print the LLVM IR
@@ -157,6 +159,9 @@ fn main() {
         }
         _ => {}
     }
+    if args.len() == 1 && args[0] == "test" {
+        args.push(".".into());
+    }
     if args.len() < 2 {
         println!("{}", USAGE);
         exit(2);
@@ -232,6 +237,12 @@ fn main() {
         update::notify();
     }
     if cmd == "test" {
+        if std::path::Path::new(path).is_dir() {
+            if args.len() > 2 {
+                report(EngError::new("Project test accepts no file options. Use --fixtures with one file.", 0, path));
+            }
+            exit(if project_tests::run(std::path::Path::new(path)) { 0 } else { 1 });
+        }
         let source = std::fs::read_to_string(path)
             .unwrap_or_else(|_| report(EngError::new(format!("I can't find the file {}.", path), 0, "")));
         let passed = app_tests::run_tests(&source, path, &args[2..]).unwrap_or_else(|e| report(e));

@@ -580,6 +580,7 @@ Use `plain deploy app.eng user@host` to build a site and install it as a Linux s
 For a function or library without screens, write `test "Square": expect the square of 3 to be 9.`
 or `test "Zero": expect 1 divided by 0 to raise "Division by zero.".` Run `plain test FILE`.
 Each case starts in a fresh process and directory. Use test data, not real services.
+From the project root, run `plain test` to find tests in its nested directories.
 
 To seed every case before setup, use `plain test suite.eng --fixtures '[["state.txt","fresh"]]'`.
 Each case gets new copies in its temporary directory, even after a failed assertion.

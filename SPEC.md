@@ -1734,7 +1734,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain build FILE --profile debug`, `plain build FILE --profile release` | native build with a separate output and a report of optimization flags |
 | `plain build FILE --target wasm\|windows` | builds for another platform (section 12.1) |
 | `plain deploy FILE user@host` | builds, installs and checks a site on a systemd server (section 12.2) |
-| `plain test FILE`, `engc.py test FILE` | run app or function tests and report each result (section 12.3) |
+| `plain test [FILE or DIRECTORY]`, `engc.py test [FILE or DIRECTORY]` | run app or function tests and report each result (section 12.3) |
 | `plain debug FILE [ARGS...]`, `engc.py debug FILE [ARGS...]` | step through a program sentence by sentence (section 12.4) |
 | `plain mcp` | a Model Context Protocol server (stdio) for AI agents, with the tools `plain_check`, `plain_explain`, `plain_run` (with input, arguments and a time limit) and `plain_guide` |
 | `plain lsp` | a Language Server Protocol server for editors: problems as you type, completion, and hovering shows how a sentence was read |
@@ -1787,6 +1787,12 @@ accepts a certificate issued for its public hostname. If the service fails to st
 the installer restores the previous executable and unit when they exist.
 
 ### 12.3 Tests in Plain
+
+Run `plain test` (or `engc.py test`) from the project root to test its nested files.
+You can also pass a directory. Discovery looks for local `.eng` files in path order,
+skipping hidden directories, `plain-packages`, `node_modules`, `target`, `__pycache__`,
+and symlink entries. Files without tests do not run. The command reports all test
+files even when one fails, and exits nonzero if any test file fails.
 
 #### Functions and libraries
 

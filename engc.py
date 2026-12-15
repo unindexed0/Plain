@@ -12,7 +12,8 @@ Usage:
     engc.py explain FILE              show how each sentence was read, with brackets
     engc.py fmt   FILE [--check]      lay the program out the one standard way (the words stay)
     engc.py check FILE [--strict] [--json]       only check the program
-    engc.py test  FILE [--fixtures JSON]  run app or function tests with fresh state for each case
+    engc.py test  [FILE|DIR]        run app or function tests with fresh state for each case
+    engc.py test  FILE --fixtures JSON  run one test file with isolated fixtures
     engc.py get   FILE                download the packages FILE uses; write plain.lock
     engc.py search WORD               find packages in the registry
     engc.py publish FILE --name N --version V --url U
@@ -146,6 +147,8 @@ def main(argv):
         from plainc import lsp
         lsp.serve()
         return 0
+    if argv == ["test"]:
+        argv.append(".")
     if len(argv) < 2:
         print(__doc__.strip())
         return 2
@@ -192,6 +195,11 @@ def main(argv):
     try:
         if cmd == "test":
             from plainc.app_tests import run_tests
+            if os.path.isdir(path):
+                if argv[2:]:
+                    raise EngError("Project test accepts no file options. Use --fixtures with one file.", 0, path)
+                from plainc.test_discovery import run_project
+                return run_project(path, compile_source)
             from plainc.fixtures import parse as parse_fixtures
             with open(path, encoding="utf-8") as f:
                 return run_tests(f.read(), path, compile_source, parse_fixtures(argv[2:], path))

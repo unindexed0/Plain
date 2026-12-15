@@ -44,7 +44,7 @@ fn words(tokens: &[Tok], values: &[&str]) -> bool {
     tokens.len() == values.len() && tokens.iter().zip(values).all(|(t, v)| t.is_word(&[v]))
 }
 
-fn test_header(text: &str) -> bool {
+pub(crate) fn test_header(text: &str) -> bool {
     let Some((word, rest)) = text.split_once(char::is_whitespace) else { return false };
     word.eq_ignore_ascii_case("test") && rest.trim_start().starts_with(['\'', '"'])
 }
