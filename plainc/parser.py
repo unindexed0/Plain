@@ -21,7 +21,7 @@ from .app import PIECE_LIST, app_sentence, is_screen_header, lower as lower_app,
 from .errors import AmbiguityError, EngError
 from .modules import Modules, directive
 from .values import JSON_WANTS
-from .syntax import USER, Lexicon, Tok, apply_lexicon, canonical, normalize, show, split_sentences, tokenize
+from .syntax import Sentence, USER, Lexicon, Tok, apply_lexicon, canonical, normalize, show, split_sentences, tokenize
 
 BINOPS = {"PLUS": ("+", 1), "MINUS": ("-", 1), "MUL": ("*", 2), "TIMES": ("*", 2), "DIV": ("/", 2),
           "MOD": ("%", 2), "POW": ("^", 3)}
@@ -554,6 +554,32 @@ def parse_header(sentence, lx, number, kinds=None, app=False):
     if kinds is not None:
         sig.param_kinds = {p: kinds.by_name[p] for p in params if p in kinds.by_name}
     return sig
+
+
+def bind_templates(funcs, lx, kinds):
+    """Compile alternate headers only. Calls keep the original signature and its type checks."""
+    modules = funcs.modules
+    for url, s, alternate, target in modules.template_headers:
+        def header(phrase):
+            if not phrase.strip() or any(not (ch.isalpha() or ch == " ") for ch in phrase):
+                raise EngError("Use only words and spaces in a command template.", s.line, s.file)
+            return parse_header(Sentence("to " + phrase, s.line, s.file), lx, 0, kinds)
+
+        alias, original = header(alternate), header(target)
+        if alias.returns or original.returns or alias.params != original.params:
+            raise EngError("A template must keep the command's parameters in order.", s.line, s.file)
+        matches = [sig for sig in funcs.callable() if sig.file == s.file and sig.pattern == original.pattern
+                   and not (sig.returns or sig.part or sig.dispatch)]
+        if len(matches) != 1:
+            raise EngError(f'Expected one command "{target}" in this package file.', s.line, s.file)
+        shape = tuple(el if el[0] == "lit" else ("param",) for el in alias.pattern)
+        for caller in modules.package_users[url]:
+            bucket = modules.templates.setdefault(caller, {}).setdefault(alias.pattern[0][2], [])
+            for other, _, _, source, line in bucket:
+                if shape == other:
+                    raise EngError(f'Conflicting template "{alternate}": {source}:{line} and {url}:{s.line}.',
+                                   s.line, s.file)
+            bucket.append((shape, alias, matches[0], url, s.line))
 
 
 class Funcs:
@@ -2161,6 +2187,10 @@ class Parser:
                 pattern = sig.pattern[3:] if k == "WORD" and scoped_command(sig.pattern) else sig.pattern
                 calls += [CallStmt(Call(sig, args)) for args, j in self.match(pattern, toks, 0, None, False)
                           if j == n]
+        if k == "WORD":
+            for _, alias, sig, _, _ in self.funcs.modules.templates.get(self.file, {}).get(toks[0].value, ()):
+                calls += [CallStmt(Call(sig, args)) for args, j in self.match(alias.pattern, toks, 0, None, False)
+                          if j == n]
         if len(calls) > 1:
             defs = {c.call.func.name: c.call.func for c in calls}.values()
             scopes = {s.pattern[1][2] if scoped_command(s.pattern) else None for s in defs}
@@ -2414,6 +2444,11 @@ def load_sentences(src, file, seen, lx, main=None, url=None, modules=None):
     out = []
     for s in split_tests(split_sentences(src, file))[0]:
         form = directive(canonical(s.text, s.line, s.file, lx)) if starts_with_word(s.text, "use") else None
+        if form and form[0] == "template":
+            if not url:
+                raise EngError("Command templates require a locked package.", s.line, s.file)
+            modules.template_headers.append((url, s, form[1], form[2]))
+            continue
         if form and form[0] != "only":
             if url:
                 raise EngError("Explicit modules require local files.", s.line, s.file)
@@ -2433,6 +2468,7 @@ def load_sentences(src, file, seen, lx, main=None, url=None, modules=None):
             target = locked_address(os.path.dirname(os.path.abspath(main)), main, target, s.line, s.file)
         if is_address(target) or url:
             address = target if is_address(target) else joined(url, target)
+            modules.package_users.setdefault(address, {})[s.file] = None
             if address in seen:
                 continue
             seen.add(address)
@@ -2504,6 +2540,7 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False):
     funcs.modules = modules
     sentences = check_contracts(sentences, funcs, kinds)
     make_families(funcs, kinds)
+    bind_templates(funcs, lx, kinds)
     p = Parser(lx, funcs, kinds, strict)
     if any(is_screen_header(s.text) for s in sentences):
         p.app = new_app()

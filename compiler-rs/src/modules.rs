@@ -2,17 +2,23 @@
 use std::rc::Rc;
 use indexmap::IndexMap;
 use crate::core::{Pat, Sig};
+use indexmap::IndexSet;
 use crate::parser::abspath;
 use crate::syntax::{EngError, Res, Sentence, Tok};
 
 pub enum Directive {
     Declare(String, bool),
     Only(String, String),
+    Template(String, String),
 }
 
 pub fn directive(t: &[Tok]) -> Option<Directive> {
     if t.first()?.kind != "USE" {
         return None;
+    }
+    if t.len() == 5 && t[1].is_word(&["template"]) && t[2].kind == "STR"
+        && t[3].is_word(&["for"]) && t[4].kind == "STR" {
+        return Some(Directive::Template(t[2].value.clone(), t[4].value.clone()));
     }
     if t.len() == 3 && t[1].is_word(&["export", "private"]) && t[2].kind == "WORD" {
         return Some(Directive::Declare(t[2].value.clone(), t[1].value == "export"));
@@ -26,11 +32,22 @@ pub fn directive(t: &[Tok]) -> Option<Directive> {
 
 type Names = IndexMap<String, Sig>;
 
+#[derive(Clone)]
+pub struct Template {
+    pub pattern: Vec<Pat>,
+    pub target: Sig,
+    pub address: String,
+    pub line: u32,
+}
+
 #[derive(Default)]
 pub struct Modules {
     pub declarations: IndexMap<String, IndexMap<String, (bool, u32)>>,
     pub edges: Vec<(Sentence, String, Option<Directive>)>,
     pub bindings: IndexMap<String, Names>,
+    pub package_users: IndexMap<String, IndexSet<String>>,
+    pub template_headers: Vec<(String, Sentence, String, String)>,
+    pub templates: IndexMap<String, IndexMap<String, Vec<Template>>>,
 }
 
 impl Modules {

@@ -997,6 +997,44 @@ impl Funcs {
     }
 }
 
+/// Compile alternate headers only. Calls keep the original signature and type checks.
+fn bind_templates(funcs: &mut Funcs, lx: &Lexicon, kinds: &Kinds) -> Res<()> {
+    for (url, s, alternate, target) in std::mem::take(&mut funcs.modules.template_headers) {
+        let header = |phrase: &str| -> Res<FuncSig> {
+            if phrase.trim().is_empty() || !phrase.chars().all(|c| c.is_alphabetic() || c == ' ') {
+                return Err(EngError::new("Use only words and spaces in a command template.", s.line, &s.file));
+            }
+            let sentence = Sentence { text: format!("to {}", phrase), ..s.clone() };
+            parse_header(&sentence, lx, 0, kinds, false)
+        };
+        let alias = header(&alternate)?;
+        let original = header(&target)?;
+        if alias.returns || original.returns || alias.params != original.params {
+            return Err(EngError::new("A template must keep the command's parameters in order.", s.line, &s.file));
+        }
+        let candidates: Vec<_> = funcs.callable().filter(|sig| sig.file == s.file && sig.pattern == original.pattern
+            && !sig.returns && !sig.part && sig.dispatch.is_none()).cloned().collect();
+        if candidates.len() != 1 {
+            return Err(EngError::new(format!(r#"Expected one command "{}" in this package file."#, target), s.line, &s.file));
+        }
+        let Pat::Lit { value, .. } = &alias.pattern[0] else { unreachable!() };
+        for caller in &funcs.modules.package_users[&url] {
+            let bucket = funcs.modules.templates.entry(caller.clone()).or_default().entry(value.clone()).or_default();
+            for other in bucket.iter() {
+                if alias.pattern.len() == other.pattern.len() && alias.pattern.iter().zip(&other.pattern)
+                    .all(|(a, b)| a == b || matches!((a, b), (Pat::Param(_), Pat::Param(_)))) {
+                    let msg = format!(r#"Conflicting template "{}": {}:{} and {}:{}."#, alternate, other.address, other.line, url, s.line);
+                    return Err(EngError::new(msg, s.line, &s.file));
+                }
+            }
+            bucket.push(crate::modules::Template {
+                pattern: alias.pattern.clone(), target: candidates[0].clone(), address: url.clone(), line: s.line,
+            });
+        }
+    }
+    Ok(())
+}
+
 pub fn is_web_rule(s: &Stmt) -> bool {
     matches!(&s.k, St::Handler { cond, .. } if matches!(&cond.k, Ex::Builtin(n, _) if n == "web_is"))
 }
@@ -3584,6 +3622,17 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        if k == "WORD" {
+            let templates = self.funcs.modules.templates.get(&self.file).and_then(|m| m.get(&toks[0].value));
+            for template in templates.into_iter().flatten() {
+                for (args, j) in self.matches(&template.pattern, toks, 0, vec![], false)? {
+                    if j == n {
+                        calls.push(self.at(St::CallStmt(call(template.target.clone(), args))));
+                        definitions.push(template.target.clone());
+                    }
+                }
+            }
+        }
         if definitions.len() > 1 {
             let scopes: HashSet<_> = definitions.iter().map(|s| match s.pattern.get(1) {
                 Some(Pat::Lit { value, .. }) if scoped_command(&s.pattern) => Some(value),
@@ -4075,7 +4124,7 @@ pub fn use_target(s: &Sentence, lx: &Lexicon) -> Res<Option<String>> {
     if let Some(form) = directive(&toks) {
         return Ok(match form {
             Directive::Only(_, _) => Some(toks[1].value.clone()),
-            Directive::Declare(_, _) => None,
+            Directive::Declare(_, _) | Directive::Template(_, _) => None,
         });
     }
     if (toks.len() == 3 || toks.len() == 5)
@@ -4198,6 +4247,11 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
         let form = if starts_with_word(&s.text, &["use"]) {
             directive(&canonical(&s.text, s.line, &s.file, lx)?)
         } else { None };
+        if let Some(Directive::Template(alternate, target)) = form {
+            let address = url.ok_or_else(|| EngError::new("Command templates require a locked package.", s.line, &s.file))?;
+            modules.template_headers.push((address.to_string(), s, alternate, target));
+            continue;
+        }
         if let Some(Directive::Declare(name, visible)) = form {
             if url.is_some() {
                 return Err(EngError::new("Explicit modules require local files.", s.line, &s.file));
@@ -4226,6 +4280,7 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
         }
         if is_address(&target) || url.is_some() {
             let address = if is_address(&target) { target.clone() } else { joined(url.unwrap(), &target) };
+            modules.package_users.entry(address.clone()).or_default().insert(s.file.clone());
             if !seen.insert(address.clone()) {
                 continue;
             }
@@ -4386,6 +4441,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
     funcs.modules = modules;
     let sentences = check_contracts(sentences, &mut funcs, &kinds)?;
     make_families(&mut funcs, &kinds)?;
+    bind_templates(&mut funcs, lx, &kinds)?;
     let root: RefCell<Vec<S>> = RefCell::new(Vec::new());
     let kept_as_written;
     {

@@ -798,6 +798,19 @@ use "https://example.com/lib/geometry.eng".
 - When building, each downloaded file is checked against `plain.lock`. If a file is missing: `The package "…" is not downloaded yet. Run: plain get program.eng`. If a file has changed: `The package "…" is not the one recorded in plain.lock.` So a program with its `plain.lock` builds the same on any computer.
 - Keep `plain.lock` with the program; `plain-packages/` can be kept or downloaded again.
 
+#### Alternate command phrases from locked packages
+
+A package file can offer an extra spelling of its own command:
+
+```text
+use template "welcome someone" for "greet someone".
+to greet someone, say "Hi" and then someone.
+```
+
+After a direct `use` of that locked package by address or name, `welcome "Ana".` prints `Hi Ana`. The alternative belongs to the importing file only. A sibling file does not gain that phrase, and no word is added to the edition's dictionary. Ordinary package commands keep their existing behavior. A missing or changed cached package fails the normal lock check.
+
+Both phrases are command headers without `to`, written with letters and spaces. Keep the same parameter names in the same order. The target must be one ordinary command in that package file, not a function, part or dispatch family. The compiler checks the original command's argument types and reports the original name in `explain`. Two imported templates with the same normalized words and slot positions conflict, even if their parameter names differ. Other competing interpretations are checked at the call.
+
 ### 7.2 The registry: packages by name and version
 
 ```text

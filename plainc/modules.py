@@ -8,6 +8,9 @@ def directive(toks):
     """Only recognize forms that were previously invalid use statements."""
     if not toks or toks[0].kind != "USE":
         return None
+    if (len(toks) == 5 and toks[1].kind == toks[3].kind == "WORD" and toks[1].value == "template"
+            and toks[2].kind == toks[4].kind == "STR" and toks[3].value == "for"):
+        return ("template", toks[2].value, toks[4].value)
     if len(toks) == 3 and toks[1].kind == toks[2].kind == "WORD" and toks[1].value in ("export", "private"):
         return (toks[1].value, toks[2].value, "")
     if (len(toks) in (4, 6) and toks[1].kind == "STR" and all(t.kind == "WORD" for t in toks[2:])
@@ -21,6 +24,9 @@ class Modules:
         self.declarations = {}
         self.edges = []
         self.bindings = {}
+        self.package_users = {}
+        self.template_headers = []
+        self.templates = {}
 
     def declare(self, s, form):
         kind, name, _ = form

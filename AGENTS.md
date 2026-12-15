@@ -20,6 +20,10 @@ For `plain check FILE --strict`, guard optional references before reading throug
 them: `if the courier of sale is something, say the name of the courier of sale.`
 Check again after a write through an alias. Ordinary checking keeps legacy behavior.
 
+## Package command templates
+
+Only in a locked package, use `use template "welcome someone" for "greet someone".` to offer an alternate phrase for an ordinary command defined there. Keep parameter names and order. Import the package directly in each file that uses the phrase. Do not modify the global lexicon.
+
 ## How to work
 
 1. Write the program.
