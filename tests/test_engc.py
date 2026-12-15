@@ -2365,6 +2365,16 @@ class Web(unittest.TestCase):
                     self.send_header("Location", "/setting-header")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
+                elif self.path.startswith("/background-deadline/"):
+                    with self.server.retry_lock:
+                        self.server.retry_counts[self.path] = self.server.retry_counts.get(self.path, 0) + 1
+                    # Keep the connection open without response headers.
+                    # The one-attempt fetch must end by its own deadline.
+                    self.connection.settimeout(5)
+                    try:
+                        self.connection.recv(1)
+                    except (TimeoutError, ConnectionResetError):
+                        pass
                 elif self.path.startswith("/retry/"):
                     with self.server.retry_lock:
                         count = self.server.retry_counts.get(self.path, 0) + 1
@@ -2500,6 +2510,42 @@ class Web(unittest.TestCase):
                                      (0, f"network\nThe request to {url} failed with status 404.\nready\n", ""))
                     with self.server.retry_lock:
                         self.assertEqual(self.server.retry_counts.get(missing_path), 1)
+
+    def test_background_http_503_and_timeout_repeat_join(self):
+        compilers = ([sys.executable, os.path.join(ROOT, "engc.py")], [PLAIN_RS])
+        env = {key: value for key, value in os.environ.items() if not key.lower().endswith("_proxy")}
+        env.update(PLAIN_NO_UPDATE_CHECK="1", PLAIN_WORKERS="1", PLAIN_QUEUE_LIMIT="0")
+        with tempfile.TemporaryDirectory() as folder:
+            source = os.path.join(folder, "fetch-errors.eng")
+            binary = os.path.join(folder, "fetch-errors")
+            for index, compiler in enumerate(compilers):
+                with self.subTest(compiler=compiler):
+                    status_path = f"/retry/503/background-parity-{index}"
+                    deadline_path = f"/background-deadline/{index}"
+                    unavailable, deadline = (self.url + p for p in (status_path, deadline_path))
+                    with open(source, "w", encoding="utf-8") as f:
+                        f.write("to find the ordinary page at an address\n"
+                                "  fetch the address into page.\n"
+                                "  give back page.\nthat's all.\n"
+                                "to find the deadline page at an address\n"
+                                "  fetch the address into page, waiting at most 1 second.\n"
+                                "  give back page.\nthat's all.\n"
+                                f'set unavailable to the ordinary page at "{unavailable}", in the background.\n'
+                                f'set late to the deadline page at "{deadline}", in the background.\n'
+                                + "".join(
+                                    f"try the following.\n  say the result of {job}.\n"
+                                    "on error\n  say the error kind.\n  say the error.\nthat's all.\n"
+                                    for job in ("unavailable", "unavailable", "late", "late")))
+                    options = dict(cwd=folder, env=env, capture_output=True, text=True)
+                    subprocess.run([*compiler, "build", source, "-o", binary],
+                                   check=True, timeout=60, **options)
+                    result = subprocess.run([binary], timeout=8, **options)
+                    expected = (f"network\nThe request to {unavailable} failed with status 503.\n" * 2
+                                + f"network\nI couldn't reach {deadline}.\n" * 2)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, ""))
+                    with self.server.retry_lock:
+                        self.assertEqual([self.server.retry_counts.get(p) for p in (status_path, deadline_path)],
+                                         [1, 1])
 
     def test_request_timeout(self):
         source = os.path.join(BUILD, "deadline.eng")
