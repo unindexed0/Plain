@@ -26,6 +26,9 @@ class JobQueue(unittest.TestCase):
                         env["PLAIN_QUEUE_LIMIT"] = limit
                     command = [exe] if limit == "1" else [exe, "unlimited"]
                     subprocess.run(command, env=env, check=True, timeout=10)
+                    if limit == "1":
+                        for scenario in ("contention", "contention-cancel"):
+                            subprocess.run([exe, scenario], env=env, check=True, timeout=10)
 
     def test_plain_submission_catches_overload(self):
         source = """set gate to the C function "queuegate" taking a number and giving back a number.
