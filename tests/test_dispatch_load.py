@@ -1,7 +1,10 @@
-"""Offline checks for the Dispatch benchmark. No server or HTTP client is started."""
+"""Offline checks and an opt-in bounded native loopback acceptance test."""
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock
 
@@ -28,6 +31,16 @@ class DispatchLoad(unittest.TestCase):
         after["D02"] = ("Courier B", "Assigned")
         self.assertTrue(verify(before, after, ["D01", "D02"])["ok"])
 
+    def test_extra_write_with_same_assigned_count(self):
+        before = {"D01": ("Unassigned", "Unassigned"), "D02": ("Unassigned", "Unassigned"),
+                  "D03": ("Courier A", "Assigned"), "D04": ("Courier B", "Assigned")}
+        after = dict(before, D01=("Courier A", "Assigned"), D02=("Courier B", "Assigned"),
+                     D04=("Courier A", "Assigned"))
+        result = verify(before, after, ["D01", "D02"])
+        self.assertFalse(result["ok"])
+        self.assertEqual((result["assigned_expected"], result["assigned_after"]), (4, 4))
+        self.assertEqual(result["unexpected_orders"], ["D04"])
+
     def test_unverified_origin(self):
         child = Mock()
         child.poll.return_value = None
@@ -42,3 +55,46 @@ class DispatchLoad(unittest.TestCase):
         result = subprocess.run([sys.executable, "-B", str(script), "--host"], capture_output=True, text=True, timeout=5)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("without arguments", result.stderr)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and os.environ.get("PLAIN_DISPATCH_TEST_NATIVE") == "1",
+                         "set PLAIN_DISPATCH_TEST_NATIVE=1 with the Linux native toolchain")
+    def test_native_report_and_false_confirmation(self):
+        root = Path(__file__).resolve().parents[1]
+        script = root / "bench/dispatch/measure.py"
+
+        def report(command, status):
+            with tempfile.TemporaryDirectory() as directory:
+                cwd = Path(directory)
+                existing = {"dispatch.db": b"pre-existing database path", "fixture": b"pre-existing executable path"}
+                for name, contents in existing.items():
+                    (cwd / name).write_bytes(contents)
+                result = subprocess.run([sys.executable, "-B", *command], cwd=cwd,
+                                        env=dict(os.environ, PYTHONPATH=str(root)),
+                                        capture_output=True, text=True, timeout=40)
+                self.assertEqual({entry.name: entry.read_bytes() for entry in cwd.iterdir()}, existing)
+            self.assertEqual(result.returncode, status, result.stderr)
+            value = json.loads(result.stdout)
+            self.assertEqual((value["clients"], value["orders"]), (2, 8))
+            for op, attempts in (("read", 12), ("assign", 2), ("overall", 14)):
+                self.assertEqual(value[op]["attempts"], attempts)
+                self.assertEqual(value[op]["errors"], 0)
+                p = value[op]["latency_ms"]
+                self.assertTrue(0 < p["p50"] <= p["p95"] <= p["p99"])
+            return value["ledger"]
+
+        clean = report([str(script)], 0)
+        self.assertTrue(clean["ok"])
+        self.assertEqual(clean["assigned_after"], 4)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            source = (script.parent / "fixture.eng").read_text(encoding="utf-8")
+            # Keep the success popup and courier update, but drop the status write.
+            line = '    set the status of delivery to "Assigned".\n'
+            self.assertEqual(source.count(line), 1)
+            (path / "fixture.eng").write_text(source.replace(line, ""), encoding="utf-8")
+            wrapper = ('import sys; from pathlib import Path; from bench.dispatch import measure; '
+                       'measure.HERE = Path(sys.argv.pop()); raise SystemExit(measure.main())')
+            failed = report(["-c", wrapper, str(path)], 1)
+            self.assertFalse(failed["ok"])
+            self.assertEqual((failed["assigned_expected"], failed["assigned_after"]), (4, 2))
+            self.assertEqual(failed["unexpected_orders"], ["D01", "D02"])
