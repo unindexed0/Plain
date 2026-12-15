@@ -87,10 +87,11 @@ def _return_child(file, last_line, destination, mode):
 
     program = engc.compile_source(sys.stdin.read(), file, authored_through=int(last_line))
     with open(destination, "x", encoding="utf-8") as trace:
-        AppTrace(program, Path(file).resolve().parent, trace, returns=True, statements=mode == "statement").run()
+        AppTrace(program, Path(file).resolve().parent, trace, returns=True,
+                 statements=mode != "return", branches=mode == "source").run()
 
 
-def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None, mocks=None, return_trace=None, statements=False):
+def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None, mocks=None, return_trace=None, statements=False, branches=False):
     root = str(Path(__file__).resolve().parents[1])
     # The child changes cwd; make the path absolute without folding symlink/..
     # components, which would change the directory used for local imports.
@@ -139,7 +140,7 @@ def run_units(source, path, cases, compile_source, fixtures=(), *, outcomes=None
                         trace = Path(trace_dir) / "trace.json"
                         command = [*child, str(len(source.splitlines())), str(trace)]
                     if return_trace is not None:
-                        command = [*command, "statement" if statements else "return"]
+                        command = [*command, "source" if branches else "statement" if statements else "return"]
                     proc = subprocess.run(command, cwd=working, input=executable, text=True, encoding="utf-8",
                                       stdout=output, stderr=subprocess.DEVNULL, timeout=15,
                                       env=dict(os.environ, PYTHONIOENCODING="utf-8"))

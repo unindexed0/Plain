@@ -126,8 +126,7 @@ struct Gen<'a> {
     timer_enabled: bool,
     timers: IndexMap<String, i64>,
     coverage: Option<(String, Vec<TracePoint>)>,
-    return_coverage: bool,
-    statement_coverage_preview: bool,
+    coverage_preview: Option<CoveragePreview>,
 }
 
 impl<'a> Gen<'a> {
@@ -179,8 +178,7 @@ impl<'a> Gen<'a> {
                 && std::env::var("PLAIN_EXPERIMENTAL_TIMER").as_deref() == Ok("1"),
             timers: IndexMap::new(),
             coverage: None,
-            return_coverage: false,
-            statement_coverage_preview: false,
+            coverage_preview: None,
         };
         g.main_locals = g.private_globals();
         g
@@ -1689,14 +1687,14 @@ impl<'a> Gen<'a> {
     }
 
     fn cover_branch(&mut self, s: &S, taken: bool) {
-        if self.return_coverage { return; }
+        if matches!(self.coverage_preview, Some(CoveragePreview::Return | CoveragePreview::Statement)) { return; }
         if let Some(span) = s.authored_if.as_deref() {
             self.cover_point(s, span, if taken { TraceArm::Then } else { TraceArm::Else });
         }
     }
 
     fn cover_full_statement(&mut self, s: &S, arm: TraceArm) {
-        if self.statement_coverage_preview {
+        if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source)) {
             if let Some(span) = crate::core::return_sites::lookup(s) {
                 self.cover_point(s, &span, arm);
             }
@@ -1992,7 +1990,7 @@ impl<'a> Gen<'a> {
                 self.term("unreachable");
             }
             St::Return(e) => {
-                if self.return_coverage {
+                if self.coverage_preview.is_some() {
                     if let Some(span) = crate::core::return_sites::lookup(s) {
                         self.cover_point(s, &span, TraceArm::Return);
                     }
@@ -3084,7 +3082,18 @@ pub(crate) enum TraceArm {
     Remove,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CoveragePreview {
+    Return,
+    Statement,
+    Source,
+}
+
 impl TraceArm {
+    pub(crate) fn is_branch(self) -> bool {
+        matches!(self, Self::Else | Self::Then)
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Else => "else",
@@ -3110,10 +3119,9 @@ pub(crate) fn build_coverage(prog: &[S], types: &Types, file: &str, output: &Pat
 }
 
 pub(crate) fn build_statement_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
-                             marker: &str, statements: bool) -> Res<Vec<TracePoint>> {
+                             marker: &str, preview: CoveragePreview) -> Res<Vec<TracePoint>> {
     let mut gen = Gen::new(prog, types, file);
-    gen.return_coverage = true;
-    gen.statement_coverage_preview = statements;
+    gen.coverage_preview = Some(preview);
     gen.coverage = Some((marker.to_string(), Vec::new()));
     gen.cdecls.insert("dprintf".into(), "declare i32 @dprintf(i32, ptr, ...)".into());
     let ir = gen.module()?;

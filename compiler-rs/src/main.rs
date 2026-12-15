@@ -43,6 +43,7 @@ Usage:
     plain test  FILE --update-snapshot NAME  refresh one named screen snapshot
     plain test  FILE --app-coverage         preview local app branch coverage (Linux)
     plain test  FILE --return-coverage-preview  report authored screenless returns (Linux)
+    plain test  FILE --source-coverage-preview  preview authored IF arms and selected statements (Linux)
     plain test  FILE --statement-coverage-preview  report authored screenless RETURN, PRINT, SET, and collection REMOVE (Linux)
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
     plain check FILE [--strict] [--json]       only check the program, build nothing
@@ -262,13 +263,13 @@ fn main() {
         if std::path::Path::new(path).is_dir() {
             if args.len() > 2 {
                 let option = args[2..].iter().map(String::as_str)
-                    .find(|arg| matches!(*arg, "--update-snapshot" | "--property" | "--mock" | "--app-coverage" | "--return-coverage-preview" | "--statement-coverage-preview"))
+                    .find(|arg| matches!(*arg, "--update-snapshot" | "--property" | "--mock" | "--app-coverage" | "--return-coverage-preview" | "--statement-coverage-preview" | "--source-coverage-preview"))
                     .unwrap_or("--fixtures");
                 report(EngError::new(format!("Project test accepts no file options. Use {option} with one file."), 0, path));
             }
             exit(if project_tests::run(std::path::Path::new(path)) { 0 } else { 1 });
         }
-        if let Some(flag) = args[2..].iter().find(|arg| matches!(arg.as_str(), "--return-coverage-preview" | "--statement-coverage-preview")) {
+        if let Some(flag) = args[2..].iter().find(|arg| matches!(arg.as_str(), "--return-coverage-preview" | "--statement-coverage-preview" | "--source-coverage-preview")) {
             if args.len() != 3 || std::env::var_os("PLAIN_UNIT_COVERAGE").is_some_and(|p| !p.is_empty()) {
                 report(EngError::new(format!("Use {flag} by itself with one screenless test file and PLAIN_UNIT_COVERAGE unset."), 0, path));
             }

@@ -8,15 +8,16 @@ from .core import Assign, Print, RemoveAt, RemoveKey, RemoveValue, Return, walk_
 
 
 class AppTrace(Tracer):
-    def __init__(self, program, root, trace, *, returns=False, statements=False):
+    def __init__(self, program, root, trace, *, returns=False, statements=False, branches=False):
         super().__init__(program, root)
         self.by_statement = {s: p for s, p in self.by_statement.items() if not Path(p[0]).is_absolute()}
         self.points = {k: v for k, v in self.points.items() if not Path(k[0]).is_absolute()}
         self.return_sites = {}
         if returns or statements:
-            # Separate inventory: never mix statement hits into v1 branch points.
-            self.points.clear()
-            self.by_statement.clear()
+            # Legacy return/statement previews do not include branch points.
+            if not branches:
+                self.points.clear()
+                self.by_statement.clear()
             for statement in walk_stmts(program.prog):
                 if isinstance(statement, Return):
                     arm = "return"

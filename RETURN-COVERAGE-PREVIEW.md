@@ -30,3 +30,10 @@ format `plain-statement-coverage-preview` and `statement` values `print`,
 `assign`, `remove` and `return`. The return-only flag keeps its previous output.
 This does not cover numeric updates (such as `double`), special assignment
 forms, file removal, loops or other statement types.
+
+To see both explicitly authored `if` arms and the same selected statements
+in one screenless report, use `--source-coverage-preview`. Its version-2
+format is `plain-source-coverage-preview`: branch points have
+`kind: "branch"` and an `arm` of `then` or `else`; statement points keep
+the fields described above. This option follows the same incomplete-run
+rules and does not change any of the earlier reports.

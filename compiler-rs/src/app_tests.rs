@@ -458,20 +458,23 @@ fn controlled_app_stop(status: &std::io::Result<std::process::ExitStatus>) -> bo
 }
 
 pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngError> {
-    let statements = args == ["--statement-coverage-preview"];
-    if statements || args == ["--return-coverage-preview"] {
-        let (title, label, format) = if statements {
-            ("Statement", "statements", "plain-statement-coverage-preview")
-        } else {
-            ("Return", "returns", "plain-return-coverage-preview")
-        };
+    let preview = match args {
+        [flag] if flag == "--source-coverage-preview" =>
+            Some((llvm::CoveragePreview::Source, "Source", "points", "plain-source-coverage-preview")),
+        [flag] if flag == "--statement-coverage-preview" =>
+            Some((llvm::CoveragePreview::Statement, "Statement", "statements", "plain-statement-coverage-preview")),
+        [flag] if flag == "--return-coverage-preview" =>
+            Some((llvm::CoveragePreview::Return, "Return", "returns", "plain-return-coverage-preview")),
+        _ => None,
+    };
+    if let Some((preview, title, label, format)) = preview {
         let (code, cases) = split_tests(split_sentences(source, file)?)?;
         if cases.is_empty() || code.iter().any(|s| is_screen_header(&s.text)) {
             return Err(EngError::new(format!("{title} coverage requires screenless tests."), 0, file));
         }
         let mut capture = None;
         let passed = crate::core::return_sites::scoped(|| {
-            unit::run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut capture), statements)
+            unit::run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut capture), preview)
         })?;
         let complete = capture.is_some();
         let mut points = Vec::new();
@@ -479,8 +482,14 @@ pub fn run_tests(source: &str, file: &str, args: &[String]) -> Result<bool, EngE
             println!("{title} coverage preview: {}/{} authored {label}.", rows.values().filter(|&&hit| hit).count(), rows.len());
             for ((file, (l1,c1), (l2,c2), arm), hit) in rows {
                 if !hit { println!("  not covered: {file}:{l1}:{c1} ({})", arm.label()); }
-                points.push(serde_json::json!({"file": file, "span": [l1,c1,l2,c2],
-                    "kind": "statement", "statement": arm.label(), "hit": hit}));
+                let point = if arm.is_branch() {
+                    serde_json::json!({"file": file, "span": [l1,c1,l2,c2],
+                        "kind": "branch", "arm": arm.label(), "hit": hit})
+                } else {
+                    serde_json::json!({"file": file, "span": [l1,c1,l2,c2],
+                        "kind": "statement", "statement": arm.label(), "hit": hit})
+                };
+                points.push(point);
             }
         } else {
             println!("{title} coverage preview incomplete: a test worker did not finish.");

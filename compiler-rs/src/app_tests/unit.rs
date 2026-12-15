@@ -98,11 +98,11 @@ pub(super) fn run(source: &str, file: &str, cases: &[Case], files: &super::fixtu
 
 pub(super) fn run_inner(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files, outcomes: Option<&mut Vec<Result<(), String>>>, mocks: Option<&super::mocks::Mocks>,
              returns: Option<&mut Option<BTreeMap<llvm::TracePoint, bool>>>) -> Result<bool, EngError> {
-    run_statement_preview(source, file, cases, files, outcomes, mocks, returns, false)
+    run_statement_preview(source, file, cases, files, outcomes, mocks, returns, llvm::CoveragePreview::Return)
 }
 
 pub(super) fn run_statement_preview(source: &str, file: &str, cases: &[Case], files: &super::fixtures::Files, mut outcomes: Option<&mut Vec<Result<(), String>>>, mocks: Option<&super::mocks::Mocks>,
-             returns: Option<&mut Option<BTreeMap<llvm::TracePoint, bool>>>, statements: bool) -> Result<bool, EngError> {
+             returns: Option<&mut Option<BTreeMap<llvm::TracePoint, bool>>>, preview: llvm::CoveragePreview) -> Result<bool, EngError> {
     // Property sampling captures outcomes and is not a normal screenless unit run.
     let coverage = outcomes.is_none().then(|| std::env::var_os("PLAIN_UNIT_COVERAGE"))
         .flatten().filter(|p| !p.is_empty());
@@ -129,7 +129,7 @@ pub(super) fn run_statement_preview(source: &str, file: &str, cases: &[Case], fi
             let trace = dir.join(format!("coverage-{i}"));
             let points = if tracing {
                 if returns.is_some() {
-                    llvm::build_statement_coverage(&program.prog, &program.types, &program.file, &binary, &name, statements)?
+                    llvm::build_statement_coverage(&program.prog, &program.types, &program.file, &binary, &name, preview)?
                 } else {
                     llvm::build_coverage(&program.prog, &program.types, &program.file, &binary, &name)?
                 }
@@ -455,7 +455,7 @@ test "One": expect score of 1 to be 1.
     for prints in [false, true] {
         let mut rows = None;
         let passed = crate::core::return_sites::scoped(|| {
-            run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut rows), prints)
+            run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut rows), if prints { llvm::CoveragePreview::Statement } else { llvm::CoveragePreview::Return })
         }).unwrap();
         assert!(passed);
         let mut expected = BTreeMap::from([(point(3, 3, 23, llvm::TraceArm::Return), true)]);
@@ -544,7 +544,7 @@ test "Four": expect score of 4 to be 6.
     ] {
         let mut capture = None;
         assert!(crate::core::return_sites::scoped(|| {
-            run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), extended)
+            run_statement_preview(source, file, cases, &vec![], None, None, Some(&mut capture), if extended { llvm::CoveragePreview::Statement } else { llvm::CoveragePreview::Return })
         }).unwrap());
         let mut expected = BTreeMap::from([(point(5, 3, 19, llvm::TraceArm::Return), true)]);
         if extended {
@@ -600,7 +600,7 @@ test "List": expect item 1 of guests to be "Bob".
     });
     let mut capture = None;
     assert!(return_sites::scoped(|| {
-        run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut capture), true)
+        run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut capture), llvm::CoveragePreview::Statement)
     }).unwrap());
     let removed = capture.unwrap().into_iter().filter_map(|((path, start, end, arm), hit)| {
         (arm == llvm::TraceArm::Remove).then(|| {
@@ -611,5 +611,40 @@ test "List": expect item 1 of guests to be "Bob".
     assert_eq!(removed, BTreeMap::from([
         (((2, 1), (2, 23)), true), (((2, 25), (2, 50)), false), (((5, 1), (5, 21)), true),
     ]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_source_preview_co_reports_if_arms_and_selected_statements() {
+    use crate::syntax::split_sentences;
+    if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+    let dir = llvm::temp_dir("source-unit");
+    let source = r#"to find score of a number
+  set xs to "α" and "β".
+  say "setup".
+  remove item 1 from xs if the number is greater than 5.
+  give back the number.
+that's all.
+test "High": expect score of 7 to be 7.
+"#;
+    let main = dir.join("source-preview.eng");
+    let file = main.to_str().unwrap();
+    std::fs::write(&main, source).unwrap();
+    let (_, cases) = super::split_tests(split_sentences(source, file).unwrap()).unwrap();
+    let point = |line, start, end, arm| ("source-preview.eng".into(), (line, start), (line, end), arm);
+    let mut capture = None;
+    assert!(crate::core::return_sites::scoped(|| {
+        run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut capture), llvm::CoveragePreview::Source)
+    }).unwrap());
+    use llvm::TraceArm::*;
+    assert_eq!(capture, Some(BTreeMap::from([
+        (point(2, 3, 24, Assign), true),
+        (point(3, 3, 14, Print), true),
+        (point(4, 3, 24, Remove), true),
+        (point(4, 25, 56, Else), false),
+        (point(4, 25, 56, Then), true),
+        (point(5, 3, 23, Return), true),
+    ])));
     std::fs::remove_dir_all(dir).unwrap();
 }
