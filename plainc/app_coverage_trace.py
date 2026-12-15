@@ -4,7 +4,7 @@ from pathlib import Path
 from threading import Lock
 
 from .branch_coverage import Tracer
-from .core import AddTo, Assign, Break, Continue, CopyFile, Fail, ForEach, ForRange, Print, RemoveAt, RemoveKey, RemoveValue, Repeat, Return, Reverse, Sort, Try, While, WriteFile, walk_stmts
+from .core import AddTo, Assign, Break, Continue, CopyFile, DeleteFile, Fail, ForEach, ForRange, Print, RemoveAt, RemoveKey, RemoveValue, Repeat, Return, Reverse, Sort, Try, While, WriteFile, walk_stmts
 
 
 class AppTrace(Tracer):
@@ -32,6 +32,8 @@ class AppTrace(Tracer):
                                 if hasattr(statement, f"authored_{tag}")), "assign")
                 elif statements and isinstance(statement, AddTo) and statement.kind == "list":
                     arm = "add"
+                elif statements and isinstance(statement, DeleteFile):
+                    arm = "delete_file"
                 elif statements and isinstance(statement, (RemoveAt, RemoveKey, RemoveValue)):
                     arm = "remove"
                 elif statements and isinstance(statement, Break):

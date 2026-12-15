@@ -564,7 +564,7 @@ test "Four": expect score of 4 to be 6.
 
 #[cfg(all(test, target_os = "linux"))]
 #[test]
-fn native_statement_preview_records_collection_remove_but_not_file_remove() {
+fn native_statement_preview_keeps_collection_remove_separate_from_file_delete() {
     use crate::core::{clone_body, return_sites, walk, St};
     use crate::syntax::split_sentences;
     use std::collections::BTreeSet;
@@ -585,7 +585,9 @@ test "List": expect item 1 of guests to be "Bob".
     return_sites::scoped(|| {
         let (program, _) = compile_probe(source, &cases[0], file, true, None).unwrap();
         let nodes = walk(&program.prog);
-        assert!(nodes.iter().any(|s| matches!(s.k, St::DeleteFile(_)) && return_sites::lookup(s).is_none()));
+        let delete = nodes.iter().find(|s| matches!(s.k, St::DeleteFile(_))).unwrap();
+        let span = return_sites::lookup(delete).unwrap();
+        assert_eq!((span.start, span.end), ((6, 1), (6, 22)));
         let removes = nodes.into_iter().filter(|s| {
             matches!(s.k, St::RemoveValue { .. } | St::RemoveAt { .. } | St::RemoveKey { .. })
         }).collect::<Vec<_>>();
@@ -603,7 +605,9 @@ test "List": expect item 1 of guests to be "Bob".
     assert!(return_sites::scoped(|| {
         run_statement_preview(source, file, &cases, &vec![], None, None, Some(&mut capture), llvm::CoveragePreview::Statement)
     }).unwrap());
-    let removed = capture.unwrap().into_iter().filter_map(|((path, start, end, arm), hit)| {
+    let points = capture.unwrap();
+    assert_eq!(points.get(&("remove-preview.eng".into(), (6, 1), (6, 22), llvm::TraceArm::DeleteFile)), Some(&false));
+    let removed = points.into_iter().filter_map(|((path, start, end, arm), hit)| {
         (arm == llvm::TraceArm::Remove).then(|| {
             assert_eq!(path, "remove-preview.eng");
             ((start, end), hit)
@@ -1802,6 +1806,48 @@ say stored of 0.
                 Some((span.start, span.end))
             }).collect::<BTreeSet<_>>();
             assert_eq!(spans, BTreeSet::from([((3, 12), (3, 95)), ((4, 3), (4, 69)), ((10, 25), (10, 92))]));
+        }
+    });
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_direct_file_delete_origin_excludes_generated_and_collection_mutations() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    use std::collections::BTreeSet;
+    let authored = r#"to find score of a number
+  say "gone" to file "worker-a.txt".
+  say "kept" to file "worker-b.txt".
+  say "α". delete file "worker-a.txt". remove the file "worker-b.txt" if the number is 2.
+  set items to 1 and 2.
+  remove item 1 from items.
+  if file "worker-a.txt" exists, give back 99.
+  if file "worker-b.txt" exists, give back item 1 of items.
+  give back 3.
+that's all.
+say score of 1.
+"#;
+    let source = format!(r#"{}delete file "generated.txt".
+"#, authored);
+    let file = "file-delete.eng";
+    return_sites::scoped(|| {
+        let ordinary = crate::compile_source(&source, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(&source, file, crate::syntax::LEXICON_JSON, false, Some(authored.lines().count() as u32)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        let is_delete = |s: &crate::core::S| matches!(&s.k, St::DeleteFile(_));
+        assert!(walk(&ordinary.prog).iter().filter(|s| is_delete(s)).all(|s| return_sites::lookup(s).is_none()));
+        let deletes = walk(&traced.prog).into_iter().filter(is_delete).collect::<Vec<_>>();
+        assert_eq!(deletes.len(), 3);
+        assert!(deletes.iter().any(|s| s.line == authored.lines().count() as u32 + 1
+            && return_sites::lookup(s).is_none()));
+        for nodes in [&deletes, &clone_body(&deletes, "old", "new")] {
+            let spans = nodes.iter().filter_map(|s| {
+                let span = return_sites::lookup(s)?;
+                assert_eq!(s.file, file);
+                Some((span.start, span.end))
+            }).collect::<BTreeSet<_>>();
+            assert_eq!(spans, BTreeSet::from([((4, 12), (4, 38)), ((4, 40), (4, 70))]));
         }
     });
 }

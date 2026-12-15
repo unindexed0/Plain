@@ -3428,6 +3428,8 @@ impl<'a> Parser<'a> {
         // An implicit IS or arithmetic update can also assign a field, but is not SET.
         let authored_field_set = k == "SET" && matches!(&statement.k,
             St::Assign { target, .. } if matches!(&target.k, Ex::Field { .. }));
+        // REMOVE (including DELETE aliases) also selects non-file collection operations.
+        let authored_delete = k == "REMOVE" && matches!(statement.k, St::DeleteFile(_));
         let authored_remove = k == "REMOVE" && matches!(
             statement.k, St::RemoveValue { .. } | St::RemoveAt { .. } | St::RemoveKey { .. }
         );
@@ -3446,7 +3448,7 @@ impl<'a> Parser<'a> {
                 && matches!(&expr.k, Ex::Bin(op, _, amount) if op == "*" && matches!(&amount.k, Ex::Num(2))));
         let authored_sort = k == "SORT" && matches!(statement.k, St::Sort { .. });
         let authored_reverse = k == "REVERSE" && matches!(statement.k, St::Reverse(_));
-        if authored_print || authored_write || authored_append || authored_copy || authored_set || authored_remove || authored_read || authored_add || authored_double || authored_sort || authored_reverse || authored_field_set {
+        if authored_print || authored_write || authored_append || authored_copy || authored_set || authored_delete || authored_remove || authored_read || authored_add || authored_double || authored_sort || authored_reverse || authored_field_set {
             if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
                 use crate::core::return_sites::{record, record_add_candidate, record_double, record_field_set, record_read_file};
                 if authored_read { record_read_file(&statement, span); }

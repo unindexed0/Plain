@@ -1819,6 +1819,7 @@ impl<'a> Gen<'a> {
                 self.call("void", "pl_file_copy", &format!("ptr {}, ptr {}, i64 {}, i64 {}", a, b, size, limit));
             }
             St::DeleteFile(p) => {
+                self.cover_full_statement(s, TraceArm::DeleteFile);
                 let v = self.expr(p)?;
                 self.call("void", "pl_file_delete", &format!("ptr {}", v));
             }
@@ -3164,6 +3165,7 @@ pub(crate) enum TraceArm {
     FieldSet,
     AppendFile,
     CopyFile,
+    DeleteFile,
 }
 
 #[derive(Clone, Copy)]
@@ -3204,6 +3206,7 @@ impl TraceArm {
             Self::FieldSet => "set_field",
             Self::AppendFile => "append_file",
             Self::CopyFile => "copy_file",
+            Self::DeleteFile => "delete_file",
         }
     }
 }
