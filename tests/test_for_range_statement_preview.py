@@ -103,6 +103,7 @@ class ForRangePreview(unittest.TestCase):
                 dict(file="main.eng", span=span, kind="statement", statement=role, hit=hit)
                 for span, role, hit in [
                     ([2, 3, 2, 20], "fail", True), ([3, 3, 3, 23], "return", False),
+                    ([6, 3, 6, 20], "try", True),
                     ([7, 5, 7, 53], "for_range", True), ([9, 5, 9, 16], "return", True),
                     ([11, 3, 11, 14], "return", False),
                 ]

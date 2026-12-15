@@ -28,8 +28,9 @@ simple single-target `set NAME to VALUE`, direct `add ... to ...` on a list,
 single-variable `double NAME`, explicit list or table removal, direct list
 `sort` (with or without a key), direct list `reverse`, and explicit
 loop commands such as `stop the loop` and `skip this one`, direct
-`fail with`, file overwrites (`say ... to file ...`) and text-file reads
-(`read the file ... into ...`). Supported loop
+`fail with`, block `try the following` openers, file overwrites
+(`say ... to file ...`), and text-file reads (`read the file ... into ...`).
+Inline try and transaction phrases are not covered by the block-TRY point. Supported loop
 headers include counted `repeat`, collection traversal and numeric ranges
 written with `for every`, explicit `repeat until`, and direct `while`
 (including `as long as`). The report marks a header on entry, even when
@@ -40,7 +41,8 @@ This option uses the same single-file and incomplete-run rules. Its format
 is `plain-statement-coverage-preview`. The `statement` values are `print`,
 `assign`, `remove`, `fail`, `repeat`, `for_each`, `for_range`, `until`, `while`,
 `write_file`, `read_file`, `add`, `double`, `break`, `continue`, `sort`,
-`reverse`, and `return`. Numeric or text additions, other numeric updates (such as `halve`),
+`reverse`, `try`, and `return`. Numeric or text additions, other numeric
+updates (such as `halve`),
 special assignment forms, implicit file reads, file append or removal, program
 exit, and other loop headers and statement types are not covered. The
 return-only flag keeps its previous output.

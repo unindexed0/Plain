@@ -1982,6 +1982,7 @@ impl<'a> Gen<'a> {
                 self.start(&done);
             }
             St::Try { body, handler } => {
+                self.cover_full_statement(s, TraceArm::Try);
                 let jb = self.call("ptr", "pl_try_push", "");
                 let (r, c) = (self.t(), self.t());
                 self.emit(format!("{} = call i32 @_setjmp(ptr {}) returns_twice", r, jb));
@@ -3157,6 +3158,7 @@ pub(crate) enum TraceArm {
     ForRange,
     Sort,
     Reverse,
+    Try,
 }
 
 #[derive(Clone, Copy)]
@@ -3193,6 +3195,7 @@ impl TraceArm {
             Self::ForRange => "for_range",
             Self::Sort => "sort",
             Self::Reverse => "reverse",
+            Self::Try => "try",
         }
     }
 }

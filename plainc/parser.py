@@ -1948,7 +1948,12 @@ class Parser:
             rest = strip_commas(toks[1:])
             return ElseMark(self.sentence(rest) if rest else None)
         if k == "TRY" and len(toks) == 1:
-            return self.at(Try())
+            node = self.at(Try())
+            if origins is not None:
+                span = self.authored_span(toks, origins)
+                if span is not None:
+                    node.authored_try = span
+            return node
         if k == "TRY_TO":
             pos = next((i for i, t in enumerate(toks) if t.kind == "ON_ERROR"), None)
             body = toks[1:pos] if pos is not None else toks[1:]

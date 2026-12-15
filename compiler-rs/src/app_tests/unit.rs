@@ -1483,7 +1483,8 @@ test "Bound": expect score of 1 to be 7.
         assert_eq!(points.get(&key(7, 5, 53, llvm::TraceArm::ForRange)), Some(&true));
         assert_eq!(points.get(&key(2, 3, 20, llvm::TraceArm::Fail)), Some(&true));
         assert_eq!(points.get(&key(9, 5, 16, llvm::TraceArm::Return)), Some(&true));
-        assert_eq!(points.len(), 5); // no generated loop-edge or inline-body point
+        assert_eq!(points.get(&key(6, 3, 20, llvm::TraceArm::Try)), Some(&true));
+        assert_eq!(points.len(), 6); // no generated loop-edge or inline-body point
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1629,4 +1630,39 @@ test "Descending": expect score of 1 to be 3.
         }
     });
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn native_block_try_tracks_only_physical_opener_through_cloning() {
+    use crate::core::{clone_body, return_sites, walk, St};
+    let source = r#"try the following.
+  say "α".
+that's all.
+try to say "inline", and if that fails, say the error.
+do the following as one change.
+  say "transaction".
+that's all.
+try this.
+  say "generated".
+that's all.
+"#;
+    let file = "try-origin.eng";
+    return_sites::scoped(|| {
+        let ordinary = crate::compile_source(source, file).unwrap();
+        let traced = crate::compile_with_authored_ifs(source, file, crate::syntax::LEXICON_JSON, false, Some(7)).unwrap();
+        assert_eq!(llvm::emit(&ordinary.prog, &ordinary.types, file).unwrap(),
+                   llvm::emit(&traced.prog, &traced.types, file).unwrap());
+        assert!(walk(&ordinary.prog).iter().all(|s| return_sites::lookup(s).is_none()));
+        let tries = walk(&traced.prog).into_iter().filter(|s| matches!(s.k, St::Try { .. })).collect::<Vec<_>>();
+        assert_eq!(tries.len(), 4);
+        for nodes in [&tries, &clone_body(&tries, "old", "new")] {
+            let spans = nodes.iter().filter_map(|s| {
+                let span = return_sites::lookup(s)?;
+                assert_eq!(s.file, file);
+                Some((span.start, span.end))
+            }).collect::<Vec<_>>();
+            assert_eq!(spans, vec![((1, 1), (1, 18))]);
+        }
+    });
 }

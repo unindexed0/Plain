@@ -3248,7 +3248,12 @@ impl<'a> Parser<'a> {
             return Ok(Node::Else(Some(self.inline(rest)?)));
         }
         if k == "TRY" && n == 1 {
-            return Ok(Node::Stmt(self.at(St::Try { body: body(vec![]), handler: RefCell::new(None) })));
+            let statement = self.at(St::Try { body: body(vec![]), handler: RefCell::new(None) });
+            // Only the physical block opener; TRY_TO and AS_ONE share the AST shape.
+            if let Some(span) = origins.and_then(|o| o.authored_span(toks.first()?, toks.last()?)) {
+                crate::core::return_sites::record(&statement, span);
+            }
+            return Ok(Node::Stmt(statement));
         }
         if k == "TRY_TO" {
             let pos = toks.iter().position(|t| t.kind == "ON_ERROR");

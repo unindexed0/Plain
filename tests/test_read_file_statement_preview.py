@@ -73,7 +73,7 @@ read the file "generated.txt" into tail.
                 first = [point([2, 3, 2, 28], "write_file", True),
                          point([2, 30, 2, 66], "read_file", True)]
                 branches = [point([3, 3, 3, 21], "else", True), point([3, 3, 3, 21], "then", caught)]
-                tail = [point([5, 7, 5, 46], "read_file", caught), point([7, 7, 7, 30], "assign", caught)]
+                tail = [point([4, 5, 4, 22], "try", caught), point([5, 7, 5, 46], "read_file", caught), point([7, 7, 7, 30], "assign", caught)]
                 returns = [point([10, 3, 10, 20], "return", True)]
                 for mode, rows in [("statement", first + tail + returns),
                                    ("source", first + branches + tail + returns), ("return", returns)]:
