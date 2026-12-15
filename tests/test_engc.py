@@ -2445,10 +2445,68 @@ class Web(unittest.TestCase):
                 f'and if that fails, say the error.\n')
         expected = f"a, b, c and d\nThe request to {self.url}/missing failed with status 404.\n"
         self.assertEqual(interpreted(text)[0], expected)
-        import time
-        start = time.time()
-        self.assertEqual(native(text)[0], expected)
-        self.assertLess(time.time() - start, 4 * 0.3 + 2.5)   # the four slow pages load at the same time
+        self.assertEqual(native(text), (expected, "", 0))
+
+    def test_native_parallel_fetch_rendezvous(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        compilers = ([sys.executable, os.path.join(ROOT, "engc.py")], [PLAIN_RS])
+        env = {key: value for key, value in os.environ.items() if not key.lower().endswith("_proxy")}
+        env.update(PLAIN_NO_UPDATE_CHECK="1", PLAIN_WORKERS="2", PLAIN_QUEUE_LIMIT="0")
+        for compiler in compilers:
+            with self.subTest(compiler=compiler), tempfile.TemporaryDirectory() as folder:
+                both_arrived = threading.Barrier(2, timeout=5)
+                paths = []
+                paths_lock = threading.Lock()
+
+                class Handler(BaseHTTPRequestHandler):
+                    def do_GET(self):
+                        with paths_lock:
+                            paths.append(self.path)
+                        if self.path not in ("/first", "/second"):
+                            self.send_error(404)
+                            return
+                        # Neither request receives headers until both have
+                        # reached independent handlers. Serial fetch fails.
+                        try:
+                            both_arrived.wait()
+                        except threading.BrokenBarrierError:
+                            self.send_error(503)
+                            return
+                        body = self.path[1:].encode()
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def log_message(self, *args):
+                        pass
+
+                with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+                    url = f"http://127.0.0.1:{server.server_port}"
+                    source = os.path.join(folder, "parallel.eng")
+                    binary = os.path.join(folder, "parallel")
+                    with open(source, "w", encoding="utf-8") as f:
+                        f.write("to find the page at an address\n"
+                                "  fetch the address into page.\n"
+                                "  give back page.\nthat's all.\n"
+                                f'set links to ("{url}/first" and "{url}/second").\n'
+                                'say the page at link for every link in links, at the same time.\n')
+                    options = dict(cwd=folder, env=env, capture_output=True, text=True)
+                    subprocess.run([*compiler, "build", source, "-o", binary],
+                                   check=True, timeout=60, **options)
+                    peer = threading.Thread(target=server.serve_forever)
+                    peer.start()
+                    try:
+                        result = subprocess.run([binary], timeout=8, **options)
+                    finally:
+                        both_arrived.abort()
+                        server.shutdown()
+                        peer.join()
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, "first and second\n", ""))
+                    with paths_lock:
+                        self.assertCountEqual(paths, ["/first", "/second"])
 
     def test_send(self):
         text = (f'a order has a dish and a count.\nset o to a new order with dish "plov" and count 2.\n'
