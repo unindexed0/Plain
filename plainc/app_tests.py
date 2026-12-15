@@ -305,14 +305,14 @@ def site_address(process):
 def literal_pair(source, cases, fixtures, update, *, setting=None):
     """Prove eligibility from every physical line, including all test bodies.
 
-    No imports, interpolation, expressions, handlers, storage, or snapshot state.
+    Only literal navigation and per-visitor popups; no imports, expressions, storage, or snapshots.
     Fail closed even for harmless variations of this small source grammar.
     """
     if setting is None:
         setting = os.getenv("PLAIN_LITERAL_SCREEN_WORKERS", "")
     if setting not in ("2", "4") or len(cases) < 2 or fixtures or update is not None:
         return False
-    if any(step.kind not in ("open", "screen", "tap") or (step.kind == "tap" and step.fields)
+    if any(step.kind not in ("open", "screen", "tap", "popup") or (step.kind == "tap" and step.fields)
            for case in cases for step in case.steps):
         return False
     literal = r'"[A-Za-z0-9 _-]+"'
@@ -320,6 +320,7 @@ def literal_pair(source, cases, fixtures, update, *, setting=None):
         rf'on the {literal} screen|show a heading {literal}\.|test {literal}|'
         rf'open the {literal} screen\.|expect the screen to show {literal}\.|'
         rf'show a button {literal}\.|when someone taps {literal}|go to the {literal} screen\.|tap {literal}\.|'
+        rf'show a popup {literal}\.|expect the popup {literal}\.|'
         r"that's all\."
     )
     return all(not line.strip(" \t") or allowed.fullmatch(line.strip(" \t"))

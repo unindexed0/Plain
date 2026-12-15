@@ -530,7 +530,8 @@ fn literal_source(source: &str) -> bool {
                 ("on the ", " screen") | ("show a heading ", ".") | ("test ", "")
                 | ("open the ", " screen.") | ("expect the screen to show ", ".")
                 | ("show a button ", ".") | ("when someone taps ", "")
-                | ("go to the ", " screen.") | ("tap ", "."))
+                | ("go to the ", " screen.") | ("tap ", ".")
+                | ("show a popup ", ".") | ("expect the popup ", "."))
     })
 }
 
@@ -610,7 +611,7 @@ fn run_tests_with_trace(source: &str, file: &str, args: &[String], mut trace: Op
     });
     let parallel = trace.is_none() && requested > 1 && cases.len() >= 2
             && files.is_empty() && update.is_none()
-            && cases.iter().flat_map(|c| &c.steps).all(|s| matches!(s.action, Action::Open(_) | Action::Screen(_) | Action::Tap(_, None)))
+            && cases.iter().flat_map(|c| &c.steps).all(|s| matches!(s.action, Action::Open(_) | Action::Screen(_) | Action::Tap(_, None) | Action::Popup(_)))
             && literal_source(source);
     let width = if parallel { requested } else { 1 };
     let authored_through = trace.as_ref().map(|_| source.lines().count() as u32);
@@ -903,6 +904,52 @@ that's all.
             if width == 4 {
                 assert_eq!(observed[..4].iter().map(|(_, port, _)| *port).collect::<BTreeSet<_>>().len(), 4);
                 assert_eq!(observed[4].0, 4);
+            } else {
+                assert!(observed.iter().enumerate().all(|(n, (i, _, _))| n == *i));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn literal_popup_four_has_real_simultaneous_loopback() {
+        use super::*;
+        use std::collections::BTreeSet;
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if !Command::new("clang").arg("--version").output().is_ok_and(|p| p.status.success()) { return; }
+        let source = include_str!("../../tests/fixtures/popup-pair.eng");
+        assert!(literal_source(source));
+        for width in [1, 4] {
+            let observations = Arc::new((Mutex::new(Vec::new()), Condvar::new(), AtomicBool::new(false)));
+            let capture = observations.clone();
+            LITERAL_TEST.with_borrow_mut(|test| {
+                *test = Some((width, Arc::new(move |i, port, cwd| {
+                    let (slots, ready, missed) = &*capture;
+                    let mut slots = slots.lock().unwrap();
+                    slots.push((i, port, cwd.to_owned()));
+                    ready.notify_all();
+                    if width == 4 && i < 4 {
+                        let (_slots, wait) = ready.wait_timeout_while(slots, Duration::from_secs(12),
+                            |slots| slots.len() < 4).unwrap();
+                        if wait.timed_out() {
+                            missed.store(true, Ordering::Relaxed);
+                            return Err("Four real loopback workers did not overlap.".into());
+                        }
+                    }
+                    Ok(())
+                })));
+            });
+            let run = run_tests(source, "nav.eng", &[]);
+            LITERAL_TEST.with_borrow_mut(|test| *test = None);
+            assert!(!run.unwrap());
+            assert!(!observations.2.load(Ordering::Relaxed));
+            let observed = observations.0.lock().unwrap();
+            assert_eq!(observed.len(), 4);
+            assert_eq!(observed.iter().map(|(_, _, path)| path).collect::<BTreeSet<_>>().len(), 4);
+            assert!(observed.iter().all(|(_, _, path)| !path.exists()));
+            if width == 4 {
+                assert_eq!(observed[..4].iter().map(|(_, port, _)| *port).collect::<BTreeSet<_>>().len(), 4);
             } else {
                 assert!(observed.iter().enumerate().all(|(n, (i, _, _))| n == *i));
             }

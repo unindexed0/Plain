@@ -1,0 +1,25 @@
+on the "Home" screen
+  show a heading "Fresh".
+  show a button "Mark".
+that's all.
+when someone taps "Mark"
+  show a popup "Marked".
+that's all.
+test "First"
+  tap "Mark".
+  expect the popup "Marked".
+  open the "Home" screen.
+  expect the screen to show "Fresh".
+that's all.
+test "Second"
+  tap "Mark".
+  expect the popup "Missing".
+that's all.
+test "Third"
+  tap "Mark".
+  expect the popup "Marked".
+that's all.
+test "Fourth"
+  tap "Mark".
+  expect the popup "Marked".
+that's all.
