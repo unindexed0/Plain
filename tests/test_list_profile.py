@@ -13,16 +13,20 @@ PLAIN = Path(os.environ.get("PLAIN_PROFILE_TEST_BINARY", ROOT / "compiler-rs/tar
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux native Boehm profile")
 class ListProfile(unittest.TestCase):
-    def run_native(self, compiler, point=None, source=FIXTURE):
+    def run_native(self, compiler, point=None, source=FIXTURE, run_point=None):
         env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
         env.pop("PLAIN_LIST_PROFILE_LINE", None)
         if point:
             env["PLAIN_LIST_PROFILE_LINE"] = str(point)
+        run_env = dict(os.environ)
+        run_env.pop("PLAIN_LIST_PROFILE_LINE", None)
+        if run_point is not None:
+            run_env["PLAIN_LIST_PROFILE_LINE"] = str(run_point)
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / "profile"
             subprocess.run([*compiler, "build", source, "-o", exe], cwd=tmp, env=env, check=True,
                            stdout=subprocess.PIPE, timeout=120)
-            return subprocess.run([exe], cwd=tmp, check=True, text=True, capture_output=True, timeout=20)
+            return subprocess.run([exe], cwd=tmp, env=run_env, check=True, text=True, capture_output=True, timeout=20)
 
     def verify(self, compiler):
         baseline = self.run_native(compiler)
@@ -61,3 +65,29 @@ class ListProfile(unittest.TestCase):
             result = self.run_native([sys.executable, ROOT / "engc.py"], 5, path)
             self.assertIn("requested_bytes=524800 ", result.stderr)
             self.assertIn("unsampled_bytes=512 file=many%20lists.eng", result.stderr)
+
+    def test_checkpoint_only_once_and_build_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "repeated.eng"
+            # Checkpoint 4 is entered three times. Only the initial 8-slot
+            # allocation should precede the one snapshot; later growth occurs.
+            path.write_text("set saved to an empty list.\nadd 1 to saved.\n"
+                            "repeat 3 times\n  say the number of items in saved.\n"
+                            "  repeat 8 times, add 1 to saved.\n"
+                            "that's all.\nsay the number of items in saved.\n",
+                            encoding="utf-8")
+            compilers = [[sys.executable, ROOT / "engc.py"]]
+            if PLAIN.is_file():
+                compilers.append([PLAIN])
+            for compiler in compilers:
+                with self.subTest(compiler=compiler):
+                    ordinary = self.run_native(compiler, source=path, run_point=4)
+                    profiled = self.run_native(compiler, 4, path)
+                    self.assertEqual(ordinary.stderr, "")
+                    self.assertEqual(ordinary.stdout, "1\n9\n17\n25\n")
+                    self.assertEqual(profiled.stdout, ordinary.stdout)
+                    header, growth = profiled.stderr.splitlines()
+                    self.assertIn("before_line=4 ", header)
+                    self.assertIn("requested_bytes=64 sampled_surviving_bytes=64 ", growth)
+                    self.assertIn("file=repeated.eng", growth)
+                    self.assertIn("line=2", growth)
