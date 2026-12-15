@@ -82,7 +82,7 @@ def continues(text):
     return words[-1] in CONTINUE_WORDS or (len(words) > 1 and words[-2:] in (["and", "then"], ["followed", "by"]))
 
 
-def logical_lines(src):
+def logical_lines(src, origins=False):
     """Source lines with long sentences joined back together; comments and empty lines dropped."""
     out = []
     for lineno, raw in enumerate(normalize_quotes(src).split("\n"), 1):
@@ -90,13 +90,36 @@ def logical_lines(src):
             continue
         start = raw.strip().lower()
         if out and (continues(out[-1][1]) or start.startswith(("and then ", "followed by "))):
-            out[-1] = (out[-1][0], out[-1][1].rstrip() + " " + raw.strip())
+            previous = out[-1][1].rstrip()
+            joined = previous + " " + raw.strip()
+            if origins:
+                left = len(raw) - len(raw.lstrip())
+                right = len(raw.rstrip())
+                mapping = out[-1][2][:len(previous)] + [None]
+                mapping.extend((lineno, i + 1) for i in range(left, right))
+                out[-1] = (out[-1][0], joined, mapping)
+            else:
+                out[-1] = (out[-1][0], joined)
+        elif origins:
+            out.append((lineno, raw, [(lineno, i + 1) for i in range(len(raw))]))
         else:
             out.append((lineno, raw))
     return out
 
 
 def split_sentences(src, file=""):
+    return _split_sentences(src, file, False)
+
+
+def split_sentences_with_origins(src, file=""):
+    """Pair each sentence with one physical (line, scalar column) per character.
+
+    Coordinates are one-based; synthetic continuation spaces have no origin.
+    """
+    return _split_sentences(src, file, True)
+
+
+def _split_sentences(src, file, origins):
     """Split source into sentences on '.', ':' and newlines, respecting quotes.
 
     Empty lines and comment lines ("Note: ..." or "# ...") are skipped. A line that ends
@@ -104,8 +127,20 @@ def split_sentences(src, file=""):
     or a line that starts with "and then", continues the sentence before it.
     """
     out = []
-    for lineno, raw in logical_lines(src):
-        buf, quote, i = "", None, 0
+    for logical in logical_lines(src, origins):
+        lineno, raw = logical[:2]
+        buf, quote, i, begin = "", None, 0, 0
+
+        def push(colon=False):
+            text = buf.strip()
+            if not text:
+                return
+            sentence = Sentence(text, lineno, file, header_colon=colon)
+            if origins:
+                left = begin + len(buf) - len(buf.lstrip())
+                out.append((sentence, tuple(logical[2][left:left + len(text)])))
+            else:
+                out.append(sentence)
         while i < len(raw):
             ch = raw[i]
             if quote:
@@ -120,21 +155,18 @@ def split_sentences(src, file=""):
                 quote = ch
                 buf += ch
             elif ch == "." and not (0 < i < len(raw) - 1 and raw[i - 1].isdigit() and raw[i + 1].isdigit()):
-                if buf.strip():
-                    out.append(Sentence(buf.strip(), lineno, file))
-                buf = ""
+                push()
+                buf, begin = "", i + 1
             elif ch == ":" and not (0 < i < len(raw) - 1 and raw[i - 1].isdigit() and raw[i + 1].isdigit()):
                 rest = raw[i + 1:].strip().strip(".").strip()
-                if buf.strip():
-                    out.append(Sentence(buf.strip(), lineno, file, header_colon=bool(rest)))
-                buf = ""
+                push(bool(rest))
+                buf, begin = "", i + 1
             else:
                 buf += ch
             i += 1
         if quote:
             raise EngError("A quote is opened but never closed.", lineno, file)
-        if buf.strip():
-            out.append(Sentence(buf.strip(), lineno, file))
+        push()
     return out
 
 

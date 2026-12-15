@@ -181,34 +181,82 @@ pub fn continues(text: &str) -> bool {
         || (n > 1 && ((words[n - 2] == "and" && words[n - 1] == "then") || (words[n - 2] == "followed" && words[n - 1] == "by")))
 }
 
-fn logical_lines(src: &str) -> Vec<(u32, String)> {
-    let mut out: Vec<(u32, String)> = Vec::new();
+/// One-based physical line and Unicode scalar column; None denotes a synthetic join.
+pub type SourceOrigin = Option<(u32, u32)>;
+
+trait LineOrigins {
+    fn new_line(line: u32, raw: &str) -> Self;
+    fn join(&mut self, previous: &str, line: u32, raw: &str);
+}
+
+impl LineOrigins for () {
+    fn new_line(_: u32, _: &str) -> Self {}
+    fn join(&mut self, _: &str, _: u32, _: &str) {}
+}
+
+impl LineOrigins for Vec<SourceOrigin> {
+    fn new_line(line: u32, raw: &str) -> Self {
+        raw.chars().enumerate().map(|(i, _)| Some((line, i as u32 + 1))).collect()
+    }
+
+    fn join(&mut self, previous: &str, line: u32, raw: &str) {
+        self.truncate(previous.chars().count());
+        self.push(None);
+        let left = raw.chars().take_while(|c| c.is_whitespace()).count() as u32;
+        self.extend(raw.trim().chars().enumerate().map(|(i, _)| Some((line, left + i as u32 + 1))));
+    }
+}
+
+fn logical_lines<M: LineOrigins>(src: &str) -> Vec<(u32, String, M)> {
+    let mut out: Vec<(u32, String, M)> = Vec::new();
     for (k, raw) in normalize_quotes(src).split('\n').enumerate() {
         if raw.trim().is_empty() || is_comment(raw) {
             continue;
         }
+        let line = k as u32 + 1;
         let start = raw.trim().to_lowercase();
         if let Some(last) = out.last_mut() {
             if continues(&last.1) || start.starts_with("and then ") || start.starts_with("followed by ") {
-                last.1 = format!("{} {}", last.1.trim_end(), raw.trim());
+                let previous = last.1.trim_end();
+                last.2.join(previous, line, raw);
+                last.1 = format!("{} {}", previous, raw.trim());
                 continue;
             }
         }
-        out.push((k as u32 + 1, raw.to_string()));
+        out.push((line, raw.to_string(), M::new_line(line, raw)));
     }
     out
 }
 
 pub fn split_sentences(src: &str, file: &str) -> Res<Vec<Sentence>> {
+    split_sentences_impl(src, file, |sentence, _: &(), _, _| sentence)
+}
+
+/// Pair each sentence with the origin of every normalized character.
+#[allow(dead_code)] // Span-aware parser consumers are not wired yet.
+pub fn split_sentences_with_origins(src: &str, file: &str) -> Res<Vec<(Sentence, Vec<SourceOrigin>)>> {
+    split_sentences_impl(src, file, |sentence, mapping: &Vec<SourceOrigin>, begin, buf| {
+        let left = begin + buf.chars().take_while(|c| c.is_whitespace()).count();
+        let right = left + sentence.text.chars().count();
+        (sentence, mapping[left..right].to_vec())
+    })
+}
+
+fn split_sentences_impl<M: LineOrigins, T>(
+    src: &str, file: &str, project: impl Fn(Sentence, &M, usize, &str) -> T,
+) -> Res<Vec<T>> {
     let mut out = Vec::new();
-    for (lineno, raw) in logical_lines(src) {
+    for (lineno, raw, mapping) in logical_lines::<M>(src) {
         let raw: Vec<char> = raw.chars().collect();
         let mut buf = String::new();
         let mut quote: Option<char> = None;
         let mut i = 0;
-        let push = |out: &mut Vec<Sentence>, buf: &str, colon: bool| {
-            if !buf.trim().is_empty() {
-                out.push(Sentence { text: buf.trim().to_string(), line: lineno, file: file.to_string(), header_colon: colon });
+        let mut begin = 0;
+        let push = |out: &mut Vec<_>, buf: &str, colon: bool, begin: usize| {
+            let text = buf.trim();
+            if !text.is_empty() {
+                let sentence = Sentence { text: text.to_string(), line: lineno, file: file.to_string(), header_colon: colon };
+                out.push(project(sentence, &mapping, begin, buf));
             }
         };
         while i < raw.len() {
@@ -227,13 +275,15 @@ pub fn split_sentences(src: &str, file: &str) -> Res<Vec<Sentence>> {
                 quote = Some(ch);
                 buf.push(ch);
             } else if ch == '.' && !(i > 0 && i + 1 < raw.len() && raw[i - 1].is_ascii_digit() && raw[i + 1].is_ascii_digit()) {
-                push(&mut out, &buf, false);
+                push(&mut out, &buf, false, begin);
                 buf.clear();
+                begin = i + 1;
             } else if ch == ':' && !(i > 0 && i + 1 < raw.len() && raw[i - 1].is_ascii_digit() && raw[i + 1].is_ascii_digit()) {
                 let rest: String = raw[i + 1..].iter().collect();
                 let rest = rest.trim().trim_matches('.').trim().to_string();
-                push(&mut out, &buf, !rest.is_empty());
+                push(&mut out, &buf, !rest.is_empty(), begin);
                 buf.clear();
+                begin = i + 1;
             } else {
                 buf.push(ch);
             }
@@ -242,7 +292,7 @@ pub fn split_sentences(src: &str, file: &str) -> Res<Vec<Sentence>> {
         if quote.is_some() {
             return Err(EngError::new("A quote is opened but never closed.", lineno, file));
         }
-        push(&mut out, &buf, false);
+        push(&mut out, &buf, false, begin);
     }
     Ok(out)
 }
@@ -538,4 +588,36 @@ pub fn canonical(text: &str, line: u32, file: &str, lx: &Lexicon) -> Res<Vec<Tok
 
 pub fn show(toks: &[Tok]) -> String {
     toks.iter().map(|t| if t.text.is_empty() { t.value.clone() } else { t.text.clone() }).collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod source_origin_tests {
+    use super::*;
+
+    #[test]
+    fn physical_origins_after_normalization_and_join() {
+        let src = "  say “Қ.:!” and   \n # omitted\n\t  then “ә”. say 2.\n";
+        let mapped = split_sentences_with_origins(src, "demo.eng").unwrap();
+        let original = split_sentences(src, "demo.eng").unwrap();
+        for ((sentence, _), plain) in mapped.iter().zip(&original) {
+            assert_eq!((&sentence.text, sentence.line, &sentence.file, sentence.header_colon),
+                       (&plain.text, plain.line, &plain.file, plain.header_colon));
+        }
+        assert_eq!(mapped.len(), 2);
+        assert_eq!(mapped[0].0.text, r#"say "Қ.:!" and then "ә""#);
+        let first: Vec<_> = (3..17).map(|col| Some((1, col))).chain([None])
+            .chain((4..12).map(|col| Some((3, col)))).collect();
+        assert_eq!(mapped[0].1, first);
+        assert_eq!(mapped[1].0.text, "say 2");
+        assert_eq!(mapped[1].1, (14..19).map(|col| Some((3, col))).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn two_same_line_statements_and_escaped_quote() {
+        let src = r#"say "a\".b". say "ж"."#;
+        let mapped = split_sentences_with_origins(src, "").unwrap();
+        assert_eq!(mapped.len(), 2);
+        assert_eq!(mapped[0].1, (1..12).map(|col| Some((1, col))).collect::<Vec<_>>());
+        assert_eq!(mapped[1].1, (14..21).map(|col| Some((1, col))).collect::<Vec<_>>());
+    }
 }
