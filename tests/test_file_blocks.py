@@ -156,10 +156,23 @@ class BlockCopy(unittest.TestCase):
 const char *nz(const char *s) { return s; }
 void pl_fail_kind(const char *k, const char *fmt, ...) { exit(7); }
 void pl_file_copy(const char *, const char *, int64_t, int64_t);
+/* Simulate full fwrite count, sticky output error, successful close. */
+static int inject;
+static FILE *written;
+size_t __real_fwrite(const void *, size_t, size_t, FILE *);
+int __real_ferror(FILE *);
+size_t __wrap_fwrite(const void *p, size_t size, size_t n, FILE *f) {
+    if (inject) written = f;
+    return __real_fwrite(p, size, n, f);
+}
+int __wrap_ferror(FILE *f) {
+    return (inject && f == written) || __real_ferror(f);
+}
 int main(int argc, char **argv) {
+    inject = argc > 2 && argv[2][0] == 's';
     struct rlimit fds = {16,16}, bytes = {512,512};
     if (setrlimit(RLIMIT_NOFILE, &fds)) return 2;
-    if (argc > 2) {
+    if (argc > 2 && !inject) {
         signal(SIGXFSZ, SIG_IGN);
         if (setrlimit(RLIMIT_FSIZE, &bytes)) return 2;
     }
@@ -170,9 +183,14 @@ int main(int argc, char **argv) {
 }
 """)
         subprocess.run(['gcc', '-std=c11', '-ffunction-sections', '-Wl,--gc-sections',
+                        '-Wl,--wrap=fwrite,--wrap=ferror',
                         '-I', ROOT/'runtime', ROOT/'runtime/files.c', stub, '-o', self.dir/'copy'], check=True)
         def run(*args):
             return subprocess.run(['./copy', *args], cwd=self.dir).returncode
+        self.assertEqual(run('1', 'sticky'), 7)
+        self.assertFalse(os.path.lexists(self.dst))
+        self.assertFalse(list(self.dir.glob('.plain-copy-*')))
+        self.assertEqual(self.src.read_bytes(), self.data)
         self.assertEqual(run('30000','fault'), 7)
         self.assertFalse(self.dst.exists())
         self.assertFalse(list(self.dir.glob('.plain-copy-*')))

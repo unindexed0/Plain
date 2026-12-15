@@ -67,7 +67,8 @@ void pl_file_copy(const char *src, const char *dst, int64_t size, int64_t limit)
                     while (limit) {
                         size_t want = (size_t)(limit < size ? limit : size);
                         size_t n = fread(buf, 1, want, in);
-                        if (ferror(in) || fwrite(buf, 1, n, out) != n) {
+                        /* A full count need not mean the stream is error-free. */
+                        if (ferror(in) || fwrite(buf, 1, n, out) != n || ferror(out)) {
                             ok = 0;
                             break;
                         }
