@@ -1,4 +1,5 @@
 """Offline Linux acceptance for cooperative native statement profiles."""
+import json
 from pathlib import Path
 import os
 import re
@@ -17,12 +18,12 @@ PROGRAM = (ROOT / "bench/cpu-profile.eng").read_text(encoding="utf-8")
 
 @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("clang"), "Linux native toolchain required")
 class CpuProfile(unittest.TestCase):
-    def cli(self, tool, source, command="profile", *, modules=None):
+    def cli(self, tool, source, command="profile", *, modules=None, arguments=()):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "case.eng").write_text(source, encoding="utf-8")
             for name, text in (modules or {}).items():
                 (Path(tmp) / name).write_text(text, encoding="utf-8")
-            proc = subprocess.run([*tool, command, "case.eng"], cwd=tmp, capture_output=True, text=True,
+            proc = subprocess.run([*tool, command, "case.eng", *arguments], cwd=tmp, capture_output=True, text=True,
                                   env=dict(os.environ, PLAIN_NO_UPDATE_CHECK="1"), timeout=90)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             return proc
@@ -93,3 +94,15 @@ class CpuProfile(unittest.TestCase):
                 self.assertTrue(profiled.stderr.startswith(ordinary.stderr))
                 report = profiled.stderr[len(ordinary.stderr):]
                 self.assertTrue(report.startswith("CPU profile (partial;"))
+
+
+    def test_profile_forwards_arguments_without_consuming_flags(self):
+        source = ("say the number of items in the arguments.\n"
+                  "say (the arguments as json).\n")
+        for tool in TOOLS:
+            with self.subTest(tool=tool):
+                result = self.cli(tool, source, arguments=("two words", "", "--profile", "--edition", "2027"))
+                count, payload = result.stdout.splitlines()
+                self.assertEqual(count, "5")
+                self.assertEqual(json.loads(payload), ["two words", "", "--profile", "--edition", "2027"])
+                self.assertIn("CPU profile (partial;", result.stderr)
