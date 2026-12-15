@@ -712,6 +712,13 @@ fn header_split(text: &str, line: u32, file: &str) -> Res<(Vec<Tok>, Option<Vec<
 
 const PART_JOINS: [&str; 9] = ["for", "of", "with", "about", "from", "in", "on", "to", "by"];
 
+// Keep the qualifier in the pattern for family grouping and diagnostics.
+fn scoped_command(pattern: &[Pat]) -> bool {
+    matches!(pattern, [Pat::Lit { kind: a, .. }, Pat::Lit { kind: b, .. },
+                       Pat::Lit { kind: c, .. }, Pat::Lit { kind: d, .. }, ..]
+             if a == "LP" && b == "WORD" && c == "RP" && d == "WORD")
+}
+
 fn parse_header(sentence: &Sentence, lx: &Lexicon, number: usize, kinds: &Kinds, app: bool) -> Res<FuncSig> {
     let (words, _) = header_split(&sentence.text, sentence.line, &sentence.file)?;
     let fail = |msg: String| Err(EngError::new(msg, sentence.line, &sentence.file));
@@ -792,7 +799,7 @@ fn parse_header(sentence: &Sentence, lx: &Lexicon, number: usize, kinds: &Kinds,
         return fail("A definition needs at least one word besides its values, for example: to greet someone.".into());
     }
     let lead = if matches!(pattern[0], Pat::Lit { .. }) { Some(&pattern[0]) } else { pattern.get(1) };
-    let ok = matches!(lead, Some(Pat::Lit { kind, .. }) if kind == "WORD") || part;
+    let ok = matches!(lead, Some(Pat::Lit { kind, .. }) if kind == "WORD") || part || (!returns && scoped_command(&pattern));
     if !ok {
         let what = match lead {
             Some(Pat::Lit { value, .. }) => value.clone(),
@@ -925,6 +932,11 @@ impl Funcs {
             } else {
                 "postfix"
             };
+            if at == "command" && scoped_command(&s.pattern) {
+                if let Pat::Lit { kind, value } = &s.pattern[3] {
+                    idx.entry((at, kind.clone(), Some(value.clone()))).or_default().push(s.clone());
+                }
+            }
             let el = if at == "postfix" { s.pattern.get(1) } else { s.pattern.first() };
             if let Some(Pat::Lit { kind, value }) = el {
                 let v = if kind == "WORD" || kind == "NUM" { Some(value.clone()) } else { None };
@@ -3428,13 +3440,32 @@ impl<'a> Parser<'a> {
             }
         }
         let mut calls = Vec::new();
-        if k == "WORD" {
+        let mut definitions = Vec::new();
+        if k == "WORD" || k == "LP" {
             for sig in self.funcs.commands(&toks[0]) {
-                for (args, j) in self.matches(&sig.pattern, toks, 0, vec![], false)? {
+                let pattern = if k == "WORD" && scoped_command(&sig.pattern) { &sig.pattern[3..] } else { &sig.pattern[..] };
+                let before = calls.len();
+                for (args, j) in self.matches(pattern, toks, 0, vec![], false)? {
                     if j == n {
                         calls.push(self.at(St::CallStmt(call(sig.clone(), args))));
                     }
                 }
+                if calls.len() != before {
+                    definitions.push(sig);
+                }
+            }
+        }
+        if definitions.len() > 1 {
+            let scopes: HashSet<_> = definitions.iter().map(|s| match s.pattern.get(1) {
+                Some(Pat::Lit { value, .. }) if scoped_command(&s.pattern) => Some(value),
+                _ => None,
+            }).collect();
+            if scopes.len() > 1 {
+                let mut headers: Vec<_> = definitions.iter().map(|s| format!("  to {} (line {})", s.display, s.line)).collect();
+                headers.sort();
+                let mut e = EngError::new(format!("Specify a namespace. This command matches:\n{}", headers.join("\n")), self.line, &self.file);
+                e.ambiguity = true;
+                return Err(e);
             }
         }
         if !calls.is_empty() {
@@ -3697,6 +3728,25 @@ impl<'a> Parser<'a> {
         }
         for w in self.whole_values(&toks[1..])? {
             cands.push(self.at(St::Print(vec![w])));
+        }
+        // Keep existing readings first, including user-defined phrases.
+        if cands.is_empty() && n == 6 && toks[1].is_word(&["how"]) && toks[2].is_word(&["many"])
+            && toks[3].kind == "WORD" && toks[4].kind == "IS" && toks[4].value == "are"
+            && toks[5].kind == "WORD" && self.scope_of(&toks[3].value).is_some()
+        {
+            let items = self.make_var(&toks[3].value);
+            for sig in self.adjectives.get(&toks[5].value).cloned().unwrap_or_default() {
+                let func = self.func.as_ref().map(|f| f.name.clone()).unwrap_or_default();
+                let var = ex(Ex::Var(VarRef {
+                    name: format!("count.{}", toks[3].value),
+                    display: "item".into(),
+                    scope: if func.is_empty() { "global".into() } else { "local".into() },
+                    func,
+                }));
+                let cond = Some(call(sig, vec![var.clone()]));
+                let filtered = ex(Ex::Comprehension { var, items: items.clone(), expr: None, cond });
+                cands.push(self.at(St::Print(vec![builtin("length", vec![filtered])])));
+            }
         }
         if cands.is_empty() {
             let hint = self.hint(toks);
@@ -7337,4 +7387,50 @@ impl<'a> Parser<'a> {
         }
         res
     }
+}
+
+/// Exact-type names after "set ... to". The cursor uses zero-based LSP UTF-16 offsets.
+/// None means fall back to ordinary completion, unlike an empty typed result.
+pub fn assignment_values(src: &str, file: &str, line: usize, character: usize) -> Option<Vec<(String, String)>> {
+    use crate::types::{check, Ty};
+    fn same(a: &Ty, b: &Ty) -> bool {
+        match (a, b) {
+            (Ty::C(x), Ty::C(y)) => x.name == y.name && x.args.len() == y.args.len()
+                && x.args.iter().zip(&y.args).all(|(a, b)| same(a, b)),
+            _ => false,
+        }
+    }
+    let row = src.split('\n').nth(line)?;
+    let head = String::from_utf16(&row.encode_utf16().take(character).collect::<Vec<_>>()).ok()?;
+    let mut lx = Lexicon::load();
+    let toks = canonical(&head, (line + 1) as u32, file, &lx).ok()?;
+    if toks.len() < 3 || toks[0].kind != "SET" || toks.last()?.kind != "TO" {
+        return None;
+    }
+    // Read the target back into itself. Only check the prefix, never run it.
+    let mut probe: String = src.split_inclusive('\n').take(line).collect();
+    probe.push_str(&format!("{} {}.", head, show(&toks[1..toks.len()-1])));
+    let (mut prog, funcs) = parse_program(&probe, file, &mut lx, false).ok()?;
+    let types = check(&mut prog, &funcs).ok()?;
+    let stmt = walk(&prog).into_iter().find(|s| s.line as usize == line + 1 && s.file == file && matches!(s.k, St::Assign { .. }))?;
+    let St::Assign { expr, .. } = &stmt.k else { return None };
+    if !matches!(expr.k, Ex::Field { .. } | Ex::Var(_) | Ex::Lookup { .. }) {
+        return None;
+    }
+    let expected = types.of(expr);
+    let owner = prog.iter().find_map(|s| match &s.k {
+        St::FuncDef(sig) if walk(&sig.body.borrow()).iter().any(|t| Rc::ptr_eq(t, &stmt)) => Some(&sig.name),
+        _ => None,
+    });
+    let mut visible: IndexMap<String, Ty> = types.variables("global").into_iter()
+        .filter(|(n, _, _)| !n.starts_with(USER)).map(|(n, _, t)| (n, t)).collect();
+    if let Some(owner) = owner {
+        for (n, f, t) in types.variables("local") {
+            if &f == owner {
+                visible.insert(n, t);
+            }
+        }
+    }
+    Some(visible.into_iter().filter(|(_, t)| same(&expected, t))
+        .map(|(n, t)| (n.replace('.', "'s "), types.words(&t))).collect())
 }

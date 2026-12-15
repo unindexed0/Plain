@@ -94,8 +94,13 @@ class Server:
             return None
         return {"contents": {"kind": "markdown", "value": "Read as:\n```\n" + "\n".join(rows) + "\n```"}}
 
-    def complete(self, uri):
+    def complete(self, uri, position=None):
         """Names of this program first (its own words), then the language's phrases."""
+        from .parser import assignment_values
+        if position:
+            names = assignment_values(self.docs[uri], path_of(uri), position["line"], position["character"])
+            if names is not None:
+                return [{"label": name, "kind": VARIABLE, "detail": detail} for name, detail in names]
         import re
         items, seen = [], set()
 
@@ -145,7 +150,7 @@ class Server:
         elif method == "textDocument/completion":
             uri = params["textDocument"]["uri"]
             if uri in self.docs:
-                result = {"isIncomplete": False, "items": self.complete(uri)}
+                result = {"isIncomplete": False, "items": self.complete(uri, params.get("position"))}
         elif method == "textDocument/hover":
             uri = params["textDocument"]["uri"]
             if uri in self.docs:

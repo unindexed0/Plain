@@ -191,6 +191,25 @@ class Objects(unittest.TestCase):
         self.assertIn("There is no node here: it is nothing.", a[1])
 
 
+class ConditionalCount(unittest.TestCase):
+    def test_empty_none_and_mixed(self):
+        self.assertEqual(run_text(src("count_orders.eng")), "0\n0\n2\n")
+
+    def test_names_and_pronoun_are_preserved(self):
+        text = src("count_orders.eng") + """set item to 42.
+say how many orders are overdue.
+say it.
+say item.
+say how many items are in orders.
+"""
+        self.assertEqual(run_text(text), "0\n0\n2\n2\n42\n42\n3\n")
+
+    def test_requires_a_defined_adjective_and_whole_print_phrase(self):
+        for tail in ("unlisted", "overdue plus 1"):
+            with self.subTest(tail=tail), self.assertRaises(EngError):
+                engc.compile_source(src("count_orders.eng") + f"say how many orders are {tail}.")
+
+
 class ListsAndErrors(unittest.TestCase):
     def test_sort_filter_map_best(self):
         text = ("set scores to 40, 95, 70 and 95.\nsort scores from highest to lowest.\nsay scores.\n"

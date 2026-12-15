@@ -152,6 +152,9 @@ Lists start at item 1. A comma before the last `and` is fine (`"Ana", "Bob", and
 `how many items are in guests` is `the number of items in guests`. `the count of x` is a table named
 `count` (`add 1 to the count of word` counts words), so it doesn't count a list.
 
+Use `say how many orders are overdue.` as a whole sentence when `orders` is a list and
+`overdue` is a defined adjective. See `examples/count_orders.eng`.
+
 ## Your own commands and functions
 
 ```plain

@@ -1,0 +1,10 @@
+An order has a delay (number).
+An order is overdue if the delay of the order is more than 0.
+
+Set orders to an empty list.
+Say how many orders are overdue.
+Add a new order with delay 0 to orders.
+Say how many orders are overdue.
+Add a new order with delay 3 to orders.
+Add a new order with delay 5 to orders.
+Say how many orders are overdue.

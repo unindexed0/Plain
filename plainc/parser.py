@@ -469,6 +469,13 @@ def header_split(text, line, file):
 PART_JOINS = {"for", "of", "with", "about", "from", "in", "on", "to", "by"}
 
 
+def scoped_command(pattern):
+    # Keep the qualifier in the pattern for family grouping and diagnostics.
+    return (len(pattern) >= 4 and pattern[0][:2] == ("lit", "LP")
+            and pattern[1][:2] == ("lit", "WORD") and pattern[2][:2] == ("lit", "RP")
+            and pattern[3][:2] == ("lit", "WORD"))
+
+
 def parse_header(sentence, lx, number, kinds=None, app=False):
     words, _ = header_split(sentence.text, sentence.line, sentence.file)
 
@@ -527,7 +534,8 @@ def parse_header(sentence, lx, number, kinds=None, app=False):
     if not lits:
         fail("A definition needs at least one word besides its values, for example: to greet someone.")
     lead = pattern[0] if pattern[0][0] == "lit" else (pattern[1] if len(pattern) > 1 else None)
-    if (lead is None or lead[0] != "lit" or lead[1] != "WORD") and not part:
+    scoped = not returns and scoped_command(pattern)
+    if (lead is None or lead[0] != "lit" or lead[1] != "WORD") and not part and not scoped:
         what = lead[2] if lead and lead[0] == "lit" else "?"
         fail(f'This definition starts with "{what}", which is already part of the language. '
              'Start it with a word of your own, for example: to find the area of a width and a height.')
@@ -567,6 +575,8 @@ class Funcs:
                     continue
                 key = (where, el[1], el[2] if el[1] in ("WORD", "NUM") else None)
                 idx.setdefault(key, []).append(s)
+                if where == "command" and scoped_command(s.pattern):
+                    idx.setdefault((where, "WORD", s.pattern[3][2]), []).append(s)
             self._index, self._index_of = idx, len(self.sigs)
         return self._index
 
@@ -2051,10 +2061,18 @@ class Parser:
             if stmt is not None:
                 return stmt
         calls = []
-        if k == "WORD":
+        if k in ("WORD", "LP"):
             for sig in self.funcs.commands(toks[0]):
-                calls += [CallStmt(Call(sig, args)) for args, j in self.match(sig.pattern, toks, 0, None, False)
+                pattern = sig.pattern[3:] if k == "WORD" and scoped_command(sig.pattern) else sig.pattern
+                calls += [CallStmt(Call(sig, args)) for args, j in self.match(pattern, toks, 0, None, False)
                           if j == n]
+        if len(calls) > 1:
+            defs = {c.call.func.name: c.call.func for c in calls}.values()
+            scopes = {s.pattern[1][2] if scoped_command(s.pattern) else None for s in defs}
+            if len(scopes) > 1:
+                headers = sorted(f"  to {s.display} (line {s.line})" for s in defs)
+                raise AmbiguityError("Specify a namespace. This command matches:\n" + "\n".join(headers),
+                                     self.line, self.file)
         if calls:
             return self.at(self.choose(calls, "this command", toks, render=english_stmt, key=stmt_key))
         if k == "WORD" and self.funcs.commands(toks[0]):
@@ -2197,6 +2215,17 @@ class Parser:
                     if k == n - 1 and toks[k].kind == "TIMES":
                         cands.append(self.at(Repeat(cnt, [self.at(Print(parts))])))
         cands += [self.at(Print([w])) for w in self.whole_values(toks[1:])]
+        # Only a previously unreadable print sentence can use the short count form.
+        if (not cands and n == 6 and is_word(toks[1], "how") and is_word(toks[2], "many")
+                and toks[3].kind == "WORD" and toks[4].kind == "IS" and toks[4].value == "are"
+                and toks[5].kind == "WORD" and self.scope_of(toks[3].value) is not None):
+            items = self.make_var(toks[3].value)
+            for sig in self.adjectives.get(toks[5].value, []):
+                # Dots cannot occur in source names. Do not change what "it" denotes.
+                func = self.func.name if self.func is not None else ""
+                var = Var("count." + toks[3].value, "item", "local" if func else "global", func)
+                filtered = Comprehension(var, items, None, Call(sig, [var]))
+                cands.append(self.at(Print([Builtin("length", [filtered])])))
         if not cands:
             self.err(f'I couldn\'t understand what to {toks[0].value}: "{show(toks)}". ' +
                      (self.hint(toks).strip() or 'Put text with several words in quotes.'))
@@ -2540,3 +2569,40 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False):
     funcs.kinds = kinds
     funcs.currencies = lx.currencies
     return root, funcs
+
+
+def assignment_values(src, file, line, character):
+    """Exact-type names after 'set ... to'. Position is zero-based LSP UTF-16.
+    None means use ordinary completion; an empty match is still a typed result.
+    """
+    from .types import check, Con, words
+
+    def same(a, b):
+        return (isinstance(a, Con) and isinstance(b, Con) and a.name == b.name
+                and len(a.args) == len(b.args) and all(same(x, y) for x, y in zip(a.args, b.args)))
+
+    rows = src.split("\n")
+    if not 0 <= line < len(rows) or character < 0:
+        return None
+    try:
+        head = rows[line].encode("utf-16-le")[:2 * character].decode("utf-16-le")
+        toks = canonical(head, line + 1, file, Lexicon())
+        if len(toks) < 3 or toks[0].kind != "SET" or toks[-1].kind != "TO":
+            return None
+        # Read the target back into itself. Only check the prefix, never run it.
+        probe = "\n".join(rows[:line] + [head + " " + show(toks[1:-1]) + "."])
+        prog, funcs = parse_program(probe, file)
+        types = check(prog, funcs)
+    except (EngError, UnicodeError, RecursionError):
+        return None
+    stmt = next((s for s in walk_stmts(prog) if isinstance(s, Assign)
+                 and s.line == line + 1 and s.file == file), None)
+    if stmt is None or not isinstance(stmt.expr, (Field, Var, Lookup)):
+        return None
+    expected = types.of(stmt.expr)
+    owner = next((s.sig.name for s in prog if isinstance(s, FuncDef)
+                  and any(t is stmt for t in walk_stmts(s.sig.body))), None)
+    visible = {n: t for n, _, t in types.variables("global") if not n.startswith(USER)}
+    if owner:
+        visible.update((n, t) for n, f, t in types.variables("local") if f == owner)
+    return [(n.replace(".", "'s "), words(t)) for n, t in visible.items() if same(expected, t)]

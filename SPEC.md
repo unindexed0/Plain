@@ -408,6 +408,7 @@ say n times 2 for every n in scores where n is more than 50.
 say the book in the books with the largest year.       also highest, biggest, most, smallest, lowest, least
 ```
 
+- As a complete print sentence, `say how many orders are overdue.` counts the items in the named list `orders` that satisfy the declared adjective `overdue`. It prints zero if none match. Both names are single words. This reading is tried only if the ordinary print forms do not match. For a longer expression use `the number of items in (every x in orders where x is overdue)`.
 - Sorting is stable: items with the same key keep their order.
 - `every X in L where …` gives a new list of the items that fit; `E for every X in L` gives a new list of the values of `E`. `where` can be added to the second form too.
 - `X in L with the largest K` gives the item itself, not the key. Of several best ones, the first is taken. An empty list is a runtime error.
@@ -504,6 +505,16 @@ visit "Lisbon".
 ```
 
 A definition starts with `to`. The values a command takes (its parameters) are the words after `a`, `an` or `some`, and `someone`, `somebody`, `something`. The other words are the fixed part of the phrase. A call is the same phrase with values in place of the parameters.
+
+A command can have a one-word namespace in parentheses immediately after `to`. Put the same qualifier before a call to select that namespace:
+
+```text
+to (north) greet someone, say "North" and then someone.
+to (south) greet someone, say "South" and then someone.
+(south) greet "Ana".
+```
+
+This prints `South Ana`. A qualified call never falls back to another namespace. Without a qualifier, `greet "Ana".` works when just one command matches. With both definitions above it is ambiguous, and the compiler lists both headers and their line numbers. Namespaces here apply only to commands, not to values or functions returning a value.
 
 ### 6.2 A function
 
@@ -1554,6 +1565,12 @@ with a setting is a compile error. Supply values through the process environment
 | `plain lsp` | a Language Server Protocol server for editors: problems as you type, completion, and hovering shows how a sentence was read |
 | `tools/playground.py` | the language's site with a playground: the server checks and compiles to WebAssembly, the program runs in the browser in a worker with no network and no files (`site/README.md`) |
 | `editors/vscode` | the VS Code extension: highlighting from a TextMate grammar made from `lexicon.json` by `tools/make_grammar.py` (a test checks it is up to date), and the language server for problems, hover and completion (the program's own names, commands, functions and kinds, then the language's phrases) |
+
+After `set … to` on its own line, completion checks the document up to the cursor.
+For an existing target it suggests visible global and current-function names of the same type.
+For example, if `delivery` has a text field `courier`, `rider` is text and `count` is a number,
+`set the courier of delivery to` suggests `rider`, not `count`. An error on the next line
+does not affect this list. If the prefix cannot be checked, ordinary completion still applies.
 
 `check --json`, `explain`, `fmt`, `get`, the lock file and the answers of the two servers are the same for `plain` and the reference `engc.py`, whose `run` command uses its interpreter. The guide for AI agents is `AGENTS.md`. The tests check every example in it.
 

@@ -371,7 +371,12 @@ impl Editor {
     }
 
     /// Names of this program first (its own words), then the language's phrases.
-    fn complete(&self, uri: &str) -> Vec<Value> {
+    fn complete(&self, uri: &str, position: &Value) -> Vec<Value> {
+        if let (Some(line), Some(col)) = (position["line"].as_u64(), position["character"].as_u64()) {
+            if let Some(names) = crate::parser::assignment_values(&self.docs[uri], &path_of(uri), line as usize, col as usize) {
+                return names.into_iter().map(|(label, detail)| json!({"label": label, "kind": VARIABLE, "detail": detail})).collect();
+            }
+        }
         let mut items = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut add = |label: String, kind: u32, detail: &str| {
@@ -458,7 +463,7 @@ pub fn lsp() {
             "textDocument/completion" => {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
                 if ed.docs.contains_key(uri) {
-                    result = json!({"isIncomplete": false, "items": ed.complete(uri)});
+                    result = json!({"isIncomplete": false, "items": ed.complete(uri, &params["position"])});
                 }
             }
             "textDocument/hover" => {
