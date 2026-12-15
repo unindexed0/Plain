@@ -31,7 +31,7 @@ Usage:
     plain --version                 the version and the edition of the vocabulary
     plain update                    install the latest verified release
     plain run   FILE [ARGS...]      build the program and run it right away
-    plain build FILE [-o OUT] [--target wasm|windows]
+    plain build FILE [-o OUT] [--profile debug|release | --target wasm|windows]
                                     compile to a native executable (LLVM + clang), or to WebAssembly
     plain deploy FILE user@host     install a site as a systemd service and check its health
     plain test  FILE                run the app's tests with fresh state for each case
@@ -105,6 +105,22 @@ fn main() {
         eprintln!("Write --edition before the command.");
         exit(2);
     }
+    let mut selectors = options.iter().enumerate().filter(|(_, a)| *a == "--profile" || a.starts_with("--profile="));
+    let profile = if let Some((i, flag)) = selectors.next() {
+        if args[0] != "build" || selectors.next().is_some() || i < 2 || flag != "--profile" || args[i - 1] == "-o"
+            || !matches!(args.get(i + 1).map(String::as_str), Some("debug" | "release"))
+        {
+            eprintln!("Write: build FILE --profile debug or build FILE --profile release.");
+            exit(2);
+        }
+        if args.iter().any(|a| a == "--target") || cfg!(windows) {
+            eprintln!("Profiles need a native build on a non-Windows host.");
+            exit(2);
+        }
+        Some(args[i + 1].clone())
+    } else {
+        None
+    };
     let strict = args.first().is_some_and(|a| a == "check") && args.iter().any(|a| a == "--strict");
     if strict {
         args.retain(|a| a != "--strict");
@@ -263,6 +279,10 @@ fn main() {
                 }
             }
             let base = path.strip_suffix(".eng").unwrap_or(path).to_string();
+            let base = match &profile {
+                Some(name) => format!("{base}.{name}"),
+                None => base,
+            };
             let out = match args.iter().position(|a| a == "-o") {
                 Some(i) if i + 1 < args.len() => args[i + 1].clone(),
                 _ => match target.as_deref() {
@@ -274,7 +294,7 @@ fn main() {
             };
             match &target {
                 Some(t) => llvm::build_target(&program.prog, &program.types, &program.file, &PathBuf::from(&out), t),
-                None => llvm::build(&program.prog, &program.types, &program.file, &PathBuf::from(&out)),
+                None => llvm::build_profile(&program.prog, &program.types, &program.file, &PathBuf::from(&out), profile.as_deref()),
             }
             .unwrap_or_else(|e| report(e));
             println!("built {}", out);

@@ -2642,11 +2642,30 @@ fn is_web(prog: &[S]) -> bool {
     prog.iter().any(|s| crate::parser::is_web_rule(s))
 }
 
-fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py: bool, debug: bool, lto: bool) -> Res<Vec<PathBuf>> {
-    let mut parts: Vec<&str> = RUNTIME.iter().flat_map(|(n, s)| [*n, *s]).collect();
-    if lto {
-        parts.push("-flto");
+struct NativeFlags {
+    app: Vec<&'static str>,
+    runtime: Vec<&'static str>,
+    link: Vec<&'static str>,
+}
+
+fn native_flags(tc: &Toolchain, profile: Option<&str>) -> NativeFlags {
+    if profile == Some("debug") {
+        return NativeFlags { app: vec!["-O0", "-g"], runtime: vec!["-O0", "-g"], link: vec![] };
     }
+    let mut flags = NativeFlags { app: vec!["-O3"], runtime: vec!["-O2"], link: vec![] };
+    if tc.gc.is_none() && which("ld.lld") {
+        flags.app.push("-flto");
+        flags.runtime.push("-flto");
+        flags.link.push("-fuse-ld=lld");
+    }
+    flags
+}
+
+fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py: bool, debug: bool,
+                   profile: Option<&str>, flags: &NativeFlags) -> Res<Vec<PathBuf>> {
+    let mut parts: Vec<&str> = RUNTIME.iter().flat_map(|(n, s)| [*n, *s]).collect();
+    parts.push(profile.unwrap_or("default"));
+    parts.extend(flags.runtime.iter().copied());
     let key = tc.key();
     parts.push(&key);
     let cache = std::env::temp_dir().join(format!("plain-runtime-rs-{}", hash(&parts)));
@@ -2685,10 +2704,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
         if !obj.exists() {
             let tmp = cache.join(format!("{}.{}.tmp", &name[..name.len() - 2], std::process::id()));
             let mut cmd = tc.command();
-            cmd.arg("-O2");
-            if lto {
-                cmd.arg("-flto");
-            }
+            cmd.args(&flags.runtime);
             cmd.args(["-c", "-DPLAIN_TELEGRAM"]).arg(cache.join(name)).arg("-o").arg(&tmp);
             run(&mut cmd)?;
             std::fs::rename(&tmp, &obj).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
@@ -2883,8 +2899,12 @@ pub fn build_target(prog: &[S], types: &Types, file: &str, output: &Path, target
 }
 
 pub fn build(prog: &[S], types: &Types, file: &str, output: &Path) -> Res<()> {
+    build_profile(prog, types, file, output, None)
+}
+
+pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profile: Option<&str>) -> Res<()> {
     let ir = emit(prog, types, file)?;
-    build_native(prog, &ir, output, false)
+    build_native(prog, &ir, output, false, profile)
 }
 
 pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: &Path) -> Res<()> {
@@ -2911,16 +2931,16 @@ pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: 
     gen.globals = types.variables("global");
     gen.temps.clear();
     let ir = gen.module()?;
-    build_native(prog, &ir, output, true)
+    build_native(prog, &ir, output, true, Some("debug"))
 }
 
-fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool) -> Res<()> {
+fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>) -> Res<()> {
     if cfg!(windows) {
         return build_windows(&platform_ir(ir, "windows")?, output, debug);
     }
     let bot = is_bot(prog);
     let tc = Toolchain::find();
-    let lto = tc.gc.is_none() && which("ld.lld");
+    let flags = native_flags(&tc, profile);
     let dir = temp_dir("build");
     let ll = dir.join("out.ll");
     std::fs::write(&ll, &ir).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
@@ -2928,12 +2948,9 @@ fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool) -> Res<()> {
     let web = is_web(prog);
     let db = ir.contains("call ptr @pl_db_query(") || ir.contains("call ptr @pl_db_rows(");
     let py = ir.contains("call i64 @pl_py_call(");
-    let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, lto)?;
+    let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags)?;
     let mut cmd = tc.command();
-    cmd.arg("-O3");
-    if lto {
-        cmd.args(["-flto", "-fuse-ld=lld"]);
-    }
+    cmd.args(&flags.app).args(&flags.link);
     cmd.arg("-Wno-override-module").arg(&ll).args(&objs).arg("-o").arg(output);
     match &tc.gc {
         Some(gc) => {
@@ -2957,6 +2974,10 @@ fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool) -> Res<()> {
         }
     }
     let r = run(&mut cmd);
+    if let Some(name) = profile.filter(|_| !debug && r.is_ok()) {
+        let link = if flags.link.is_empty() { "default".to_owned() } else { flags.link.join(" ") };
+        eprintln!("profile {name}: app {}; runtime {}; link {link}", flags.app.join(" "), flags.runtime.join(" "));
+    }
     let _ = std::fs::remove_dir_all(&dir);
     r
 }

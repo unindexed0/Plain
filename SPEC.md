@@ -1697,6 +1697,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain fmt FILE` | lays the program out the one standard way: two spaces for each level of the program's real structure, a long sentence's next lines one level deeper, comments with the sentence after them, no spaces at the ends of lines and no runs of empty lines. Words never change. If the Core IR would change, the file is left alone. `--check` only says whether `fmt` is needed (exit code 1) |
 | `plain get FILE` | downloads the packages the program uses and writes `plain.lock` (sections 7.1 and 7.2) |
 | `plain search WORD`, `plain publish FILE …` | the package registry (section 7.2) |
+| `plain build FILE --profile debug`, `plain build FILE --profile release` | native build with a separate output and a report of optimization flags |
 | `plain build FILE --target wasm\|windows` | builds for another platform (section 12.1) |
 | `plain deploy FILE user@host` | builds, installs and checks a site on a systemd server (section 12.2) |
 | `plain test FILE`, `engc.py test FILE` | run an app's test scenarios and report each result (section 12.3) |
@@ -1780,6 +1781,21 @@ The commands report every case in source order and identify a failed expectation
 expected value and actual value. A failure makes the command exit 1. `run` and `build` leave out test actions.
 
 ### 12.4 Debug a program
+
+For a native build on a non-Windows host, both compilers accept one explicit profile.
+`plain build task.eng --profile debug` writes `task.debug` and uses `-O0 -g` without
+link-time optimization. `plain build task.eng --profile release` writes `task.release`
+and uses `-O3` for the application and `-O2` for the runtime, with link-time optimization
+when the toolchain supports it. These profiles use separate cached runtime objects.
+Each successful explicit build reports its flags on stderr. Use `-o FILE` to choose
+another output. Omitting the profile keeps the ordinary optimized build and output
+name. Profiles cannot be combined with `--target`.
+
+The Debug executable runs normally without a prompt. The compiler flag `-g` requests
+native debug information, not a Plain source map. For Plain source lines use the
+separate interactive debugger. For example, given `set total to 6.` and `say total.`
+on consecutive lines, `step` at the first line shows `line 2: say total.`.
+
 
 `plain debug program.eng` builds a temporary native executable with a stop before each sentence.
 `engc.py debug program.eng` uses the same command prompt in the interpreter. Pass the program's

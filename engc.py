@@ -4,7 +4,7 @@
 Usage:
     engc.py --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
     engc.py run   FILE [ARGS...]      run the program right away
-    engc.py build FILE [-o OUT] [--target wasm|windows]
+    engc.py build FILE [-o OUT] [--profile debug|release | --target wasm|windows]
                                       compile to a native executable (LLVM + clang), or to WebAssembly
     engc.py ir    FILE                print the LLVM IR       (alias: --emit-llvm)
     engc.py core  FILE                print the Core IR       (alias: --dump-core)
@@ -69,9 +69,9 @@ def emit_llvm(program):
     return llvm.emit(program.prog, program.funcs, program.types, program.file)
 
 
-def build(program, output, target=None):
+def build(program, output, target=None, profile=None):
     from plainc import llvm
-    llvm.build(program.prog, program.funcs, program.types, program.file, output, target)
+    llvm.build(program.prog, program.funcs, program.types, program.file, output, target, profile)
 
 
 ALIASES = {"--emit-llvm": "ir", "--dump-core": "core"}
@@ -121,6 +121,19 @@ def main(argv):
     if "--edition" in (argv[:2] if argv[:1] in (["run"], ["debug"]) else argv):
         print("Write --edition before the command.", file=sys.stderr)
         return 2
+    profile = None
+    options = argv[:2] if argv[:1] in (["run"], ["debug"]) else argv
+    selectors = [i for i, a in enumerate(options) if a == "--profile" or a.startswith("--profile=")]
+    if selectors:
+        i = selectors[0]
+        if (argv[0] != "build" or len(selectors) != 1 or i < 2 or argv[i] != "--profile"
+                or argv[i - 1] == "-o" or i + 1 >= len(argv) or argv[i + 1] not in ("debug", "release")):
+            print("Write: build FILE --profile debug or build FILE --profile release.", file=sys.stderr)
+            return 2
+        if "--target" in argv or sys.platform == "win32":
+            print("Profiles need a native build on a non-Windows host.", file=sys.stderr)
+            return 2
+        profile = argv[i + 1]
     strict = argv[:1] == ["check"] and "--strict" in argv
     if strict:
         argv = [a for a in argv if a != "--strict"]
@@ -214,8 +227,10 @@ def main(argv):
                 print(f"I can build for this computer, wasm or windows, not for {target}.", file=sys.stderr)
                 return 2
             default = os.path.splitext(path)[0] + {None: "", "wasm": ".wasm", "windows": ".exe"}[target]
+            if profile:
+                default += "." + profile
             out = argv[argv.index("-o") + 1] if "-o" in argv else default
-            build(program, out, target)
+            build(program, out, target, profile)
             print(f"built {out}")
         else:
             print(f"unknown command {cmd}\n\n{__doc__.strip()}")

@@ -1647,7 +1647,16 @@ def emit(prog, funcs, types, file=""):
 LTO = ["-flto", "-fuse-ld=lld"] if shutil.which("ld.lld") else []
 
 
-def runtime_objects(bot, net=False, web=False, db=False, py=False):
+def native_flags(profile=None):
+    """Ordered application, runtime and extra link flags. Keep the legacy release defaults."""
+    if profile == "debug":
+        return ["-O0", "-g"], ["-O0", "-g"], []
+    if profile not in (None, "release"):
+        raise ValueError("Unknown build profile")
+    return ["-O3", *LTO[:1]], ["-O2", *LTO[:1]], LTO[1:]
+
+
+def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None):
     """Compiled runtime, cached by the hash of its sources."""
     sources = CORE_SOURCES + (NET_SOURCES if net or bot or web else []) + (WEB_SOURCES if web else
                                                                          BOT_SOURCES if bot else []) + \
@@ -1657,7 +1666,8 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False):
         if name.endswith((".c", ".h")):
             with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
                 h.update(name.encode() + f.read())
-    h.update(" ".join(LTO).encode())
+    _, runtime_flags, _ = native_flags(profile)
+    h.update((profile or "default").encode() + b"\0" + " ".join(runtime_flags).encode())
     cache = os.path.join(tempfile.gettempdir(), f"plain-runtime-{h.hexdigest()[:16]}")
     os.makedirs(cache, exist_ok=True)
     objs = []
@@ -1665,7 +1675,7 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False):
         obj = os.path.join(cache, name[:-2] + ".o")
         if not os.path.exists(obj):
             tmp = obj + f".{os.getpid()}.tmp"
-            subprocess.run(["clang", "-O2", *LTO[:1], "-c", "-DPLAIN_TELEGRAM", os.path.join(RUNTIME_DIR, name),
+            subprocess.run(["clang", *runtime_flags, "-c", "-DPLAIN_TELEGRAM", os.path.join(RUNTIME_DIR, name),
                             "-o", tmp], check=True)
             os.replace(tmp, obj)
         objs.append(obj)
@@ -1768,7 +1778,9 @@ def build_windows(ir, output):
                         "-static", "-lgc", "-lbcrypt", "-lpthread", "-lm", "-o", output], check=True)
 
 
-def build(prog, funcs, types, file, output, target=None):
+def build(prog, funcs, types, file, output, target=None, profile=None):
+    if profile and (target or sys.platform == "win32"):
+        raise EngError("Profiles need a native build on a non-Windows host.", 0, file)
     ir = emit(prog, funcs, types, file)
     if target:
         return build_for(ir, target, output)
@@ -1785,5 +1797,10 @@ def build(prog, funcs, types, file, output, target=None):
                  for lib in (line[len("; plain-link: "):] for line in ir.splitlines() if line.startswith("; plain-link: "))]
         # libcurl and SQLite are loaded when first needed (runtime/libs.h)
         libs = ["-lgc", "-lm"] + (["-ldl"] if (bot or net or web or db) and sys.platform.startswith("linux") else []) + links
-        subprocess.run(["clang", "-O3", *LTO, "-Wno-override-module", ll] +
-                       runtime_objects(bot and not web, net, web, db, py) + ["-o", output] + libs, check=True)
+        app_flags, runtime_flags, link_flags = native_flags(profile)
+        objs = runtime_objects(bot and not web, net, web, db, py, profile)
+        subprocess.run(["clang", *app_flags, *link_flags, "-Wno-override-module", ll] +
+                       objs + ["-o", output] + libs, check=True)
+        if profile:
+            print(f"profile {profile}: app {' '.join(app_flags)}; runtime {' '.join(runtime_flags)}; "
+                  f"link {' '.join(link_flags) or 'default'}", file=sys.stderr)
