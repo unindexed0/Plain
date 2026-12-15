@@ -1027,6 +1027,7 @@ that's all.
                     'on the "Home" screen\n  show a stat "Shards" with 6.\nthat\'s all.\n')
         steps = [("GET", "/home", {})]
         got = browse([sys.executable, os.path.join(ROOT, "engc.py"), "run", program], steps, BUILD)
+        self.assertIn("dialog.ask p{margin:0 0 var(--space-5);font-size:var(--text-m);", got[0][2])
         self.assertIn('<body class="dark cards-glass compact sharp" data-live="0">', got[0][2])
         self.assertIn(':root{--accent:#10b981;--ink:#000000}:root{--font:"IBM Plex Sans",var(--system)}</style>', got[0][2])
         if os.path.exists(PLAIN_RS):

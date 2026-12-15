@@ -224,7 +224,7 @@ dialog .close {
 dialog .close:hover { color: var(--fg); background: var(--soft); filter: none }
 dialog .close .icon { width: 18px; height: 18px; vertical-align: 0 }
 dialog.ask { width: min(420px, calc(100vw - 32px)) }
-dialog.ask p { margin: 0 0 var(--space-5); font-size: 16px; line-height: 1.5 }
+dialog.ask p { margin: 0 0 var(--space-5); font-size: var(--text-m); line-height: 1.5 }
 .actions { display: flex; justify-content: flex-end; gap: 10px }
 .actions button { width: auto; min-width: 0; margin: 0; padding: 11px 20px }
 .actions .quiet { color: var(--fg); background: var(--soft) }
