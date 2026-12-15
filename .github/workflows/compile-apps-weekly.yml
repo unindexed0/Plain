@@ -1,0 +1,35 @@
+name: Weekly independent-app compiler benchmark
+'on':
+  schedule:
+    - cron: '17 6 * * 3'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld libgc-dev
+      - name: Build the local compiler
+        run: cargo build --release --locked --manifest-path compiler-rs/Cargo.toml
+      - name: Measure 20 independent Debug app entries
+        run: |
+          python3 bench/compile/measure_apps.py \
+            --profile debug --apps 20 --parts-per-app 300 --seed 2026 \
+            --invocation-timeout 15 --overall-timeout 105 --output compile-apps-200k.json
+      - name: Preserve results, including a failed or timed-out scenario
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compile-apps-200k-debug
+          path: compile-apps-200k.json
+          if-no-files-found: error

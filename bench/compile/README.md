@@ -91,3 +91,36 @@ Each application-cache run starts with its own empty private directory, reused
 across its three builds. The harness uses system Clang and ignores ambient `PLAIN_HOME`,
 `PLAIN_LIST_PROFILE_LINE` and `PLAIN_OBJECT_CACHE` settings. The report keeps these settings separate; do not compare Debug and
 Release as equivalent workloads.
+
+### Separate multi-entry local workload
+
+For a bounded native workload with 100,000+ total source lines but not one
+huge optimizer input, use the multi-entry harness. Its default takes ten
+disjoint 300-part ranges from the same generator, each with its own entry
+and executable (102,010 lines total). It checks all entries, builds all
+entries using a fresh shared runtime-object cache, then changes one known
+score line in exactly one entry and rebuilds only that entry. No executable
+is run and the application-object cache is disabled.
+
+```bash
+python3 bench/compile/measure_apps.py --profile debug --apps 10 --parts-per-app 300 \
+  --invocation-timeout 15 --overall-timeout 90 --output apps-debug.json
+```
+
+The JSON includes ordered per-entry hashes, original and edited aggregate
+manifest hashes, selected line, compiler provenance, per-entry measurements
+and aggregate wall time/max single-process RSS. The per-invocation deadline
+is capped by the remaining overall budget (at most 120 seconds); a failure
+or timeout leaves a partial report. Always compare the same workload and
+profile. This Debug workload is not the released-default or monolithic
+3,000-part benchmark, and rebuilding the changed entry is not incremental
+compilation inside that entry.
+
+The separate **Weekly independent-app compiler benchmark** workflow
+uses 20 entries with 300 parts each (204,020 total lines) on Ubuntu 24.04,
+Wednesday at 06:17 UTC. It records an independent Debug result with a
+105-second overall benchmark budget, including structured partial results.
+The report includes host/runner image identifiers where available, entry
+bytes and lines, per-entry and aggregate elapsed time, and max wait4 RSS.
+The manual **Large compiler benchmark** remains unchanged. This schedule
+has been validated locally only; no hosted measurements are available.

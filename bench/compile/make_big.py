@@ -63,4 +63,5 @@ def main():
     print('for every key in the tally, say key and then (the tally of key).')
 
 
-main()
+if __name__ == "__main__":
+    main()
