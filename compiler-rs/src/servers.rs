@@ -411,6 +411,13 @@ impl Editor {
     /// Names of this program first (its own words), then the language's phrases.
     fn complete(&self, uri: &str, position: &Value) -> Vec<Value> {
         if let (Some(line), Some(col)) = (position["line"].as_u64(), position["character"].as_u64()) {
+            if let Some((start, fields)) = crate::parser::assignment_fields(&self.docs[uri], &path_of(uri), line as usize, col as usize) {
+                return fields.into_iter().map(|(label, detail)| json!({
+                    "label": label, "kind": 5, "detail": detail,
+                    "textEdit": {"range": {"start": {"line": line, "character": start},
+                                          "end": {"line": line, "character": col}}, "newText": label},
+                })).collect();
+            }
             if let Some(names) = crate::parser::assignment_values(&self.docs[uri], &path_of(uri), line as usize, col as usize) {
                 return names.into_iter().map(|(label, detail)| json!({"label": label, "kind": VARIABLE, "detail": detail})).collect();
             }

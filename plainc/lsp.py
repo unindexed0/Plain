@@ -134,8 +134,17 @@ class Server:
 
     def complete(self, uri, position=None):
         """Names of this program first (its own words), then the language's phrases."""
-        from .parser import assignment_values
+        from .parser import assignment_fields, assignment_values
         if position:
+            line, end = position["line"], position["character"]
+            match = assignment_fields(self.docs[uri], path_of(uri), line, end)
+            if match is not None:
+                start, fields = match
+                replace = {"start": {"line": line, "character": start},
+                           "end": {"line": line, "character": end}}
+                return [{"label": label, "kind": 5, "detail": detail,
+                         "textEdit": {"range": replace, "newText": label}}
+                        for label, detail in fields]
             names = assignment_values(self.docs[uri], path_of(uri), position["line"], position["character"])
             if names is not None:
                 return [{"label": name, "kind": VARIABLE, "detail": detail} for name, detail in names]
