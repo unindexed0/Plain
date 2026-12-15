@@ -224,11 +224,17 @@ typedef struct {
     unsigned char *data;
 } ByteBuffer;
 
-ByteBuffer *pl_buffer_new(int64_t n) {
-    if (n < 0 || n > 1048576) pl_fail_kind("buffer", "A byte buffer size must be from 0 to 1048576.");
+/* The caller initializes all n bytes before publishing the buffer. */
+static ByteBuffer *buffer_allocate(int64_t n) {
     ByteBuffer *b = pl_alloc(sizeof *b);
     b->len = n;
     b->data = (unsigned char *)pl_alloc_text((size_t)n);
+    return b;
+}
+
+ByteBuffer *pl_buffer_new(int64_t n) {
+    if (n < 0 || n > 1048576) pl_fail_kind("buffer", "A byte buffer size must be from 0 to 1048576.");
+    ByteBuffer *b = buffer_allocate(n);
     memset(b->data, 0, (size_t)n);
     return b;
 }
@@ -245,7 +251,7 @@ int64_t pl_buffer_get(const ByteBuffer *b, int64_t i) {
 
 ByteBuffer *pl_buffer_slice(const ByteBuffer *b, int64_t first, int64_t last) {
     buffer_bounds(b, first, last);
-    ByteBuffer *part = pl_buffer_new(last - first + 1);
+    ByteBuffer *part = buffer_allocate(last - first + 1);
     memcpy(part->data, b->data + (first - 1), (size_t)part->len);
     return part;
 }

@@ -1,6 +1,7 @@
 """Byte values are independent of Unicode strings and lists."""
 import io
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -79,6 +80,19 @@ class ByteBuffers(unittest.TestCase):
         for text, expected in INVALID:
             with self.subTest(text=text), self.assertRaisesRegex(EngError, expected):
                 engc.compile_source(text)
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("gcc"), "Linux and GCC required")
+    def test_native_slice_initializes_bytes_without_redundant_zero_fill(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "buffer"
+            runtime = ROOT / "runtime"
+            fixture = Path(__file__).with_name("byte_buffer_fill.c")
+            subprocess.run(["gcc", "-O2", "-fno-builtin-memset", "-ffunction-sections", "-fdata-sections",
+                            "-Wl,--gc-sections,--wrap=memset", "-I", runtime, fixture,
+                            runtime / "list.c", "-o", out], check=True, timeout=10)
+            result = subprocess.run([out], check=False, capture_output=True, text=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, "explicit zero-fill bytes: 0\n", ""))
 
     @unittest.skipUnless(BINARY, "set PLAIN_BUFFER_BIN for extra native checks")
     def test_limit_case_native_executables(self):
