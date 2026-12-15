@@ -640,3 +640,5 @@ On Linux with system Clang, `PLAIN_OBJECT_CACHE` opts native CLI builds into a p
 application object cache. Only use an explicitly trusted absolute directory with mode
 0700 outside the project. Keep normal builds uncached unless opted in. Never cache or
 reuse the final executable. The cache is distinct from compiler runtime objects.
+
+For bounded binary copies use `copy file "source" to new file "target" in blocks of 65536 bytes.` Add `up to 10 bytes` before the period for a prefix. Use fresh paths in trusted local directories supporting hard links. See SPEC §5.8.

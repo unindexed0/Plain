@@ -1735,6 +1735,13 @@ impl<'a> Gen<'a> {
                 let text = self.glued(parts)?;
                 self.call("void", "pl_file_write", &format!("ptr {}, ptr {}, i32 {}", p, text, *append as i32));
             }
+            St::CopyFile(xs) => {
+                let a = self.expr(&xs[0])?;
+                let b = self.expr(&xs[1])?;
+                let size = self.expr(&xs[2])?;
+                let limit = if xs.len() == 4 { self.expr(&xs[3])? } else { i64::MAX.to_string() };
+                self.call("void", "pl_file_copy", &format!("ptr {}, ptr {}, i64 {}, i64 {}", a, b, size, limit));
+            }
             St::DeleteFile(p) => {
                 let v = self.expr(p)?;
                 self.call("void", "pl_file_delete", &format!("ptr {}", v));

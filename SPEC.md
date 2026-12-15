@@ -534,6 +534,9 @@ The question is printed with a space at the end, and the answer is read to the e
 
 ### 5.8 Files
 
+Copy raw bytes without adding a newline: `copy file "input.bin" to new file "part.bin" in blocks of 65536 bytes up to 100000 bytes.` Omit `up to 100000 bytes` to copy through EOF. The block size must be a whole number from 1 through 1048576; the optional limit is a nonnegative whole number (zero creates an empty file). Both paths are text. In a trusted local directory supporting hard links, a temporary file is closed before exclusive publication; an existing target, invalid size or transfer failure raises a file error. Native support is POSIX only.
+
+
 ```text
 read the file "notes.txt" into notes.
 for every line in the lines of the file "notes.txt", say line.

@@ -1,0 +1,3 @@
+copy file "examples/file_blocks/main.eng" to new file "plain-prefix.txt" in blocks of 4 bytes up to 9 bytes.
+say the contents of the file "plain-prefix.txt".
+delete the file "plain-prefix.txt".

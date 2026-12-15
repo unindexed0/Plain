@@ -3517,6 +3517,29 @@ impl<'a> Parser<'a> {
             let target = self.choose(ts, "what to change", &toks[1..], describe, describe)?;
             return Ok(self.numeric_update(target, if k == "DOUBLE" { "*" } else { "/" }, num(2)));
         }
+        if n >= 12 && toks[0].is_word(&["copy"]) && toks[1].is_word(&["file"]) && toks[n-1].is_word(&["bytes"]) {
+            let phrase = |i: usize, words: &[&str]| i + words.len() <= n &&
+                words.iter().enumerate().all(|(j, w)| toks[i+j].is_word(&[*w]));
+            let to: Vec<_> = top_positions(toks, &["TO"]).into_iter().filter(|&i| phrase(i+1, &["new", "file"])).collect();
+            let blocks: Vec<_> = (0..n).filter(|&i| phrase(i, &["in", "blocks", "of"])).collect();
+            let limits: Vec<_> = (0..n-2).filter(|&i| phrase(i, &["bytes", "up"]) && toks[i+2].kind == "TO").collect();
+            if !to.is_empty() && !blocks.is_empty() {
+                if to.len() != 1 || blocks.len() != 1 || limits.len() > 1 {
+                    return self.err("Use one source, destination, block size and optional limit.");
+                }
+                let (a, b, end) = (to[0], blocks[0], limits.first().copied().unwrap_or(n-1));
+                if a <= 2 || b <= a+3 || end <= b+3 || (!limits.is_empty() && end+3 >= n-1) {
+                    return self.err("Missing file name or byte count.");
+                }
+                let mut xs = vec![self.one_expr(&toks[2..a], "the file name")?,
+                                  self.one_expr(&toks[a+3..b], "the file name")?,
+                                  self.one_expr(&toks[b+3..end], "the block size")?];
+                if !limits.is_empty() {
+                    xs.push(self.one_expr(&toks[end+3..n-1], "the byte limit")?);
+                }
+                return Ok(self.at(St::CopyFile(xs)));
+            }
+        }
         if k == "REMOVE" {
             return self.remove_stmt(toks);
         }

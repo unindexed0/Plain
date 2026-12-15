@@ -10,7 +10,7 @@ import difflib
 import os
 import re
 
-from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, DeleteFile,
+from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, CopyFile, DeleteFile,
                    ElseMark, EmptyMap, End, Exit, ForEach, ForRange, FuncDef, FuncSig, Handler, If, Index, IsNum,
                    ListLit, Logic, Lookup, Msg, MsgNum, Name, Num, OneOf, Persist, Print, Random, RandomItem,
                    RemoveAt, RemoveKey, RemoveValue, Repeat, Reply, Return, Reverse, Seq, Slice, Sort, Text, BoolLit, Truth,
@@ -2126,6 +2126,24 @@ class Parser:
         if k in ("DOUBLE", "HALVE") and n >= 2:
             target = self.choose(self.targets(toks[1:]), "what to change", toks[1:], key=describe, render=describe)
             return self.numeric_update(target, "*" if k == "DOUBLE" else "/", Num(2))
+        if n >= 12 and is_word(toks[0], "copy") and is_word(toks[1], "file") and is_word(toks[-1], "bytes"):
+            def phrase(i, *words):
+                return i + len(words) <= n and all(is_word(toks[i+j], w) for j, w in enumerate(words))
+            to = [i for i in top_positions(toks, ("TO",)) if phrase(i+1, "new", "file")]
+            blocks = [i for i in range(n) if phrase(i, "in", "blocks", "of")]
+            limits = [i for i in range(n-2) if phrase(i, "bytes", "up") and toks[i+2].kind == "TO"]
+            if to and blocks:
+                if len(to) != 1 or len(blocks) != 1 or len(limits) > 1:
+                    self.err("Use one source, destination, block size and optional limit.")
+                a, b, end = to[0], blocks[0], limits[0] if limits else n-1
+                if a <= 2 or b <= a+3 or end <= b+3 or (limits and end+3 >= n-1):
+                    self.err("Missing file name or byte count.")
+                args = [self.one_expr(toks[2:a], "the file name"),
+                        self.one_expr(toks[a+3:b], "the file name"),
+                        self.one_expr(toks[b+3:end], "the block size")]
+                if limits:
+                    args.append(self.one_expr(toks[end+3:-1], "the byte limit"))
+                return self.at(CopyFile(args))
         if k == "REMOVE":
             return self.remove_stmt(toks)
         if k == "REVERSE":

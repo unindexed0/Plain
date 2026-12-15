@@ -3,7 +3,7 @@
 Brackets show what goes with what: "say (price times 3) and then ((price times 0.15) rounded)".
 compiler-rs/src/explain.rs prints exactly the same."""
 
-from .core import (job_words, AddTo, Ask, Assign, Await, Break, Builtin, CallStmt, Continue, DeleteFile, Eval, Exit, Fail, ForEach,
+from .core import (job_words, AddTo, Ask, Assign, Await, Break, Builtin, CallStmt, Continue, CopyFile, DeleteFile, Eval, Exit, Fail, ForEach,
                    ForRange, FuncDef, Handler, If, Persist, Print, RemoveAt, RemoveKey, RemoveValue, Repeat, Reply,
                    Return, Reverse, Sort, Text, Truth, Try, While, WriteFile, english, is_as_one)
 import os
@@ -66,6 +66,10 @@ def describe(s):
         return f"remove item {english(s.index)} from {english(s.items)}.", []
     if isinstance(s, RemoveKey):
         return f"remove {english(s.key)} from {english(s.table)}.", []
+    if isinstance(s, CopyFile):
+        a, b, size, *limit = map(english, s.args)
+        suffix = f" up to {limit[0]} bytes" if limit else ""
+        return f"copy file {a} to new file {b} in blocks of {size} bytes{suffix}.", []
     if isinstance(s, DeleteFile):
         return f"delete the file {english(s.path)}.", []
     if isinstance(s, Sort):

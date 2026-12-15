@@ -10,7 +10,7 @@ decimal it is Float, and whole numbers stored in it are converted. That is the
 only automatic conversion.
 """
 
-from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, DeleteFile,
+from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, CopyFile, DeleteFile,
                    EmptyMap, Exit, ForEach, ForRange, FuncDef, Handler, If, Index, IsNum, ListLit, Logic, Lookup,
                    Msg, MsgNum, Name, Num, OneOf, Persist, Print, Random, RandomItem, RemoveAt, RemoveKey,
                    RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
@@ -1429,6 +1429,11 @@ class Checker:
         elif isinstance(s, RemoveKey):
             self.eq(self.expr(s.table), MapT(self.expr(s.key), self.new()), lambda: f'"{english(s.table)}" is '
                                                                                      f'not a table.')
+        elif isinstance(s, CopyFile):
+            for p in s.args[:2]:
+                self.eq(self.expr(p), TEXT, "A file name must be text in quotes.")
+            for p in s.args[2:]:
+                self.eq(self.expr(p), INT, "Byte counts must be whole numbers.")
         elif isinstance(s, DeleteFile):
             self.eq(self.expr(s.path), TEXT, "A file name must be text in quotes.")
         elif isinstance(s, Sort) and s.key is not None:
@@ -1642,7 +1647,7 @@ class Checker:
                       self.persist.line, self.persist.file)
 
 
-SIDE_EFFECTS = {Print: "say something", Reply: "reply", WriteFile: "write to a file", DeleteFile: "delete a file",
+SIDE_EFFECTS = {Print: "say something", Reply: "reply", WriteFile: "write to a file", CopyFile: "copy a file", DeleteFile: "delete a file",
                 Ask: "ask the user", Persist: "save the memory", Exit: "stop the program"}
 CHANGES = (Assign, AddTo, RemoveValue, RemoveAt, RemoveKey, Sort, Reverse)
 

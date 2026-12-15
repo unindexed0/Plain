@@ -432,6 +432,11 @@ class RemoveKey:
     def dump(self, ind): return [f"{ind}RemoveKey({self.table}, {self.key})"]
 
 @dataclass(eq=False)
+class CopyFile:
+    args: list  # source, destination, block size, optional limit
+    def dump(self, ind): return [f"{ind}CopyFile({_args(self.args)})"]
+
+@dataclass(eq=False)
 class DeleteFile:
     path: object
     def dump(self, ind): return [f"{ind}DeleteFile({self.path})"]
@@ -933,6 +938,7 @@ def stmt_exprs(s):
         return [s.items, s.index]
     if isinstance(s, RemoveKey):
         return [s.table, s.key]
+    if isinstance(s, CopyFile): return s.args
     if isinstance(s, (DeleteFile, Persist)):
         return [s.path]
     if isinstance(s, (Eval, Reverse)):
@@ -1176,7 +1182,7 @@ def rule_kinds(prog, temps):
             return k
 
         for s in walk_stmts(stmts):
-            if isinstance(s, (WriteFile, DeleteFile, Persist, Exit, Ask)):
+            if isinstance(s, (CopyFile, WriteFile, DeleteFile, Persist, Exit, Ask)):
                 return 2
             if isinstance(s, Assign):
                 level = max(level, target(s.target))

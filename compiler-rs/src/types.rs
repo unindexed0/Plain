@@ -2593,6 +2593,16 @@ impl Checker {
                 let t2 = table.clone();
                 self.eq(&tt, &map_t(kt, v), Rc::new(move |_| format!("\"{}\" is not a table.", en(&t2))))?;
             }
+            St::CopyFile(xs) => {
+                for (i, x) in xs.iter().enumerate() {
+                    let t = self.expr(x)?;
+                    if i < 2 {
+                        self.eq(&t, &text_t(), m("A file name must be text in quotes."))?;
+                    } else {
+                        self.eq(&t, &int(), m("Byte counts must be whole numbers."))?;
+                    }
+                }
+            }
             St::DeleteFile(p) => {
                 let t = self.expr(p)?;
                 self.eq(&t, &text_t(), m("A file name must be text in quotes."))?;
@@ -3111,6 +3121,7 @@ fn check_parallel(c: &Checker, prog: &[S]) -> Res<()> {
                     St::Print(_) => "say something".into(),
                     St::Reply { .. } => "reply".into(),
                     St::WriteFile { .. } => "write to a file".into(),
+                    St::CopyFile(_) => "copy a file".into(),
                     St::DeleteFile(_) => "delete a file".into(),
                     St::Ask { .. } => "ask the user".into(),
                     St::Persist(_) => "save the memory".into(),

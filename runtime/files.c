@@ -1,3 +1,10 @@
+#ifndef _WIN32
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <unistd.h>
+#endif
+#include <stdlib.h>
 /* Files: read a whole file, write or add lines, check and delete. */
 #include <stdio.h>
 #include <string.h>
@@ -33,4 +40,56 @@ int32_t pl_file_exists(const char *path) {
 
 void pl_file_delete(const char *path) {
     if (pl_file_exists(path) && remove(nz(path)) != 0) pl_fail_kind("file", "I can't delete the file \"%s\".", nz(path));
+}
+
+/* Stage beside the destination. link never replaces an existing entry.
+ * Close everything before pl_fail_kind can unwind to a Plain handler. */
+void pl_file_copy(const char *src, const char *dst, int64_t size, int64_t limit) {
+#ifndef _WIN32
+    if (size > 0 && size <= 1048576 && limit >= 0) {
+        FILE *in = fopen(nz(src), "rb");
+        dst = nz(dst);
+        const char *slash = strrchr(dst, '/');
+        size_t dir = slash ? (size_t)(slash - dst + 1) : 0;
+        static const char pattern[] = ".plain-copy-XXXXXX";
+        char *tmp = malloc(dir + sizeof pattern);
+        unsigned char *buf = malloc((size_t)size);
+        int ok = 0;
+        if (in && tmp && buf) {
+            memcpy(tmp, dst, dir);
+            memcpy(tmp + dir, pattern, sizeof pattern);
+            int fd = mkstemp(tmp);
+            if (fd >= 0) {
+                FILE *out = fdopen(fd, "wb");
+                if (!out) close(fd);
+                else {
+                    ok = 1;
+                    while (limit) {
+                        size_t want = (size_t)(limit < size ? limit : size);
+                        size_t n = fread(buf, 1, want, in);
+                        if (ferror(in) || fwrite(buf, 1, n, out) != n) {
+                            ok = 0;
+                            break;
+                        }
+                        limit -= (int64_t)n;
+                        if (n < want) {
+                            ok = feof(in);
+                            break;
+                        }
+                    }
+                    if (fclose(out)) ok = 0;
+                }
+                if (fclose(in)) ok = 0;
+                in = NULL;
+                if (ok) ok = link(tmp, dst) == 0;
+                unlink(tmp);
+            }
+        }
+        if (in) fclose(in);
+        free(buf);
+        free(tmp);
+        if (ok) return;
+    }
+#endif
+    pl_fail_kind("file", "I can't copy the file.");
 }

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, DeleteFile,
+from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, CopyFile, DeleteFile,
                    EmptyMap, Exit, ForEach, ForRange, FuncDef, Handler, If, Index, IsNum, ListLit, Logic, Lookup,
                    Msg, MsgNum, Name, Num, OneOf, Persist, Print, Random, RandomItem, RemoveAt, RemoveKey,
                    RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
@@ -1129,6 +1129,9 @@ class Gen:
             path = self.expr(s.path)
             text = self.glued(s.parts)
             self.call("void", "pl_file_write", f"ptr {path}, ptr {text}, i32 {1 if s.append else 0}")
+        elif isinstance(s, CopyFile):
+            a, b, size, *limit = map(self.expr, s.args)
+            self.call("void", "pl_file_copy", f"ptr {a}, ptr {b}, i64 {size}, i64 {limit[0] if limit else 9223372036854775807}")
         elif isinstance(s, DeleteFile):
             self.call("void", "pl_file_delete", f"ptr {self.expr(s.path)}")
         elif isinstance(s, Reply):

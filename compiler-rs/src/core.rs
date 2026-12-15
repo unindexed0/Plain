@@ -331,6 +331,7 @@ pub enum St {
     RemoveValue { items: E, value: E },
     RemoveAt { items: E, index: E },
     RemoveKey { table: E, key: E },
+    CopyFile(Vec<E>),
     DeleteFile(E),
     Sort { items: E, var: Option<E>, key: Option<E>, descending: bool },
     Eval(E),
@@ -432,6 +433,7 @@ impl Stmt {
             St::RemoveValue { items, value } => vec![format!("{}RemoveValue({}, {})", ind, items, value)],
             St::RemoveAt { items, index } => vec![format!("{}RemoveAt({}, {})", ind, items, index)],
             St::RemoveKey { table, key } => vec![format!("{}RemoveKey({}, {})", ind, table, key)],
+            St::CopyFile(xs) => vec![format!("{}CopyFile({})", ind, args(xs))],
             St::DeleteFile(p) => vec![format!("{}DeleteFile({})", ind, p)],
             St::Sort { items, key, descending, .. } => vec![format!(
                 "{}Sort({}{}{})",
@@ -1042,6 +1044,7 @@ fn clone_stmt(s: &S, old: &str, new: &str) -> S {
         St::RemoveValue { items, value } => St::RemoveValue { items: c(items), value: c(value) },
         St::RemoveAt { items, index } => St::RemoveAt { items: c(items), index: c(index) },
         St::RemoveKey { table, key } => St::RemoveKey { table: c(table), key: c(key) },
+        St::CopyFile(xs) => St::CopyFile(cs(xs)),
         St::DeleteFile(p) => St::DeleteFile(c(p)),
         St::Sort { items, var, key, descending } => {
             St::Sort { items: c(items), var: var.as_ref().map(c), key: key.as_ref().map(c), descending: *descending }
@@ -1190,6 +1193,7 @@ pub fn stmt_exprs(s: &Stmt) -> Vec<E> {
         St::RemoveValue { items: a, value: b } | St::RemoveAt { items: a, index: b } | St::RemoveKey { table: a, key: b } => {
             vec![a.clone(), b.clone()]
         }
+        St::CopyFile(xs) => xs.clone(),
         St::DeleteFile(x) | St::Eval(x) | St::Reverse(x) | St::CallStmt(x) | St::Persist(x) => vec![x.clone()],
         St::Sort { items, var, key, .. } => {
             let mut v = vec![items.clone()];
@@ -1550,7 +1554,7 @@ pub fn rule_kinds(prog: &[S], temps: &[String]) -> Vec<i32> {
             walk_stmts(stmts, true, &mut all);
             for s in all {
                 match &s.k {
-                    St::WriteFile { .. } | St::DeleteFile(_) | St::Persist(_) | St::Exit | St::Ask { .. } => return 2,
+                    St::CopyFile(_) | St::WriteFile { .. } | St::DeleteFile(_) | St::Persist(_) | St::Exit | St::Ask { .. } => return 2,
                     St::Assign { target, .. } => level = level.max(self.target(target, own, made)),
                     St::AddTo { target, kind, .. } => {
                         let k = if *kind.borrow() == "list" { self.in_place(target, own, made) } else { self.target(target, own, made) };

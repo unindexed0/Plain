@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.request
 
-from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, DeleteFile,
+from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, CopyFile, DeleteFile,
                    EmptyMap, Exit, ForEach, ForRange, FuncDef, Handler, If, Index, IsNum, ListLit, Logic, Lookup,
                    Msg, MsgNum, Name, Num, OneOf, Persist, Print, Random, RandomItem, RemoveAt, RemoveKey,
                    RemoveValue, Repeat, Reply, Return, Reverse, Slice, Sort, Text, BoolLit, Truth, Var, While, WriteFile,
@@ -37,6 +37,31 @@ from decimal import Decimal
 
 ID_DIGITS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 ID_STATE = {"ms": 0, "rnd": -1, "lock": threading.Lock()}
+
+
+def copy_file_blocks(src, dst, size, limit=2**63-1):
+    import tempfile
+    if not 1 <= size <= 1048576 or limit < 0:
+        raise ValueError("Invalid byte count")
+    # Publish only after both closes succeed. Never unlink a destination.
+    temp = None
+    try:
+        with open(src, "rb", buffering=0) as reader:
+            with tempfile.NamedTemporaryFile(dir=os.path.dirname(dst) or ".",
+                                             buffering=0, delete=False) as writer:
+                temp = writer.name
+                buf = memoryview(bytearray(size))
+                while limit:
+                    n = reader.readinto(buf[:limit])
+                    if n == 0:
+                        break
+                    if not n or writer.write(buf[:n]) != n:
+                        raise OSError("Incomplete transfer")
+                    limit -= n
+        os.link(temp, dst)
+    finally:
+        if temp is not None:
+            os.unlink(temp)
 
 
 def new_id(prefix):
@@ -1128,6 +1153,12 @@ class Interpreter:
                     f.write(text)
             except OSError:
                 self.fail_as("file", f'I can\'t write to the file "{path}".')
+        elif isinstance(s, CopyFile):
+            args = [self.ev(e) for e in s.args]
+            try:
+                copy_file_blocks(*args)
+            except (OSError, ValueError):
+                self.fail_as("file", "I can't copy the file.")
         elif isinstance(s, DeleteFile):
             path = self.ev(s.path)
             if os.path.isfile(path):

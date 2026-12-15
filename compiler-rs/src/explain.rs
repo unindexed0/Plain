@@ -75,6 +75,10 @@ fn describe(s: &Stmt) -> (String, Subs) {
         St::RemoveValue { items, value } => (format!("remove {} from {}.", en(value), en(items)), vec![]),
         St::RemoveAt { items, index } => (format!("remove item {} from {}.", en(index), en(items)), vec![]),
         St::RemoveKey { table, key } => (format!("remove {} from {}.", en(key), en(table)), vec![]),
+        St::CopyFile(xs) => {
+            let suffix = xs.get(3).map(|x| format!(" up to {} bytes", en(x))).unwrap_or_default();
+            (format!("copy file {} to new file {} in blocks of {} bytes{}.", en(&xs[0]), en(&xs[1]), en(&xs[2]), suffix), vec![])
+        }
         St::DeleteFile(p) => (format!("delete the file {}.", en(p)), vec![]),
         St::Sort { items, var, key, descending } => {
             let by = match (key, var) {
