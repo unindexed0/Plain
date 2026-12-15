@@ -1959,8 +1959,11 @@ class Parser:
             body = toks[1:pos] if pos is not None else toks[1:]
             while body and body[-1].kind in ("COMMA", "AND"):
                 body = body[:-1]
-            handler = [self.sentence(strip_commas(toks[pos + 1:]))] if pos is not None else None
-            return self.at(Try([self.sentence(strip_commas(body))], handler))
+            # Only the existing authored statement roles of the physical
+            # child sentences; the inline wrapper and legacy points stay out.
+            handler = [self.sentence(strip_commas(toks[pos + 1:]), origins,
+                                     legacy_origins=False)] if pos is not None else None
+            return self.at(Try([self.sentence(strip_commas(body), origins, legacy_origins=False)], handler))
         if k == "ON_ERROR":
             rest = strip_commas(toks[1:])
             if len(rest) == 3 and is_word(rest[1], "as") and rest[2].kind == "WORD" and "." not in rest[2].value:

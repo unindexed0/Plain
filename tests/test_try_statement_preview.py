@@ -82,6 +82,8 @@ class AuthoredBlockTryPreview(unittest.TestCase):
                         points += [point([3, 5, 3, 23], "else", normal), point([3, 5, 3, 23], "then", True)]
                     points += [point([3, 25, 3, 45], "fail", True),
                                point([5, 5, 5, 16], "return", True),
+                               point([7, 10, 7, 22], "print", normal),
+                               point([7, 43, 7, 56], "print", False),
                                point([9, 5, 9, 22], "assign", normal),
                                point([11, 3, 11, 14], "return", normal)]
                     self.assertEqual(report, dict(version=2, format=f"plain-{mode}-coverage-preview",

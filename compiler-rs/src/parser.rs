@@ -3264,11 +3264,14 @@ impl<'a> Parser<'a> {
             while !b.is_empty() && (b[b.len() - 1].kind == "COMMA" || b[b.len() - 1].kind == "AND") {
                 b = &b[..b.len() - 1];
             }
+            // Only existing authored statement roles in the physical child
+            // slices. Don't mark the wrapper or add legacy IF/RETURN points.
+            let statements = origins.map(|source| SentenceOrigins { legacy: false, ..*source });
             let handler = match pos {
-                Some(p) => Some(vec![self.inline(strip_commas(&toks[p + 1..]))?]),
+                Some(p) => Some(vec![self.inline_with_origins(strip_commas(&toks[p + 1..]), statements.as_ref())?]),
                 None => None,
             };
-            let first = self.inline(strip_commas(b))?;
+            let first = self.inline_with_origins(strip_commas(b), statements.as_ref())?;
             return Ok(Node::Stmt(self.at(St::Try { body: body(vec![first]), handler: RefCell::new(handler) })));
         }
         if k == "ON_ERROR" {
