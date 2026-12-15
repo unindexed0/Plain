@@ -15,6 +15,7 @@ typedef struct { uint64_t pause, envelope; int forced; } Sample;
 static Sample samples[CAP];
 static unsigned used, dropped, bad;
 static unsigned state;
+static int malformed;
 static int forced;
 static uint64_t stop_begin, stopped, pause, started;
 static List *retained;
@@ -50,24 +51,24 @@ static void on_event(GC_EventType event) {
     uint64_t stamp;
     switch (event) {
     case GC_EVENT_PRE_STOP_WORLD:
-        if (state) ++bad;
+        malformed = state != 0;
         state = 1;
         stop_begin = now();
         break;
     case GC_EVENT_POST_STOP_WORLD:
         stopped = now();
-        if (state != 1 || !stop_begin || stopped < stop_begin) ++bad;
+        malformed |= state != 1 || !stop_begin || !stopped || stopped < stop_begin;
         state = 2;
         break;
     case GC_EVENT_PRE_START_WORLD:
         started = now();
-        if (state != 2 || !stopped || started < stopped) ++bad;
-        pause = started - stopped;
+        malformed |= state != 2 || !stopped || !started || started < stopped;
+        if (!malformed) pause = started - stopped;
         state = 3;
         break;
     case GC_EVENT_POST_START_WORLD:
         stamp = now();
-        if (state != 3 || !started || stamp < started || stamp - stop_begin < pause) ++bad;
+        if (malformed || state != 3 || !stamp || stamp < started || stamp - stop_begin < pause) ++bad;
         else if (used == CAP) ++dropped;
         else samples[used++] = (Sample){pause, stamp - stop_begin, forced};
         state = 0;
