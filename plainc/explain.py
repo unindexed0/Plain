@@ -116,7 +116,7 @@ def lines_of(stmts, depth, out):
             lines_of(body, depth + 1, out)
 
 
-def explain(prog, types, file):
+def readings(prog, types, file):
     """Each sentence as the compiler read it, in the order of the source, with its line."""
     items = []          # (file, line, order, lines)
     order = 0
@@ -149,9 +149,14 @@ def explain(prog, types, file):
         if f not in files:
             files.append(f)
     items.sort(key=lambda it: (files.index(it[0]) if it[0] != file else -1, it[1], it[2]))
+    return items, len(files)
+
+
+def explain(prog, types, file):
+    items, file_count = readings(prog, types, file)
     text, last = [], None
     for f, _, _, out in items:
-        if f != last and len(files) > 1:
+        if f != last and file_count > 1:
             text.append(f"{os.path.basename(f)}:")
             last = f
         text += [f"{line:4} | {words_}" for line, words_ in out]

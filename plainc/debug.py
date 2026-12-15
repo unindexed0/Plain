@@ -32,15 +32,11 @@ class Debugger:
         self.mode, self.depth = "step", 0
         with open(program.file, encoding="utf-8") as f:
             self.source = f.read().split("\n")
-        from .explain import explain
+        from .explain import readings
         self.readings = {}
-        here = True
-        for row in explain(program.prog, program.types, program.file).split("\n"):
-            if " | " not in row:
-                here = row[:-1] == os.path.basename(program.file)
-            elif here:
-                n, text = row.split(" | ", 1)
-                self.readings.setdefault(int(n), []).append(text)
+        for path, _, _, rows in readings(program.prog, program.types, program.file)[0]:
+            for line, text in rows:
+                self.readings.setdefault((path, line), []).append(text)
         self.interp = None
 
     def say(self, text):
@@ -60,9 +56,9 @@ class Debugger:
         where = "" if self.ours(s) else f"{os.path.basename(s.file)}, "
         text = self.source[line - 1].strip() if self.ours(s) and line <= len(self.source) else ""
         self.say(f"{where}line {line}: {text}")
-        self.commands(line, depth)
+        self.commands(line, depth, file=self.main if self.ours(s) else s.file)
 
-    def commands(self, line, depth, failed=False):
+    def commands(self, line, depth, failed=False, file=None):
         while True:
             self.out.write("(plain) ")
             self.out.flush()
@@ -103,7 +99,7 @@ class Debugger:
                 for display, at, _ in reversed(self.interp.calls):
                     self.say(f"  in \"{display}\", called on line {at}")
             elif cmd == "explain":
-                for text in self.readings.get(line, ["(nothing to show for this line)"]):
+                for text in self.readings.get((file or self.main, line), ["(nothing to show for this line)"]):
                     self.say(text)
             elif cmd in ("h", "help", "?"):
                 self.say(HELP)
@@ -146,7 +142,7 @@ def debug(program, argv=(), inp=sys.stdin, out=sys.stdout, talk=sys.stderr):
         d.say(e.report(os.path.basename(program.file)))
         d.say("The program stopped here. You can look at the names; quit ends it.")
         try:
-            d.commands(e.line or 0, 0, failed=True)
+            d.commands(e.line or 0, 0, failed=True, file=e.file)
         except ExitSignal:
             pass
         return 1

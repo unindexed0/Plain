@@ -121,6 +121,7 @@ struct Gen<'a> {
     temp_names: HashSet<String>,
     profile_line: Option<u32>,
     debug: Option<Vec<(String, String)>>,
+    imported_readings: HashMap<(String, u32), String>,
     cpu: bool,
     coverage: Option<(String, Vec<BranchPoint>)>,
 }
@@ -168,6 +169,7 @@ impl<'a> Gen<'a> {
             temp_names,
             profile_line: None,
             debug: None,
+            imported_readings: HashMap::new(),
             cpu: false,
             coverage: None,
         };
@@ -1578,7 +1580,13 @@ impl<'a> Gen<'a> {
                     let file = basename(if s.file.is_empty() { &self.file } else { &s.file });
                     let file = self.string(&file);
                     let ours = s.file.is_empty() || s.file == self.file;
-                    self.call("void", "pl_debug_at", &format!("i32 {}, ptr {file}, i32 {}", s.line, i32::from(ours)));
+                    let reading = if ours {
+                        "null".to_string()
+                    } else {
+                        let text = self.imported_readings.get(&(s.file.clone(), s.line)).cloned().unwrap_or_default();
+                        self.string(&text)
+                    };
+                    self.call("void", "pl_debug_at", &format!("i32 {}, ptr {file}, i32 {}, ptr {reading}", s.line, i32::from(ours)));
                 }
             }
             if self.profile_line == Some(s.line) && (s.file.is_empty() || s.file == self.file) {
@@ -2523,7 +2531,7 @@ impl<'a> Gen<'a> {
             out.extend(["declare void @pl_debug_begin(ptr, i32, ptr, i32)",
                         "declare void @pl_debug_enter(ptr, ptr, i32)",
                         "declare void @pl_debug_leave()",
-                        "declare void @pl_debug_at(i32, ptr, i32)",
+                        "declare void @pl_debug_at(i32, ptr, i32, ptr)",
                         "declare void @pl_debug_end()"].map(String::from));
         }
         out.extend(self.cdecls.values().cloned());
@@ -3021,21 +3029,20 @@ pub(crate) fn build_coverage(prog: &[S], types: &Types, file: &str, output: &Pat
 
 pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: &Path) -> Res<()> {
     let mut lines: Vec<_> = source.split('\n').map(|s| (s.trim().to_string(), String::new())).collect();
-    let mut here = true;
-    let main = format!("{}:", basename(file));
-    for row in crate::explain::explain(prog, types, file).lines() {
-        if let Some((line, reading)) = row.split_once(" | ") {
-            if !here { continue; }
-            let n = line.trim().parse::<usize>().unwrap_or(0);
-            if let Some((_, text)) = n.checked_sub(1).and_then(|i| lines.get_mut(i)) {
-                if !text.is_empty() { text.push('\n'); }
-                text.push_str(reading);
-            }
-        } else {
-            here = row == main;
+    let mut gen = Gen::new(prog, types, file);
+    // Preserve full paths: two modules may share a basename and line number.
+    for (path, _, _, rows) in crate::explain::readings(prog, types, file).0 {
+        for (line, reading) in rows {
+            let text = if path == file {
+                let Some((_, text)) = (line as usize).checked_sub(1).and_then(|i| lines.get_mut(i)) else { continue };
+                text
+            } else {
+                gen.imported_readings.entry((path.clone(), line)).or_default()
+            };
+            if !text.is_empty() { text.push('\n'); }
+            text.push_str(&reading);
         }
     }
-    let mut gen = Gen::new(prog, types, file);
     gen.debug = Some(lines);
     gen.main_locals.clear();
     // The reference debugger can see the most recent values of rule temporaries. In this build

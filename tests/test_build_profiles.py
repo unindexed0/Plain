@@ -55,3 +55,21 @@ class BuildProfiles(unittest.TestCase):
                 result = self.cli(tool, folder, "debug", "task.eng", stdin="step\ncontinue\n")
                 self.assertIn("line 2: say total.", result.stderr)
                 self.assertEqual(result.stdout, "6\n")
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("clang"), "needs native clang on a non-Windows host")
+    def test_debugger_keeps_readings_separate_for_same_named_files(self):
+        for tool in TOOLS:
+            with self.subTest(tool=tool), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                (root / "lib").mkdir()
+                (root / "lib/task.eng").write_text(
+                    "to find the checksum of a limit\n  set acc to 1.\n  give back acc plus limit.\nthat's all.\n",
+                    encoding="utf-8")
+                (root / "task.eng").write_text('use "lib/task.eng".\nsay the checksum of 5.\n', encoding="utf-8")
+                result = self.cli(tool, folder, "debug", "task.eng", stdin="explain\nstep\nexplain\ncontinue\n")
+                self.assertEqual(result.stdout, "6\n")
+                main, imported = result.stderr.split("task.eng, line 2: ")
+                self.assertIn("say checksum of 5.", main)
+                self.assertNotIn("set acc to 1.", main)
+                self.assertIn("set acc to 1.", imported)
+                self.assertNotIn("say checksum of 5.", imported)

@@ -135,9 +135,11 @@ fn lines_of(stmts: &[S], depth: usize, out: &mut Vec<(u32, String)>) {
 }
 
 /// Each sentence as the compiler read it, in the order of the source, with its line.
-pub fn explain(prog: &[S], types: &Types, file: &str) -> String {
+type Item = (String, u32, usize, Vec<(u32, String)>);
+
+pub fn readings(prog: &[S], types: &Types, file: &str) -> (Vec<Item>, usize) {
     let or_main = |f: &str| if f.is_empty() { file.to_string() } else { f.to_string() };
-    let mut items: Vec<(String, u32, usize, Vec<(u32, String)>)> = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
     for k in types.kinds().values() {
         if k.line == 0 || (k.fields.is_empty() && k.parent.is_empty()) {
             continue; // kinds of the standard library
@@ -177,10 +179,15 @@ pub fn explain(prog: &[S], types: &Types, file: &str) -> String {
     }
     let place = |f: &str| if f == file { -1 } else { files.iter().position(|x| x == f).unwrap() as i64 };
     items.sort_by_key(|it| (place(&it.0), it.1, it.2));
+    (items, files.len())
+}
+
+pub fn explain(prog: &[S], types: &Types, file: &str) -> String {
+    let (items, file_count) = readings(prog, types, file);
     let mut text = Vec::new();
     let mut last: Option<String> = None;
     for (f, _, _, out) in &items {
-        if files.len() > 1 && last.as_deref() != Some(f.as_str()) {
+        if file_count > 1 && last.as_deref() != Some(f.as_str()) {
             text.push(format!("{}:", basename(f)));
             last = Some(f.clone());
         }

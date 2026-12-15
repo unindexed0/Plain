@@ -20,6 +20,7 @@ typedef struct {
 typedef struct {
     const char *display, *file;
     int call_line;
+    const char *reading;
     const Name *locals;
     int count;
 } Frame;
@@ -32,6 +33,7 @@ static unsigned char *breakpoints;
 static pthread_mutex_t console = PTHREAD_MUTEX_INITIALIZER;
 static enum { STEP, NEXT, CONTINUE } mode = STEP;
 static int next_depth;
+static _Thread_local const char *current_reading;
 static _Thread_local Frame *frames;
 static _Thread_local int depth, capacity;
 
@@ -72,7 +74,7 @@ void pl_debug_enter(const char *display, const Name *locals, int count) {
         capacity = next;
         frames = grown;
     }
-    frames[depth++] = (Frame){display, pl_file, pl_line, locals, count};
+    frames[depth++] = (Frame){display, pl_file, pl_line, current_reading, locals, count};
 }
 
 void pl_debug_leave(void) {
@@ -80,6 +82,7 @@ void pl_debug_leave(void) {
     const Frame *frame = &frames[--depth];
     pl_line = frame->call_line;
     pl_file = frame->file;
+    current_reading = frame->reading;
 }
 
 static void show_value(const Name *name) {
@@ -219,7 +222,7 @@ static void commands(int line, int failed) {
                 fprintf(stderr, "  in \"%s\", called on line %d\n", frame->display, frame->call_line);
             }
         } else if (!strcmp(command, "explain")) {
-            const char *reading = line > 0 && line <= line_count ? lines[line - 1].reading : "";
+            const char *reading = current_reading ? current_reading : "";
             say(*reading ? reading : "(nothing to show for this line)");
         } else if (command_is(command, "help", "h") || !strcmp(command, "?")) {
             say(help);
@@ -230,7 +233,8 @@ static void commands(int line, int failed) {
     free(input);
 }
 
-void pl_debug_at(int line, const char *file, int ours) {
+void pl_debug_at(int line, const char *file, int ours, const char *imported) {
+    current_reading = ours && line > 0 && line <= line_count ? lines[line - 1].reading : imported;
     pthread_mutex_lock(&console);
     if (mode == STEP || (mode == NEXT && depth <= next_depth) ||
         (ours && line > 0 && line <= line_count && breakpoints[line - 1])) {
