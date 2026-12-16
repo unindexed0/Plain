@@ -1,0 +1,6 @@
+Ship first order changes only A-1's indicator from Queued to Shipped.
+B-2 remains Queued. The rows, both badge nodes and keyboard focus remain in place.
+With reduced motion, Shipped appears with no animation.
+Add order still updates the structure normally.
+Flag order shows one optional top-level badge; Clear flag removes it without replacing its neighbors.
+Reduced motion applies both final states synchronously with no animation or exit copy.

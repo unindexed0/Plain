@@ -232,10 +232,112 @@
   var keep = function () {
     history.replaceState({y: window.scrollY}, "");
   };
+  // Only patch an otherwise identical response. Validate everything before touching the DOM.
+  var flatBadge = function (node) {
+    return node.nodeType == 1 && node.localName == "b" && node.className == "badge" &&
+      node.hasAttribute("data-v") && !node.children.length &&
+      Array.from(node.attributes).every(function (a) { return ["class", "data-v", "style"].includes(a.name); });
+  };
+  var badgePresence = function (old, incoming, changes) {
+    // The generated top-level screen form lays individual components out as blocks.
+    // Its indentation nodes do not form part of the component sequence.
+    if (!old.matches("main > form") || !incoming.matches("main > form")) return false;
+    var children = function (parent) {
+      return Array.from(parent.childNodes).filter(function (node) {
+        return node.nodeType != 3 || /[^\t\n\r ]/.test(node.textContent);
+      });
+    };
+    var before = children(old), after = children(incoming);
+    if (Math.abs(after.length - before.length) != 1) return false;
+    var insert = after.length > before.length, longer = insert ? after : before, shorter = insert ? before : after;
+    var matches = longer.map(function (node, index) { return flatBadge(node) &&
+      shorter.every(function (part, i) { return part.isEqualNode(longer[i < index ? i : i + 1]); }) ? index : -1;
+    }).filter(function (index) { return index >= 0; });
+    if (matches.length != 1) return false;
+    var index = matches[0];
+    changes.push({parent: old, node: longer[index], insert: insert, before: before[index] || null});
+    return true;
+  };
+  var motion = function (badge, frames) {
+    return badge.animate && !matchMedia("(prefers-reduced-motion: reduce)").matches ?
+      badge.animate(frames, {duration: 160, easing: "ease-out"}) : null;
+  };
+  var leaveBadge = function (badge) {
+    // The real badge leaves the tree immediately. An inert visual copy fades only in normal motion.
+    if (badge.animate && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      var box = badge.getBoundingClientRect(), ghost = badge.cloneNode(true);
+      ghost.setAttribute("aria-hidden", "true");
+      ghost.setAttribute("inert", "");
+      ghost.setAttribute("data-badge-exit", "");
+      Object.assign(ghost.style, {position: "fixed", left: box.left + "px", top: box.top + "px",
+        width: box.width + "px", height: box.height + "px", margin: "0", pointerEvents: "none"});
+      document.body.append(ghost);
+      var effect = motion(ghost, [{opacity: 1}, {opacity: 0}]);
+      if (effect) effect.finished.then(function () { ghost.remove(); }, function () { ghost.remove(); });
+      else ghost.remove();
+    }
+    badge.remove();
+  };
+  var badgeChanges = function (old, incoming, changes) {
+    if (old.isEqualNode(incoming)) return true;
+    if (old.nodeType != 1 || incoming.nodeType != 1 || old.localName != incoming.localName) return false;
+    var badge = flatBadge(old) && flatBadge(incoming);
+    var attrs = function (el) {
+      return Array.from(el.attributes).filter(function (a) { return !badge || (a.name != "style" && a.name != "data-v"); });
+    };
+    var before = attrs(old), after = attrs(incoming);
+    if (before.length != after.length || before.some(function (a) { return incoming.getAttribute(a.name) !== a.value; })) return false;
+    if (badge) {
+      changes.push([old, incoming]);
+      return true;
+    }
+    if (old.childNodes.length != incoming.childNodes.length) return badgePresence(old, incoming, changes);
+    return Array.from(old.childNodes).every(function (node, i) { return badgeChanges(node, incoming.childNodes[i], changes); });
+  };
+  var updateBadges = function (page, main) {
+    if (getComputedStyle(document.documentElement).getPropertyValue("--plain-badge-motion").trim() != "1") return false;
+    var current = document.querySelector("main"), nav = document.querySelector("nav.bar"),
+        next = page.querySelector("nav.bar"), changes = [];
+    if (document.title != page.title || document.body.className != page.body.className ||
+        Boolean(nav) != Boolean(next) || (nav && !nav.isEqualNode(next))) return false;
+    if (Array.from(current.querySelectorAll("input.search")).some(function (box) { return box.value; })) return false;
+    // start() installs this client-only attribute on every form.
+    main.querySelectorAll("form").forEach(function (form) { form.noValidate = true; });
+    var styles = Array.from(document.head.querySelectorAll("style")), sent = page.head.querySelectorAll("style");
+    if (styles.length != sent.length || styles.some(function (style, i) { return style.textContent != sent[i].textContent; }) ||
+        !badgeChanges(current, main, changes) || !changes.length) return false;
+    changes.forEach(function (pair) {
+      if (pair.parent) {
+        if (pair.insert) {
+          var added = document.adoptNode(pair.node);
+          pair.parent.insertBefore(added, pair.before);
+          motion(added, [{opacity: 0}, {opacity: 1}]);
+        } else leaveBadge(pair.node);
+        return;
+      }
+      var badge = pair[0], style = pair[1].getAttribute("style");
+      badge.textContent = pair[1].textContent;
+      badge.setAttribute("data-v", pair[1].getAttribute("data-v"));
+      if (style === null) badge.removeAttribute("style");
+      else badge.setAttribute("style", style);
+      motion(badge, [{opacity: 0.55}, {opacity: 1}]);
+    });
+    if (page.body.dataset.live) document.body.dataset.live = page.body.dataset.live;
+    return true;
+  };
   var show = function (html, url, how, focus) {
     var page = new DOMParser().parseFromString(html, "text/html"), main = page.querySelector("main");
     if (!main || !page.querySelector("main > form")) return false;
     var same = url.split("#")[0] == location.href.split("#")[0];
+    if (same && how != "pop" && updateBadges(page, main)) {
+      if (focus && document.activeElement == document.body) {
+        var retained = Array.from(document.querySelectorAll("main button[formaction]")).find(function (button) {
+          return button.getAttribute("formaction") == focus;
+        });
+        if (retained) retained.focus({preventScroll: true});
+      }
+      return true;
+    }
     var change = function () {
       if (how == "push" && !same) history.pushState({y: 0}, "", url);
       if (how != "pop" && same) history.replaceState(history.state, "", url);
@@ -390,6 +492,7 @@
   };
   var catchUp = function () {
     if (!behind || busy()) return;
+    if (behind == document.body.dataset.live) { behind = false; return; }
     behind = false;
     go(location.href, "live");
   };
@@ -402,7 +505,7 @@
   document.addEventListener("close", function () { setTimeout(catchUp, 0); }, true);
   new EventSource("/events").addEventListener("message", function (e) {
     if (e.data == document.body.dataset.live) return;
-    behind = true;
+    behind = e.data;
     catchUp();
   });
 })();

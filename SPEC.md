@@ -2447,3 +2447,15 @@ The optional Linux incremental compilation preview is documented in
 [INCREMENTAL-PREVIEW.md](INCREMENTAL-PREVIEW.md). It does not change Plain syntax,
 ordinary frontend behavior, or the default language edition. Its closed subset
 cached build and ordinary clean build must agree on output and diagnostics.
+
+### Same-screen status indicators
+
+Set `--plain-badge-motion: 1` on `:root` in an app's own stylesheet to opt in.
+When a same-screen app response differs only in flat status badges, the browser updates those
+badges in place and briefly fades each changed badge. Other rows, controls and focus are preserved.
+With reduced motion, the final badge is shown immediately without a fade. A single optional flat badge shown directly in the screen form (for example, a conditional
+`show "Flagged" as a badge`) can also appear or disappear without replacing its neighbors. The
+otherwise identical component sequence must have one unambiguous difference. Removal immediately
+detaches the real badge; in normal motion only an inert, accessibility-hidden visual copy fades.
+Reduced motion has no visual copy, animation or delayed removal. Filtering, reordering, nested
+or general structural changes still use the normal screen update. This is not keyed reconciliation.

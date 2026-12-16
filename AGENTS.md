@@ -791,3 +791,10 @@ For columns that wrap to their available space instead of the viewport, use
 Write filters before results so keyboard and reading order survive resizing.
 
 For the [keyed choice preview](KEYED-COURIER-PREVIEW.md), keep the stable instance key separate from permission checks; verify two instances and keyboard focus in a real browser.
+
+Opt in through an authored stylesheet with `:root { --plain-badge-motion: 1; }` (no new Plain syntax).
+A same-screen response that only changes status badges keeps the surrounding DOM and focus.
+Do not add unrelated popups or structural changes if a tap is meant to update just its badge.
+Reduced-motion users get the final badge without its fade. For presence transitions, use one
+optional flat badge directly in the screen form, without simultaneously changing other content.
+Interactive or general structural replacements keep the ordinary screen path.

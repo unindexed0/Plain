@@ -1,0 +1,37 @@
+the app is called "Order status".
+the app uses the style "motion.css".
+serve the files in the folder "public".
+the app keeps orders.
+a badge saying "Queued" is amber, "Shipped" is green and "Flagged" is violet.
+an order has a reference, a status and a flag (number).
+add a new order with reference "A-1" and status "Queued" to the orders.
+add a new order with reference "B-2" and status "Queued" to the orders.
+on the "Orders" screen
+  show a heading "Orders".
+  show a table of the orders with the columns reference and status as a badge.
+  show a button "Ship first order".
+  if (every order in the orders where the flag of order is 1) is not empty, show "Flagged" as a badge.
+  show a button "Flag order".
+  show a button "Clear flag".
+  show a button "Add order".
+that's all.
+when someone taps "Ship first order"
+  for every order in the orders where the reference of order is "A-1"
+    set the status of order to "Shipped".
+  that's all.
+that's all.
+when someone taps "Add order"
+  add a new order with reference "C-3" and status "Queued" to the orders.
+that's all.
+
+when someone taps "Flag order"
+  for every order in the orders where the reference of order is "A-1"
+    set the flag of order to 1.
+  that's all.
+that's all.
+
+when someone taps "Clear flag"
+  for every order in the orders where the reference of order is "A-1"
+    set the flag of order to 0.
+  that's all.
+that's all.
