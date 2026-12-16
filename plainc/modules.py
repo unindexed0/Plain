@@ -23,6 +23,7 @@ class Modules:
     def __init__(self):
         self.cache_sources = []
         self.record_sources = False
+        self.navigation_sources = None
         self.declarations = {}
         self.named_entries = set()
         self.edges = []

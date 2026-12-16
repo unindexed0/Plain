@@ -903,3 +903,10 @@ helpers unlisted and preserve the emitted lock with distributed examples.
 Use `plain audit FILE --advisories LOCAL.json` to check locked named dependencies
 against a trusted local advisory snapshot before explicitly choosing an update.
 An incomplete audit is not a clean result.
+
+### Navigate to a definition
+
+Use `plain lsp` and a client's Go to Definition on a checked name, named field
+or command reference. Follow the resolved source link, not a text search for
+the same words in another module. Save imports before navigating. See the
+[editor reproduction](editors/vscode/README.md#go-to-definition).

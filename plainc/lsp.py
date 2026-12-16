@@ -6,7 +6,7 @@ how the compiler read it (as in "engc.py explain")."""
 import json
 import os
 import sys
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
 from .errors import EngError
 
@@ -47,13 +47,17 @@ def write_message(out, msg):
 
 def path_of(uri):
     u = urlparse(uri)
-    return unquote(u.path) if u.scheme == "file" else uri
+    if u.scheme != "file":
+        return uri
+    from urllib.request import url2pathname
+    return url2pathname(u.path)
 
 
 class Server:
     def __init__(self, out):
         self.out = out
         self.docs = {}
+        self.definition_links = False
 
     def compile(self, uri):
         import engc
@@ -183,7 +187,9 @@ class Server:
         method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
         result = None
         if method == "initialize":
-            result = {"capabilities": {"textDocumentSync": 1, "codeActionProvider": True, "hoverProvider": True, "completionProvider": {}},
+            client = params.get("capabilities", {}).get("textDocument", {}).get("definition", {})
+            self.definition_links = client.get("linkSupport") is True
+            result = {"capabilities": {"textDocumentSync": 1, "codeActionProvider": True, "hoverProvider": True, "definitionProvider": True, "completionProvider": {}},
                       "serverInfo": {"name": "plain"}}
         elif method in ("textDocument/didOpen", "textDocument/didChange"):
             doc = params["textDocument"]
@@ -206,6 +212,14 @@ class Server:
             uri = params["textDocument"]["uri"]
             if uri in self.docs:
                 result = {"isIncomplete": False, "items": self.complete(uri, params.get("position"))}
+        elif method == "textDocument/definition":
+            from .definition import definition
+            uri = params["textDocument"]["uri"]
+            pos = params["position"]
+            if uri in self.docs and uri.startswith("file://"):
+                docs = {os.path.abspath(path_of(u)): src for u, src in self.docs.items() if u.startswith("file://")}
+                result = definition(self.docs[uri], path_of(uri), (pos["line"], pos["character"]),
+                                    self.definition_links, docs)
         elif method == "textDocument/hover":
             uri = params["textDocument"]["uri"]
             if uri in self.docs:

@@ -27,3 +27,29 @@ that's all.
 Place the cursor immediately after `contact n`, trigger completion (Ctrl+Space by default), and select
 `contact name`. The emoji, the rest of the first sentence, `of delivery`, and the assigned text remain in
 place. This is also exercised through real LSP requests in `tests/test_assignment_field_completion.py`.
+
+## Go to Definition
+
+Start a clean VS Code profile, install only this extension, and configure
+`plain.server` to the absolute path of the built Plain CLI followed by `lsp`.
+Open `tests/lsp_definition/main.eng` from the repository. Put the cursor on
+`points` or `bonus` in `points plus bonus for 3` and select **Go to Definition**
+(F12). The target is the signature in `one module/score.eng`, not the
+same-named signature in `other/score.eng`. The separate `decoy` invocation
+jumps to that other module. Also try `tracking code`, `sample` and
+`ping dispatch alerts` for local definitions. Changing `points` to an unknown
+word reports a problem and does not invent a destination.
+
+The server reports UTF-16 locations from checked references. Save imported
+files before navigating: if an open import differs from the saved source,
+navigation does not guess at positions in the unsaved version. Ordinary
+explicit variable and parameter references, named fields such as
+`the tracking code of sample`, and statically resolved commands/functions
+have a location when their authored definition can be identified uniquely.
+Implicit names, dynamic dispatch, generated definitions and unsupported
+binding forms may give no location. The protocol test can run without VS
+Code or an editor account:
+
+```sh
+PLAIN_BIN="$PWD/compiler-rs/target/release/plain" python3 -m unittest discover -s tests -p test_lsp_definition.py
+```

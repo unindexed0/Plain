@@ -1347,6 +1347,7 @@ struct Parser<'a> {
     multi: Vec<String>,                  // names of several words, in the order they appeared
     multi_first: HashMap<String, Vec<String>>, // first word -> those names, in the same order
     app: Option<AppInfo>, // an app (it has screens): its name, theme and navigation bar
+    navigation: Option<Vec<Option<AuthoredSpan>>>,
     raw_text: String,     // the sentence as written (an app tells a text box from a number box by it)
     adjectives: IndexMap<String, Vec<Sig>>, // "even" -> the functions that decide it
 }
@@ -1406,6 +1407,7 @@ impl<'a> Parser<'a> {
             multi_first: HashMap::new(),
             app: app.then(new_app),
             raw_text: String::new(),
+            navigation: None,
             adjectives: IndexMap::new(),
         }
     }
@@ -1416,6 +1418,33 @@ impl<'a> Parser<'a> {
 
     fn at(&self, k: St) -> S {
         Rc::new(Stmt { line: self.line, file: self.file.clone(), authored_if: None, k })
+    }
+
+    fn set_navigation(&mut self, toks: &[Tok], origins: Option<&SentenceOrigins<'_>>) {
+        self.navigation = origins.map(|o| toks.iter().map(|t| o.authored_span(t, t)).collect());
+    }
+
+    fn nav(&self, mut e: E, toks: &[Tok]) -> E {
+        if let Some(points) = &self.navigation {
+            if let Some((first, last)) = toks.first().zip(toks.last()) {
+                if let Some((a, b)) = points.get(first.pos).and_then(|v| v.as_ref())
+                    .zip(points.get(last.pos).and_then(|v| v.as_ref()))
+                {
+                    if let Some(node) = Rc::get_mut(&mut e) {
+                        node.navigation = Some(Box::new(Navigation::Reference(AuthoredSpan { start: a.start, end: b.end })));
+                    }
+                }
+            }
+        }
+        e
+    }
+
+    fn nav_call(&self, sig: Sig, args: Vec<E>, pattern: &[Pat], toks: &[Tok]) -> E {
+        if self.navigation.is_none() {
+            return call(sig, args);
+        }
+        let n = pattern.iter().take_while(|p| matches!(p, Pat::Lit { .. })).count();
+        self.nav(call(sig, args), &toks[..n.min(toks.len())])
     }
 
     // ── names ──
@@ -1493,7 +1522,8 @@ impl<'a> Parser<'a> {
             self.multi.push(name.clone());
             self.multi_first.entry(name.split(' ').next().unwrap().to_string()).or_default().push(name.clone());
         }
-        if self.scope_of(&name).is_none() {
+        let new = self.scope_of(&name).is_none();
+        if new {
             // A new name changes how words read. plainc never reuses what it read in another slice of the
             // sentence; here slices can share memo keys, so forget what was read before the name existed.
             self.memo.clear();
@@ -1508,7 +1538,11 @@ impl<'a> Parser<'a> {
             }
         }
         self.last_var = Some(name.clone());
-        self.make_var(&name)
+        let mut var = self.make_var(&name);
+        if self.navigation.is_some() && new {
+            Rc::get_mut(&mut var).unwrap().navigation = Some(Box::new(Navigation::Binding));
+        }
+        var
     }
 
     fn enter_function(&mut self, sig: &Sig) {
@@ -1558,7 +1592,7 @@ impl<'a> Parser<'a> {
             return Ok(vec![]);
         }
         if nameable(toks.get(i)) && self.scope_of(&toks[i].value).is_some() {
-            let mut res = vec![(self.make_var(&toks[i].value), i + 1)];
+            let mut res = vec![(self.nav(self.make_var(&toks[i].value), &toks[i..i + 1]), i + 1)];
             res.extend(self.word_atoms(toks, i)?);
             return Ok(res);
         }
@@ -1826,7 +1860,7 @@ impl<'a> Parser<'a> {
         let mut res: Cands = Vec::new();
         for sig in self.funcs.prefix(t, &self.file) {
             for (a, j) in self.matches(&sig.pattern[1..], toks, i + 1, vec![], true)? {
-                res.push((call(sig.clone(), a), j));
+                res.push((self.nav_call(sig.clone(), a, &sig.pattern, &toks[i..j]), j));
             }
         }
         for name in self.multi_first.get(&t.value).cloned().unwrap_or_default() {
@@ -1835,7 +1869,7 @@ impl<'a> Parser<'a> {
             if words.iter().enumerate().all(|(k, w)| i + k < toks.len() && toks[i + k].kind == "WORD" && toks[i + k].value == *w)
                 && self.scope_of(&name).is_some()
             {
-                res.push((self.make_var(&name), i + words.len()));
+                res.push((self.nav(self.make_var(&name), &toks[i..i + words.len()]), i + words.len()));
             }
         }
         if t.value.starts_with(USER) && !self.user_vars.contains_key(&t.value) {
@@ -1843,7 +1877,7 @@ impl<'a> Parser<'a> {
         }
         let known = self.scope_of(&t.value).is_some();
         if known {
-            res.push((self.make_var(&t.value), i + 1));
+            res.push((self.nav(self.make_var(&t.value), &toks[i..i + 1]), i + 1));
         }
         let nxt = toks.get(i + 1);
         // Existing definitions and names take precedence over these opt-in phrases.
@@ -1895,7 +1929,7 @@ impl<'a> Parser<'a> {
                 if is_word(toks.get(j), &["of"]) {
                     let display = toks[i..j].iter().map(|x| x.text.clone()).collect::<Vec<_>>().join(" ");
                     for (o, m) in self.tight(toks, j + 1)? {
-                        res.push((field(o, &key, &display), m));
+                        res.push((self.nav(field(o, &key, &display), &toks[i..j]), m));
                     }
                 }
             }
@@ -2386,7 +2420,7 @@ impl<'a> Parser<'a> {
         }
         for sig in self.funcs.postfix(t) {
             for (args, m) in self.matches(&sig.pattern[1..], toks, j, vec![a.clone()], true)? {
-                res.push((call(sig.clone(), args), m));
+                res.push((self.nav_call(sig.clone(), args, &sig.pattern[1..], &toks[j..m]), m));
             }
         }
         Ok(res)
@@ -4019,7 +4053,7 @@ impl<'a> Parser<'a> {
                 let before = calls.len();
                 for (args, j) in self.matches(pattern, toks, 0, vec![], false)? {
                     if j == n {
-                        calls.push(self.at(St::CallStmt(call(sig.clone(), args))));
+                        calls.push(self.at(St::CallStmt(self.nav_call(sig.clone(), args, pattern, toks))));
                     }
                 }
                 if calls.len() != before {
@@ -4032,7 +4066,7 @@ impl<'a> Parser<'a> {
             for template in templates.into_iter().flatten() {
                 for (args, j) in self.matches(&template.pattern, toks, 0, vec![], false)? {
                     if j == n {
-                        calls.push(self.at(St::CallStmt(call(template.target.clone(), args))));
+                        calls.push(self.at(St::CallStmt(self.nav_call(template.target.clone(), args, &template.pattern, toks))));
                         definitions.push(template.target.clone());
                     }
                 }
@@ -4698,6 +4732,9 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
     if std::env::var_os("PLAIN_OBJECT_CACHE").is_some() {
         modules.cache_sources.push(format!("{:?}", (file, url, crate::packages::sha256(src.as_bytes()))));
     }
+    if let Some(sources) = modules.navigation_sources.as_mut() {
+        sources.insert(file.to_string(), src.to_string());
+    }
     if let Some(sources) = modules.recipe_sources.as_mut() {
         if url.is_none() {
             sources.insert(file.to_string(), crate::packages::sha256(src.as_bytes()));
@@ -4849,30 +4886,35 @@ fn opens_group(text: &str) -> bool {
 }
 
 pub fn parse_program(src: &str, file: &str, lx: &mut Lexicon, strict: bool) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, strict, None, None, false)
+    read_program(src, file, lx, false, strict, None, None, false, false)
 }
 
 pub fn parse_test_program(src: &str, file: &str, lx: &mut Lexicon, target: &str, replacement: &str) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, false, None, Some((target, replacement)), false)
+    read_program(src, file, lx, false, false, None, Some((target, replacement)), false, false)
 }
 
 /// The sentences read into a tree, with an app's screens and taps kept as they are written (for fmt) instead of
 /// turned into the rules of a site.
 pub fn parse_as_written(src: &str, file: &str, lx: &mut Lexicon) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, true, false, None, None, false)
+    read_program(src, file, lx, true, false, None, None, false, false)
 }
 
 pub(crate) fn parse_program_with_authored_ifs(
     src: &str, file: &str, lx: &mut Lexicon, strict: bool, last_line: u32,
 ) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, strict, Some(last_line), None, false)
+    read_program(src, file, lx, false, strict, Some(last_line), None, false, false)
 }
 
 pub(crate) fn parse_recorded_program(src: &str, file: &str, lx: &mut Lexicon) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, false, None, None, true)
+    read_program(src, file, lx, false, false, None, None, true, false)
 }
 
-fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, strict: bool, authored_through: Option<u32>, test_mock: Option<(&str, &str)>, record_recipes: bool) -> Res<(Vec<S>, Funcs)> {
+pub(crate) fn parse_navigation(src: &str, file: &str, lx: &mut Lexicon) -> Res<(Vec<S>, Funcs)> {
+    let lines = src.bytes().filter(|&b| b == b'\n').count().saturating_add(1);
+    read_program(src, file, lx, false, false, Some(lines as u32), None, false, true)
+}
+
+fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, strict: bool, authored_through: Option<u32>, test_mock: Option<(&str, &str)>, record_recipes: bool, navigation: bool) -> Res<(Vec<S>, Funcs)> {
     // Field words are derived from this program, not an earlier check.
     lx.protected.clear();
     let mut seen = HashSet::new();
@@ -4881,6 +4923,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
     }
     let mut modules = Modules::default();
     modules.recipe_sources = record_recipes.then(IndexMap::new);
+    modules.navigation_sources = navigation.then(IndexMap::new);
     let mut replaced = false;
     let mock = test_mock.map(|(name, body)| (name, body, &mut replaced));
     let sentences = load_sentences(src, file, &mut seen, lx, file, None, false, &mut modules, authored_through, mock)?;
@@ -4980,6 +5023,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
             let result = (|| -> Res<()> {
                 p.line = item.line;
                 p.file = item.file.clone();
+                p.navigation = None;
                 if is_kind_decl(&item.text) {
                     stack.clear();
                     p.exit_function();
@@ -5030,7 +5074,10 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
                             let origins = mapped.as_ref().map(|(physical, offsets)| {
                                 SentenceOrigins { physical, offsets, legacy: false }
                             });
-                            let node = p.inline_with_origins(&toks, origins.as_ref())?;
+                            if navigation {
+                                p.set_navigation(&toks, origins.as_ref());
+                            }
+                            let node = p.inline_with_origins(&toks, if navigation { None } else { origins.as_ref() })?;
                             sig.body.borrow_mut().push(node.clone());
                             if is_header(&node) {
                                 stack.push(Frame { kind: "function", place: Place::Func(sig.clone()), single_line: false });
@@ -5056,10 +5103,15 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
                 }
                 p.sentence_toks = toks.clone();
                 p.raw_text = item.text.clone();
-                let node = match item.origins.as_deref().zip(offsets.as_deref()) {
-                    Some((physical, offsets)) =>
-                        p.sentence_with_origins(&toks, Some(&SentenceOrigins { physical, offsets, legacy: true }))?,
-                    None => p.sentence(&toks)?,
+                let origins = item.origins.as_deref().zip(offsets.as_deref())
+                    .map(|(physical, offsets)| SentenceOrigins { physical, offsets, legacy: true });
+                if navigation {
+                    p.set_navigation(&toks, origins.as_ref());
+                }
+                let node = if !navigation && origins.is_some() {
+                    p.sentence_with_origins(&toks, origins.as_ref())?
+                } else {
+                    p.sentence(&toks)?
                 };
                 if let Node::Stmt(s) = &node {
                     if is_app_handler(s).is_some() {

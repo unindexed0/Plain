@@ -1,0 +1,10 @@
+Use "one module/score.eng" only score as points.
+Use "other/score.eng" only score as decoy.
+A parcel has a tracking code (text).
+Set sample to a new parcel with tracking code "P01".
+Say "@@". Say points plus bonus for 3.
+Say decoy plus bonus for 3.
+Say the tracking code of sample.
+To ping dispatch alerts for a count, say the count.
+Ping dispatch alerts for 6.
+A letter has a tracking code (text).

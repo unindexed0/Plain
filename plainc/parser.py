@@ -842,6 +842,18 @@ class Parser:
         self.app = None         # an app (it has screens): its name, theme and navigation bar
         self.raw_text = ""      # the sentence as written (an app tells a text box from a number box by it)
         self.adjectives = {}    # "even" -> the functions that decide it
+        self.navigation = None
+
+    def nav(self, node, toks):
+        if self.navigation is not None and toks:
+            node.navigation = self.authored_span(toks, self.navigation)
+        return node
+
+    def nav_call(self, sig, args, pattern, toks):
+        if self.navigation is None:
+            return Call(sig, args)
+        count = next((i for i, el in enumerate(pattern) if el[0] != "lit"), len(pattern))
+        return self.nav(Call(sig, args), toks[:count])
 
     def err(self, msg):
         raise EngError(msg, self.line, self.file)
@@ -886,7 +898,8 @@ class Parser:
         if " " in name and name not in self.multi:
             self.multi.append(name)
             self.multi_first.setdefault(name.split(" ")[0], []).append(name)
-        if self.scope_of(name) is None:
+        new = self.scope_of(name) is None
+        if new:
             if self.frames:
                 self.frames[-1]["names"][name] = tok.text
             elif name.startswith(USER):
@@ -897,7 +910,10 @@ class Parser:
                 self.global_place[name] = len(self.globals)
                 self.globals[name] = tok.text
         self.last_var = name
-        return self.make_var(name)
+        var = self.make_var(name)
+        if self.navigation is not None and new:
+            var.navigation_binding = True
+        return var
 
     def enter_function(self, sig):
         self.func = sig
@@ -934,7 +950,7 @@ class Parser:
             return []
         t = toks[i]
         if nameable(t) and self.scope_of(t.value) is not None:
-            return [(self.make_var(t.value), i + 1)] + self.word_atoms(toks, i)
+            return [(self.nav(self.make_var(t.value), toks[i:i + 1]), i + 1)] + self.word_atoms(toks, i)
         return self.word_atoms(toks, i)
 
     def word_atoms(self, toks, i):
@@ -1088,17 +1104,18 @@ class Parser:
         if k != "WORD":
             return []
 
-        res = [(Call(sig, args), j) for sig in self.funcs.prefix(t, self.file) for args, j in self.match(sig.pattern[1:], toks, i + 1)]
+        res = [(self.nav_call(sig, args, sig.pattern, toks[i:j]), j)
+               for sig in self.funcs.prefix(t, self.file) for args, j in self.match(sig.pattern[1:], toks, i + 1)]
         for name in self.multi_first.get(t.value, ()):     # names of several words: unit price
             words = name.split(" ")
             if all(i + k < len(toks) and toks[i + k].kind == "WORD" and toks[i + k].value == w
                    for k, w in enumerate(words)) and self.scope_of(name) is not None:
-                res.append((self.make_var(name), i + len(words)))
+                res.append((self.nav(self.make_var(name), toks[i:i + len(words)]), i + len(words)))
         if t.value.startswith(USER):
             self.user_vars.setdefault(t.value, t.text)   # every user starts with zero / empty
         known = self.scope_of(t.value) is not None
         if known:
-            res.append((self.make_var(t.value), i + 1))
+            res.append((self.nav(self.make_var(t.value), toks[i:i + 1]), i + 1))
         nxt = toks[i + 1] if i + 1 < len(toks) else None
         # Keep ordinary words and existing definitions ahead of these opt-in phrases.
         if t.value == "unicode" and not res:
@@ -1124,7 +1141,8 @@ class Parser:
         if t.value not in self.tables:
             for key, j in self.kinds.match_field(toks, i):
                 if is_word(toks[j] if j < len(toks) else None, "of"):
-                    res += [(Field(o, key, " ".join(x.text for x in toks[i:j])), m) for o, m in self.tight(toks, j + 1)]
+                    res += [(self.nav(Field(o, key, " ".join(x.text for x in toks[i:j])), toks[i:j]), m)
+                            for o, m in self.tight(toks, j + 1)]
         if "." in t.value and not t.value.startswith(USER):
             base, _, fld = t.value.partition(".")
             if self.scope_of(base) is not None and fld in self.kinds.fields:
@@ -1426,7 +1444,7 @@ class Parser:
                 if is_word(toks[m] if m < len(toks) else None, "decimals", "decimal"):
                     res.append((Builtin("decimals", [a, x]), m + 1))
         for sig in self.funcs.postfix(t):
-            res += [(Call(sig, args), m) for args, m in self.match(sig.pattern[1:], toks, j, [a])]
+            res += [(self.nav_call(sig, args, sig.pattern[1:], toks[j:m]), m) for args, m in self.match(sig.pattern[1:], toks, j, [a])]
         return res
 
     def tight(self, toks, i):
@@ -2436,11 +2454,11 @@ class Parser:
         if k in ("WORD", "LP"):
             for sig in self.funcs.commands(toks[0], self.file):
                 pattern = sig.pattern[3:] if k == "WORD" and scoped_command(sig.pattern) else sig.pattern
-                calls += [CallStmt(Call(sig, args)) for args, j in self.match(pattern, toks, 0, None, False)
+                calls += [CallStmt(self.nav_call(sig, args, pattern, toks)) for args, j in self.match(pattern, toks, 0, None, False)
                           if j == n]
         if k == "WORD":
             for _, alias, sig, _, _ in self.funcs.modules.templates.get(self.file, {}).get(toks[0].value, ()):
-                calls += [CallStmt(Call(sig, args)) for args, j in self.match(alias.pattern, toks, 0, None, False)
+                calls += [CallStmt(self.nav_call(sig, args, alias.pattern, toks)) for args, j in self.match(alias.pattern, toks, 0, None, False)
                           if j == n]
         if len(calls) > 1:
             defs = {c.call.func.name: c.call.func for c in calls}.values()
@@ -2725,6 +2743,8 @@ def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, au
     from .app_tests import split_tests
     main = main or file
     modules = modules or Modules()
+    if modules.navigation_sources is not None:
+        modules.navigation_sources[file] = src
     if modules.record_sources or os.environ.get("PLAIN_OBJECT_CACHE"):
         import hashlib
         modules.cache_sources.append((file, url, lx.edition, hashlib.sha256(src.encode()).hexdigest()))
@@ -2819,14 +2839,18 @@ def opens_group(text):
     return "," not in outside and ":" not in outside
 
 
-def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None, test_mock=None, _record_sources=False):
+def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None, test_mock=None, _record_sources=False, _navigation=False):
     """The sentences read into a tree. as_written keeps an app's screens and taps as they are written (for fmt)
     instead of turning them into the rules of a site."""
     lx = lx or Lexicon()
+    if _navigation:
+        authored_through = src.count("\n") + 1
     # Field words are derived from this program, not an earlier check.
     lx.protected.clear()
     modules = Modules()
     modules.record_sources = _record_sources
+    if _navigation:
+        modules.navigation_sources = {}
     mock = [*test_mock, False] if test_mock is not None else None
     sentences = load_sentences(src, file, {os.path.abspath(file)} if file else set(), lx, modules=modules,
                                authored_through=authored_through, mock=mock)
@@ -2894,6 +2918,7 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False, *, auth
     for item in sentences:
         try:
             p.line, p.file = item.line, item.file
+            p.navigation = None
             if is_kind_decl(item.text):
                 close_all()
                 continue
@@ -2929,7 +2954,8 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False, *, auth
                         # Coverage provenance must not change ordinary parsing.
                         if mapped is not None and [token for token, _ in mapped] == p.sentence_toks:
                             origins = ([span for _, span in mapped], physical)
-                    node = p.sentence(p.sentence_toks, origins, legacy_origins=False)
+                    p.navigation = origins if _navigation else None
+                    node = p.sentence(p.sentence_toks, origins if not _navigation else None, legacy_origins=False)
                     sig.body.append(node)
                     if is_header(node):
                         stack.append(["function", sig.body, False, None])
@@ -2951,7 +2977,8 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False, *, auth
                 close_all()
             p.sentence_toks = toks
             p.raw_text = item.text
-            node = p.sentence(toks, origins)
+            p.navigation = origins if _navigation else None
+            node = p.sentence(toks, origins if not _navigation else None)
             if node is None:
                 continue
             if isinstance(node, Handler) and isinstance(node.cond, Builtin) and \

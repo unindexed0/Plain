@@ -133,12 +133,19 @@ pub enum Ex {
 #[derive(Debug)]
 pub struct Expr {
     pub strict_error: Option<Box<str>>,
+    pub(crate) navigation: Option<Box<Navigation>>,
     pub id: usize,
     pub k: Ex,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) enum Navigation {
+    Reference(AuthoredSpan),
+    Binding,
+}
+
 pub fn ex(k: Ex) -> E {
-    Rc::new(Expr { strict_error: None, id: NEXT_ID.fetch_add(1, Ordering::Relaxed), k })
+    Rc::new(Expr { strict_error: None, navigation: None, id: NEXT_ID.fetch_add(1, Ordering::Relaxed), k })
 }
 
 pub fn num(n: i64) -> E {
@@ -1029,7 +1036,11 @@ fn ce(e: &E, old: &str, new: &str) -> E {
         Ex::MsgNum => Ex::MsgNum,
         Ex::IsNum => Ex::IsNum,
     };
-    ex(k)
+    let mut cloned = ex(k);
+    if let Some(node) = Rc::get_mut(&mut cloned) {
+        node.navigation = e.navigation.clone();
+    }
+    cloned
 }
 
 fn clone_stmt(s: &S, old: &str, new: &str) -> S {

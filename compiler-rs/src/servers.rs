@@ -291,8 +291,8 @@ fn path_of(uri: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
-                out.push(v);
+            if let (Some(a), Some(b)) = ((b[i + 1] as char).to_digit(16), (b[i + 2] as char).to_digit(16)) {
+                out.push(((a << 4) | b) as u8);
                 i += 3;
                 continue;
             }
@@ -300,7 +300,12 @@ fn path_of(uri: &str) -> String {
         out.push(b[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).to_string()
+    let path = String::from_utf8_lossy(&out);
+    #[cfg(windows)]
+    if out.len() > 2 && out[0] == b'/' && out[1].is_ascii_alphabetic() && out[2] == b':' {
+        return path[1..].replace('/', "\\");
+    }
+    path.into_owned()
 }
 
 /// Every phrase of the language, once, sorted (lexicon.json).
@@ -480,13 +485,15 @@ pub fn lsp() {
     let mut inp = stdin.lock();
     let mut out = std::io::stdout();
     let mut ed = Editor { docs: indexmap::IndexMap::new(), phrases: phrases() };
+    let mut definition_links = false;
     while let Some(msg) = read_message(&mut inp) {
         let method = msg["method"].as_str().unwrap_or("").to_string();
         let params = &msg["params"];
         let mut result = Value::Null;
         match method.as_str() {
             "initialize" => {
-                result = json!({"capabilities": {"textDocumentSync": 1, "codeActionProvider": true, "hoverProvider": true, "completionProvider": {}},
+                definition_links = params["capabilities"]["textDocument"]["definition"]["linkSupport"].as_bool() == Some(true);
+                result = json!({"capabilities": {"textDocumentSync": 1, "codeActionProvider": true, "hoverProvider": true, "definitionProvider": true, "completionProvider": {}},
                                 "serverInfo": {"name": "plain"}});
             }
             "textDocument/didOpen" | "textDocument/didChange" => {
@@ -518,6 +525,15 @@ pub fn lsp() {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
                 if ed.docs.contains_key(uri) {
                     result = json!({"isIncomplete": false, "items": ed.complete(uri, &params["position"])});
+                }
+            }
+            "textDocument/definition" => {
+                let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
+                let position = &params["position"];
+                if let (Some(src), Some(line), Some(col)) = (ed.docs.get(uri).filter(|_| uri.starts_with("file://")),
+                    position["line"].as_u64(), position["character"].as_u64()) {
+                    result = crate::definition::definition(src, &path_of(uri), (line as usize, col as usize), definition_links, &ed.docs)
+                        .unwrap_or(Value::Null);
                 }
             }
             "textDocument/hover" => {

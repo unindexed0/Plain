@@ -6,6 +6,7 @@ mod channel_preview;
 mod project_tests;
 mod core;
 mod dates;
+mod definition;
 mod deploy;
 mod explain;
 mod fmt;
