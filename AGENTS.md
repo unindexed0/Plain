@@ -860,3 +860,7 @@ slots and pre-publication failures; ordinary writes are not atomic replacements.
 For [typed loopback sockets](LOOPBACK-SOCKETS.md), keep addresses local, distinguish
 byte buffers from text, use one bounded deadline per operation, and verify explicit
 close and port reuse.
+
+Use the [typed C packet ABI](examples/c_packet/README.md) for a trusted C
+library that consumes a tag/scale header and a length-aware buffer. Declare
+the matching release symbol; writers must not keep or mutate borrowed input.

@@ -1,0 +1,10 @@
+set payload to a byte buffer of size 3.
+set byte 1 of payload to 42.
+set byte 3 of payload to 255.
+set out to C packet "plain_packet_fixture" from "packet_fixture" with 7 and 1.25 and payload.
+say byte 1 of out.
+say byte 2 of out.
+say byte 3 of out.
+say byte 4 of out.
+say byte 5 of out.
+say byte 1 of payload.

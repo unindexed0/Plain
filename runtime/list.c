@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "plain_rt.h"
+#include "plain_packet.h"
 
 List *pl_list_new(void) {
     List *l = pl_alloc(sizeof *l);
@@ -351,3 +352,22 @@ ByteBuffer *pl_buffer_write_float(const ByteBuffer *b, int64_t width, int64_t po
 }
 
 #include "socket_loopback.h"
+
+/* The trusted C library owns its allocation until release. Plain copies the
+ * result into an ordinary immutable buffer before any pointer can escape. */
+ByteBuffer *pl_call_c_packet(const ByteBuffer *input, int64_t tag, double scale,
+                             PlainPacketCall call, PlainPacketRelease release) {
+    PlainPacketHeader header = { tag, scale };
+    size_t length = 0;
+    uint8_t *owned = call(&header, input->data, (size_t)input->len, &length);
+    if (!owned)
+        pl_fail_kind("library", "The C packet function did not return a buffer.");
+    if (length > 1048576) {
+        release(owned);
+        pl_fail_kind("library", "The C packet function returned more than 1048576 bytes.");
+    }
+    ByteBuffer *copy = buffer_allocate((int64_t)length);
+    if (length) memcpy(copy->data, owned, length);
+    release(owned);
+    return copy;
+}

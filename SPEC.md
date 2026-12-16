@@ -2048,6 +2048,17 @@ number, calendar date or formula values in a sparse JSON cell map. Omission
 means blank. Formula expressions on read are unevaluated metadata; text
 beginning with an equals sign is not a formula. There is no new core syntax.
 
+#### Typed C packets
+
+The [fixed C packet ABI](examples/c_packet/README.md) passes a read-only
+C header with a signed 64-bit tag and double-precision scale, plus a
+read-only byte pointer and its length, to a trusted C library. Set a
+standalone buffer name to the result, for example
+`set out to C packet "plain_packet_case" from "case" with 7 and 1.25 and data.`
+The result is copied and released using the paired C release function.
+No pointer is available to Plain. Ordinary scalar C and Python functions
+retain their previous meaning.
+
 ## 10. Errors
 
 A program with a compile error does not run. A runtime error stops the program with exit code 1 unless it is caught. Messages are in English, with the file and the line, and are the same for `engc.py run`, for a program built by `engc.py build` and for one built by `plain`.

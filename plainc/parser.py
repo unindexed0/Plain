@@ -1792,6 +1792,18 @@ class Parser:
                 if len(chunks) != arity:
                     self.err(f"Socket {op} needs {arity} arguments.")
                 return [Builtin("sock_" + op, [self.one_expr(chunk, "the socket argument") for chunk in chunks])]
+
+        if (n >= 11 and is_word(toks[0], "c") and is_word(toks[1], "packet")
+                and toks[2].kind == "STR" and toks[3].kind == "FROM" and toks[4].kind == "STR"
+                and is_word(toks[5], "with")):
+            symbol, library = toks[2].value, toks[4].value
+            if (not re.fullmatch(r"plain_packet_[A-Za-z0-9_]+", symbol)
+                    or symbol.endswith("_release") or not re.fullmatch(r"[A-Za-z0-9_]+", library)):
+                self.err("A C packet needs a plain_packet_ function name and a simple library name.")
+            for args, end in self.apply_args(toks, 6, 3):
+                if end == n:
+                    tag, scale, data = args
+                    res.append(Builtin("c_packet", [data, tag, scale, Text(symbol), Text(library)]))
         # Contextual phrases: byte, bytes and buffer remain ordinary names.
         if n >= 5 and all(is_word(t, w) for t, w in zip(toks, ("byte", "buffer", "of", "size"))):
             res += [Builtin("buffer_new", [size]) for size in self.expr_full(toks[4:])]

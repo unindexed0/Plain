@@ -604,6 +604,39 @@ class Interpreter:
                 return getattr(self.loop_sockets, n[5:])(*args)
             except SocketFault as error:
                 self.fail_as("socket", str(error))
+
+        if n == "c_packet":
+            import ctypes
+            from ctypes.util import find_library
+
+            class Header(ctypes.Structure):
+                _fields_ = [("tag", ctypes.c_int64), ("scale", ctypes.c_double)]
+
+            data, tag, scale, symbol, library = args
+            try:
+                lib = ctypes.CDLL(find_library(library) or f"lib{library}.so")
+                call = getattr(lib, symbol)
+                release = getattr(lib, symbol + "_release")
+            except (AttributeError, OSError):
+                self.fail_as("library", f'Cannot find the C packet "{symbol}" and its release in "{library}".')
+            octet = ctypes.POINTER(ctypes.c_uint8)
+            call.argtypes = [ctypes.POINTER(Header), octet, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+            call.restype = octet
+            release.argtypes = [octet]
+            release.restype = None
+            incoming = (ctypes.c_uint8 * max(1, len(data)))()
+            if data:
+                ctypes.memmove(incoming, data, len(data))
+            count = ctypes.c_size_t()
+            owned = call(ctypes.byref(Header(tag, scale)), incoming, len(data), ctypes.byref(count))
+            if not owned:
+                self.fail_as("library", "The C packet function did not return a buffer.")
+            try:
+                if count.value > 1048576:
+                    self.fail_as("library", "The C packet function returned more than 1048576 bytes.")
+                return ctypes.string_at(owned, count.value)
+            finally:
+                release(owned)
         if n == "buffer_new":
             if not 0 <= a <= 1048576:
                 self.fail_as("buffer", "A byte buffer size must be from 0 to 1048576.")

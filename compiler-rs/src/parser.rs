@@ -2977,6 +2977,27 @@ impl<'a> Parser<'a> {
                 return Ok(vec![builtin(&format!("sock_{op}"), args)]);
             }
         }
+
+        if n >= 11 && toks[0].is_word(&["c"]) && toks[1].is_word(&["packet"])
+            && toks[2].kind == "STR" && toks[3].kind == "FROM" && toks[4].kind == "STR"
+            && toks[5].is_word(&["with"])
+        {
+            let symbol = &toks[2].value;
+            let library = &toks[4].value;
+            let ident = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            if !symbol.strip_prefix("plain_packet_").is_some_and(ident)
+                || symbol.ends_with("_release") || !ident(library)
+            {
+                return self.err("A C packet needs a plain_packet_ function name and a simple library name.");
+            }
+            for (mut args, end) in self.apply_args(toks, 6, Some(3))? {
+                if end == n {
+                    args.rotate_right(1);
+                    args.extend([ex(Ex::Text(symbol.clone())), ex(Ex::Text(library.clone()))]);
+                    res.push(builtin("c_packet", args));
+                }
+            }
+        }
         // Byte operations are whole phrases, not reserved words.
         if n >= 5 && toks.iter().zip(["byte", "buffer", "of", "size"]).all(|(t, w)| t.is_word(&[w])) {
             for size in self.expr_full(&toks[4..])? {

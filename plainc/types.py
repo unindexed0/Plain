@@ -1052,6 +1052,12 @@ class Checker:
                 want = BUFFER if (n, i) in (("sock_send", 1), ("sock_datagram", 2)) else INT
                 self.eq(arg, want, "Socket send needs a byte buffer." if want == BUFFER else "Socket argument must be a whole number.")
             return BUFFER if n == "sock_receive" else INT
+
+        if n == "c_packet":
+            self.has_buffers = True
+            for t, want in zip(ts, [BUFFER, INT, FLOAT, TEXT, TEXT]):
+                self.eq(t, want, "A C packet needs a whole-number tag, a decimal scale and a byte buffer.")
+            return BUFFER
         if n in ("buffer_new", "buffer_get", "buffer_slice", "buffer_set"):
             self.has_buffers = True
             for i, t in enumerate(ts):
@@ -1747,6 +1753,8 @@ def check_parallel(checker, prog):
         for x in walk_expr(e):
             if isinstance(x, Builtin) and x.name == "cancel_pending":
                 return "cancel background work"
+            if isinstance(x, Builtin) and x.name == "c_packet":
+                return "call a C packet function"
             if isinstance(x, Builtin) and x.name in ("run", "run_output"):
                 return "run a command"
             if isinstance(x, Builtin) and x.name in ("redis_get", "redis_set", "redis_delete"):
@@ -1948,8 +1956,17 @@ def check_buffers(prog):
     """Only standalone byte values: never pass a byte pointer to generic storage or formatting."""
     from .core import is_as_one
     storage = any(isinstance(s, Persist) or is_as_one(s) for s in walk_stmts(prog))
+    scalar = {x.symbol for s in walk_stmts(prog) for e in stmt_exprs(s) for x in walk_expr(e)
+              if isinstance(x, Foreign) and x.lang == "C"}
+    libraries = {}
     for s in walk_stmts(prog):
         nodes = [x for e in stmt_exprs(s) for x in walk_expr(e)]
+        for x in nodes:
+            if isinstance(x, Builtin) and x.name == "c_packet":
+                symbol, library = (t.value for t in x.args[3:])
+                if symbol in scalar or symbol + "_release" in scalar or libraries.setdefault(symbol, library) != library:
+                    raise EngError("A C packet symbol and its release must belong to one library and cannot also be scalar C functions.",
+                                   s.line, s.file)
         buffers = [x for x in nodes if getattr(con(getattr(x, "ty", None)), "name", None) == "ByteBuffer"]
         if not buffers:
             continue
@@ -1957,10 +1974,13 @@ def check_buffers(prog):
         if isinstance(s, Assign) and isinstance(s.target, Var) and s.target.scope != "user":
             allowed.update([id(s.target), id(s.expr)])
         for x in nodes:
-            if isinstance(x, Builtin) and x.name in ("buffer_get", "buffer_set", "buffer_slice", "buffer_read_int", "buffer_read_float", "buffer_write_int", "buffer_write_float", "graph_copy", "graph_snapshot"):
+            if isinstance(x, Builtin) and x.name in ("buffer_get", "buffer_set", "buffer_slice", "buffer_read_int", "buffer_read_float", "buffer_write_int", "buffer_write_float", "graph_copy", "graph_snapshot", "c_packet"):
                 allowed.add(id(x.args[0]))
             if isinstance(x, Builtin) and x.name in ("sock_send", "sock_datagram"):
                 allowed.add(id(x.args[1 if x.name == "sock_send" else 2]))
+        if any(isinstance(x, Builtin) and x.name == "c_packet"
+               and (not isinstance(s, Assign) or s.expr is not x or not isinstance(x.args[0], Var)) for x in nodes):
+            raise EngError("Assign a C packet directly to a buffer name, with a buffer name as input.", s.line, s.file)
         if storage or any(id(x) not in allowed or not isinstance(x, (Var, Builtin)) for x in buffers):
             raise EngError("Keep byte buffers in standalone names without persistence. Read individual bytes instead.",
                            s.line, s.file)

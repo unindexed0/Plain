@@ -878,6 +878,17 @@ class Gen:
             fn = "pl_" + n
             self.cdecls[fn] = f"declare {llt(t)} @{fn}({', '.join(llt(tp) for tp in ts)})"
             return self.call(llt(t), fn, ", ".join(f"{llt(tp)} {v}" for tp, v in zip(ts, vs)))
+
+        if n == "c_packet":
+            symbol, library = (v.value for v in e.args[3:])
+            release = symbol + "_release"
+            self.cdecls["pl_call_c_packet"] = "declare ptr @pl_call_c_packet(ptr, i64, double, ptr, ptr)"
+            self.cdecls[symbol] = f"declare ptr @{symbol}(ptr, ptr, i64, ptr)"
+            self.cdecls[release] = f"declare void @{release}(ptr)"
+            if library not in self.links:
+                self.links.append(library)
+            return self.call("ptr", "pl_call_c_packet",
+                             f"ptr {a}, i64 {vs[1]}, double {vs[2]}, ptr @{symbol}, ptr @{release}")
         if n in ("buffer_new", "buffer_get", "buffer_set", "buffer_slice"):
             actual = ", ".join(f"{llt(tp)} {v}" for tp, v in zip(ts, vs))
             return self.call(llt(t), "pl_" + n, actual)
@@ -2354,7 +2365,7 @@ def build_for(ir, target, output):
     if target == "windows":
         return build_windows(ir, output)
     h = hashlib.sha256()
-    for name in WASM_SOURCES + ["plain_rt.h", "json.h", "unicode16.h", "unicode16_data.h", "wasm/gc.h", "wasm/pthread.h", "wasm/setjmp.h"]:
+    for name in WASM_SOURCES + ["plain_rt.h", "plain_packet.h", "json.h", "unicode16.h", "unicode16_data.h", "wasm/gc.h", "wasm/pthread.h", "wasm/setjmp.h"]:
         with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
             h.update(name.encode() + f.read())
     cache = os.path.join(tempfile.gettempdir(), f"plain-runtime-{target}-{h.hexdigest()[:16]}")
@@ -2379,7 +2390,7 @@ def build_for(ir, target, output):
 def build_windows(ir, output):
     flags, gc = windows_flags()
     h = hashlib.sha256((gc + " ".join(flags)).encode())     # the objects are built with these flags
-    for name in WINDOWS_SOURCES + ["plain_rt.h", "json.h", "unicode16.h", "unicode16_data.h"]:
+    for name in WINDOWS_SOURCES + ["plain_rt.h", "plain_packet.h", "json.h", "unicode16.h", "unicode16_data.h"]:
         with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
             h.update(name.encode() + f.read())
     cache = os.path.join(tempfile.gettempdir(), f"plain-runtime-windows-{h.hexdigest()[:16]}")

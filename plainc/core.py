@@ -590,6 +590,7 @@ BUILTIN_FORMS = {
     "buffer_write_int": "binary integer {1} at {2} in {0} {3} with {4}",
     "buffer_read_float": "binary decimal {1} at {2} from {0} {3}",
     "buffer_write_float": "binary decimal {1} at {2} in {0} {3} with {4}",
+    "c_packet": "C packet {3} from {4} with {1}, {2} and {0}",
     "buffer_set": "{0} with byte {1} set to {2}",
     "buffer_slice": "bytes {1} to {2} of {0}",
     "buffer_get": "byte {1} of {0}",

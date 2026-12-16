@@ -25,7 +25,7 @@ impl NestedCancel {
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 39] = [
+pub const RUNTIME: [(&str, &str); 40] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("archive_runner.h", include_str!("../../runtime/archive_runner.h")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
@@ -64,6 +64,7 @@ pub const RUNTIME: [(&str, &str); 39] = [
     ("telegram.c", include_str!("../../runtime/telegram.c")),
     ("json.h", include_str!("../../runtime/json.h")),
     ("plain_rt.h", include_str!("../../runtime/plain_rt.h")),
+    ("plain_packet.h", include_str!("../../runtime/plain_packet.h")),
     ("libs.h", include_str!("../../runtime/libs.h")),
 ];
 const CORE_SOURCES: [&str; 10] = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c"];
@@ -1242,6 +1243,17 @@ impl<'a> Gen<'a> {
                 let kinds = ts.iter().map(llt).collect::<Vec<_>>().join(", ");
                 self.cdecls.insert(name.clone(), format!("declare {} @{}({})", llt(t), name, kinds));
                 self.call(llt(t), &name, &actual)
+            }
+
+            "c_packet" => {
+                let args = match &e.k { Ex::Builtin(_, args) => args, _ => unreachable!() };
+                let (Ex::Text(symbol), Ex::Text(library)) = (&args[3].k, &args[4].k) else { unreachable!() };
+                let release = format!("{symbol}_release");
+                self.cdecls.insert("pl_call_c_packet".into(), "declare ptr @pl_call_c_packet(ptr, i64, double, ptr, ptr)".into());
+                self.cdecls.insert(symbol.clone(), format!("declare ptr @{symbol}(ptr, ptr, i64, ptr)"));
+                self.cdecls.insert(release.clone(), format!("declare void @{release}(ptr)"));
+                if !self.links.contains(library) { self.links.push(library.clone()); }
+                self.call("ptr", "pl_call_c_packet", &format!("ptr {a}, i64 {}, double {}, ptr @{symbol}, ptr @{release}", vs[1], vs[2]))
             }
             "buffer_new" | "buffer_get" | "buffer_set" | "buffer_slice" => {
                 let actual = ts.iter().zip(&vs).map(|(tp, v)| format!("{} {}", llt(tp), v)).collect::<Vec<_>>().join(", ");

@@ -1978,6 +1978,15 @@ impl Checker {
                 }
                 Ok(if n == "sock_receive" { mk("ByteBuffer", vec![]) } else { int() })
             }
+
+            "c_packet" => {
+                self.has_buffers = true;
+                let buf = mk("ByteBuffer", vec![]);
+                for (t, want) in ts.iter().zip([buf.clone(), int(), float(), text_t(), text_t()]) {
+                    self.eq(t, &want, m("A C packet needs a whole-number tag, a decimal scale and a byte buffer."))?;
+                }
+                Ok(buf)
+            }
             "buffer_new" | "buffer_get" | "buffer_slice" | "buffer_set" => {
                 self.has_buffers = true;
                 for (i, t) in ts.iter().enumerate() {
@@ -3253,6 +3262,7 @@ fn check_parallel(c: &Checker, prog: &[S]) -> Res<()> {
             for x in &all {
                 match &x.k {
                     Ex::Builtin(n, _) if n == "cancel_pending" => return "cancel background work".into(),
+                    Ex::Builtin(n, _) if n == "c_packet" => return "call a C packet function".into(),
                     Ex::Builtin(n, _) if n == "run" || n == "run_output" => return "run a command".into(),
                     Ex::Builtin(n, _) if matches!(n.as_str(), "redis_get" | "redis_set" | "redis_delete") => return "use Redis".into(),
                     Ex::Call { func, .. } => {
@@ -3575,10 +3585,33 @@ fn check_snapshots(prog: &[S]) -> Res<()> {
 fn check_buffers(prog: &[S], c: &Checker) -> Res<()> {
     let all = walk(prog);
     let storage = all.iter().any(|s| matches!(s.k, St::Persist(_)) || is_as_one(s));
+    let mut scalar = HashSet::new();
+    for s in &all {
+        let mut nodes = vec![];
+        for e in stmt_exprs(s) { walk_expr(&e, &mut nodes); }
+        for x in nodes {
+            if let Ex::Foreign { lang, symbol, .. } = &x.k {
+                if lang == "C" { scalar.insert(symbol.clone()); }
+            }
+        }
+    }
+    let mut libraries = HashMap::new();
     for s in all {
         let mut nodes = vec![];
         for e in stmt_exprs(&s) {
             walk_expr(&e, &mut nodes);
+        }
+        for x in &nodes {
+            if let Ex::Builtin(n, args) = &x.k {
+                if n == "c_packet" {
+                    let (Ex::Text(symbol), Ex::Text(library)) = (&args[3].k, &args[4].k) else { unreachable!() };
+                    if scalar.contains(symbol) || scalar.contains(&format!("{symbol}_release"))
+                        || libraries.entry(symbol.clone()).or_insert(library.clone()) != library
+                    {
+                        return Err(EngError::new("A C packet symbol and its release must belong to one library and cannot also be scalar C functions.", s.line, &s.file));
+                    }
+                }
+            }
         }
         let mut allowed = HashSet::new();
         if let St::Assign { target, expr } = &s.k {
@@ -3589,11 +3622,21 @@ fn check_buffers(prog: &[S], c: &Checker) -> Res<()> {
         }
         for x in &nodes {
             if let Ex::Builtin(n, args) = &x.k {
-                if matches!(n.as_str(), "buffer_get" | "buffer_set" | "buffer_slice" | "buffer_read_int" | "buffer_read_float" | "buffer_write_int" | "buffer_write_float" | "graph_copy" | "graph_snapshot") {
+                if matches!(n.as_str(), "buffer_get" | "buffer_set" | "buffer_slice" | "buffer_read_int" | "buffer_read_float" | "buffer_write_int" | "buffer_write_float" | "graph_copy" | "graph_snapshot" | "c_packet") {
                     allowed.insert(args[0].id);
                 }
                 if matches!(n.as_str(), "sock_send" | "sock_datagram") {
                     allowed.insert(args[if n == "sock_send" { 1 } else { 2 }].id);
+                }
+            }
+        }
+        for x in &nodes {
+            if let Ex::Builtin(n, args) = &x.k {
+                if n == "c_packet"
+                    && (!matches!(&s.k, St::Assign { expr, .. } if expr.id == x.id)
+                        || !matches!(&args[0].k, Ex::Var(_)))
+                {
+                    return Err(EngError::new("Assign a C packet directly to a buffer name, with a buffer name as input.", s.line, &s.file));
                 }
             }
         }
