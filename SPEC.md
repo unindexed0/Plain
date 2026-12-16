@@ -918,6 +918,11 @@ use the package "colours".
   version pages have exact-version examples and links to the license texts.
 - Publishing is a change to the index: put the file online (for example in a Git repository, at an address with the version in it) and run `plain publish geometry.eng --name geometry --version 1.2.0 --url https://…/geometry.eng`, which prints the entry with its SHA-256 to add to the index.
 
+- The local test registry in `tools/registry_owners.py` can require operator-verified publisher identities,
+  scoped collaborator invitations, explicit acceptance, and revocation for that registry's writes. Legacy names
+  are reserved on import and assigned to verified publishers by the operator. Version contents and checksums
+  remain immutable, and the read-only loopback index uses the same format and lock rules.
+
 ## 8. Comparisons
 
 | Meaning | Forms |

@@ -107,3 +107,31 @@ to that server's `/index.json` before calling `plain get`. Do not deploy
 the loopback index. The default build keeps the official index intact.
 Run `python3 tools/check_registry_catalog.py --chromium /path/to/chromium`
 with the built Rust compiler for the offline browser and install checks.
+
+## Local ownership registry
+
+`tools/registry_owners.py` is a loopback registry with a private SQLite state file, for testing publisher
+ownership and the publish permission lifecycle. Its write commands run as a trusted local process. Do not
+share the database or expose this CLI as a remote shell or web write API. It does not verify GitHub or email
+accounts by itself: the operator checks an identity outside this tool and records an evidence reference
+when issuing a local publisher credential.
+
+1. Initialize a new private file: `python3 tools/registry_owners.py --db ./test.sqlite bootstrap operator --proof "local fixture"`.
+2. Set `PLAIN_REGISTRY_TOKEN` for the operator from the returned credential. Run
+   `python3 tools/registry_owners.py --db ./test.sqlite verify alice --proof "verified fixture Alice"`,
+   and repeat for Bob. Each receives a unique local credential; do not place credentials in arguments or logs.
+3. As Alice, `claim algebra`, then `invite algebra bob` (pass the command after the script's `--db` option).
+   Send the generated local invitation out of band. As Bob, set his own publisher credential and the invitation
+   as `PLAIN_INVITATION_TOKEN`, then run `accept algebra`. The invitation is scoped to that package and Bob,
+   expires after 24 hours and cannot be accepted twice. A pending invitation is not a publish role.
+4. As Bob, `publish algebra 1.1.0 ./algebra.eng` stores an immutable version and checksum. As Alice,
+   `revoke algebra bob` removes his role or cancels a pending invitation. Further publishes by Bob are rejected;
+   prior releases and checksums remain readable. The operator can inspect the audit with `audit`.
+5. Run `serve --port 0` under the same database argument. The printed loopback index URL can be used as
+   `PLAIN_REGISTRY` for either compiler's existing `plain get`. HTTP serves only reads; all writes use the CLI.
+
+For existing packages the operator first runs `import-legacy ./registry/index.json`. This reserves every imported
+name and preserves its versions, URLs and checksums. Owners do not claim these names; the operator uses
+`assign-legacy NAME PUBLISHER` once for each already verified publisher, following independent ownership evidence.
+The operator cannot replace an existing assignment using this command. The ordinary static registry and
+`plain publish` entry generator are unchanged.

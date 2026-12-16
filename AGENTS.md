@@ -871,3 +871,7 @@ Do not enable reuse for functions requiring per-call state reset or across separ
 Build the [static registry catalog](registry/README.md#static-catalog) from
 the checked package index. Give each starter package an authored example
 and run the exact version-page snippet through the loopback install check.
+
+To test verified registry ownership, use `tools/registry_owners.py` with a disposable loopback database.
+An invited verified publisher must accept before publishing, and revocation blocks subsequent releases.
+Reserve and assign existing names through the local operator instead of claiming them.
