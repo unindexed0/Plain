@@ -26,6 +26,7 @@ Usage:
     engc.py search WORD               find packages in the registry
     engc.py publish FILE --name N --version V --url U
                                       the registry entry for a file you have put online
+    engc.py queue --state DIR COMMAND  manage a local durable queue preview
     engc.py debug FILE [ARGS...]      run sentence by sentence: breakpoints, stepping, names
     engc.py mcp                       serve the tools to AI agents (Model Context Protocol, stdio)
     engc.py lsp                       serve editors (Language Server Protocol, stdio)
@@ -114,6 +115,9 @@ def check_report(path, error=None):
 
 
 def main(argv):
+    if argv[:1] == ["queue"]:
+        from plainc.durable_queue_preview import main as queue
+        return queue(argv[1:])
     as_json = "--json" in argv
     argv = [a for a in argv if a != "--json"]
     lx = None

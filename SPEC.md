@@ -492,6 +492,8 @@ The opt-in [native channel source-unit preview](CHANNEL-PREVIEW.md) has a separa
 
 The [parallel native debugger preview](PARALLEL-DEBUG-PREVIEW.md) is opt-in; ordinary debugging retains sequential execution.
 
+The [local durable queue preview](DURABLE-QUEUE-PREVIEW.md) is an independent opt-in operator scheduler; it does not change ordinary background work.
+
 ### 5.5.3 Byte buffers
 
 A byte buffer is a fixed-size value, not a list or text. It starts with zeroes.

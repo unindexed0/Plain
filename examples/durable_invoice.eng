@@ -1,0 +1,7 @@
+a request has a recipient (text), an amount (number) and a category (text).
+an invoice has a recipient (text), an amount (number) and a total (number).
+ask "" and remember the answer as raw.
+set request to raw as a request.
+if the category of request is "invoice-awaiting-approval", fail with "Invoice approval is not available".
+set result to a new invoice with recipient (the recipient of request) and amount (the amount of request) and total ((the amount of request) + 25).
+say result as json.

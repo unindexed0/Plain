@@ -671,3 +671,5 @@ For a session-scoped untyped JSON object, write the app serves "/api/order" as a
 Outside the app, clients must keep the visitor cookie and send X-Plain-CSRF on writes. Add
 for "operator" only for a declared account role. Do not treat this declaration as a public
 collection, a stored database table, typed request binding, or nested merge patch.
+
+For the [local durable queue preview](DURABLE-QUEUE-PREVIEW.md), keep compiled handlers proposal-only; the fenced queue transaction records the unique invoice receipt.
