@@ -5694,6 +5694,9 @@ impl<'a> Parser<'a> {
         let w = |i: usize, words: &[&str]| -> bool { i < n && toks[i].is_word(words) };
         if n > 4 && w(0, &["app"]) && w(1, &["serves"]) && toks[4].value == "owned" {
             let help = "Write it like: the app serves \"/api/orders\" as owned \"orders\" keyed by \"code\" owned by \"courier\" editing \"status\".";
+            let workspace = matches!(n,19|21) && [n-5,n-4,n-3].into_iter().zip(["in","workspace","field"])
+                .all(|(i,v)| toks[i].value==v) && k[n-2..]==["STR","STR"];
+            let n = if workspace { n-5 } else { n };
             if !matches!(n, 14 | 16)
                 || [3,6,7,9,10,12].into_iter().zip(["as","keyed","by","owned","by","editing"]).any(|(i,v)| toks[i].value != v)
                 || [2,5,8,11,13].into_iter().any(|i| k[i] != "STR")
@@ -5707,8 +5710,16 @@ impl<'a> Parser<'a> {
                 || [records,key,owner,edit].into_iter().any(|s| !valid(s)) || key==owner || key==edit || owner==edit
             { return self.err(help); }
             let role = if n == 16 { toks[15].value.as_str() } else { "" };
+            let mut args = vec![path,records,key,owner,edit,role];
+            if workspace {
+                let tenant=toks[n+3].value.as_str();
+                if role.is_empty() || [key,owner,edit].contains(&tenant) || !valid(tenant) {
+                    return self.err("Workspace records need a distinct text field and a declared edit role.");
+                }
+                args.extend([tenant,toks[n+4].value.as_str()]);
+            }
             return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_owned",
-                [path,records,key,owner,edit,role].into_iter().map(text).collect()))))));
+                args.into_iter().map(text).collect()))))));
         }
         if w(0, &["app"]) && w(1, &["serves"]) {
             if !matches!(n, 5 | 7) || k[2] != "STR"
@@ -6700,6 +6711,29 @@ impl<'a> Parser<'a> {
             if app.accounts.as_ref().is_none_or(|roles| !role.is_empty() && !roles.contains(&role))
                 || !app.keeps.contains_key(&name) || app.stored.contains_key(&name)
             { return Err(fail("Owned records need accounts, a declared role if given, and a shared in-memory list.".into(), marker)); }
+            let tenant = args.get(6).map(text_value).unwrap_or_default();
+            let mut members = HashSet::new();
+            if !tenant.is_empty() {
+                let source = text_value(&args[7]);
+                let id = |v:&str| !v.is_empty() && v.len()<=64 &&
+                    v.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_'||c==b'-');
+                let email = |v:&str| v.split_once('@').is_some_and(|(user,host)|
+                    !user.is_empty() && user.len()<=64 && !host.is_empty() && host.len()<=128 &&
+                    user.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||b"_.+-".contains(&c)) &&
+                    host.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||b".-".contains(&c)));
+                let mut credentials=HashSet::new();
+                if source.len()>16384 || source.split(';').any(|row| {
+                    let list: Vec<_> = row.split(',').collect();
+                    list.len()!=4 || !email(list[0]) || !id(list[1]) || !id(list[2]) ||
+                        !app.accounts.as_ref().unwrap().contains(&list[2].to_string()) ||
+                        !list[3].strip_prefix("PLAIN_WORKSPACE_TOKEN_").is_some_and(|v|!v.is_empty() &&
+                            v.len()<=48 && v.bytes().all(|c|c.is_ascii_uppercase()||c.is_ascii_digit()||c==b'_')) ||
+                        !credentials.insert(list[3]) ||
+                        !members.insert((list[0].to_string(),list[1].to_string()))
+                }) || members.len()>128 {
+                    return Err(fail("Workspaces need unique email,workspace,role,credential memberships using declared roles.".into(),marker));
+                }
+            }
             let named = |e: &E| matches!(&e.k, Ex::Var(v) if v.name == name && v.scope == "global");
             let mut known = HashSet::new();
             let mut first_kind: Option<String> = None;
@@ -6711,6 +6745,7 @@ impl<'a> Parser<'a> {
                         let Ex::New(kind,inits) = &expr.k else { return Err(bad()); };
                         if first_kind.as_ref().is_some_and(|first| first != &kind.name)
                             || [&key,&owner,&edit].iter().any(|name| !kind.fields.contains(name))
+                            || !tenant.is_empty() && !kind.fields.contains(&tenant)
                             || kind.fields.iter().any(|f| !f.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
                                 || !f.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c==b'_'))
                             || kind.fields.iter().any(|f| !inits.iter().any(|(name,_)| name==f))
@@ -6718,8 +6753,12 @@ impl<'a> Parser<'a> {
                         { return Err(bad()); }
                         let value = |field: &str| inits.iter().find(|(f,_)| f==field).map(|(_,v)| text_value(v)).unwrap_or_default();
                         let id = value(&key);
+                        let space=value(&tenant);
+                        if !tenant.is_empty() && !members.contains(&(value(&owner),space.clone())) {
+                            return Err(fail("A workspace record owner must be a member of its workspace.".into(),stmt));
+                        }
                         if id.is_empty() || id.len()>64 || !id.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_'||c==b'-')
-                            || !known.insert(id) || value(&owner).is_empty()
+                            || !known.insert((space,id)) || value(&owner).is_empty()
                         { return Err(fail("Each owned record needs a unique address key and a nonempty owner.".into(), stmt)); }
                         first_kind = Some(kind.name.clone());
                         continue;
@@ -6732,8 +6771,9 @@ impl<'a> Parser<'a> {
                         if all.iter().any(&named) {
                             return Err(fail("An owned list can only be accessed through its generated record routes.".into(), &st));
                         }
-                        if &*st.file != "accounts.eng" && all.iter().any(|e| matches!(&e.k,
-                            Ex::Var(v) if matches!(v.name.strip_prefix(USER), Some("email" | "role"))))
+                        if all.iter().any(|e| matches!(&e.k, Ex::Var(v) if
+                            &*st.file != "accounts.eng" && matches!(v.name.strip_prefix(USER), Some("email" | "role"))
+                            || !tenant.is_empty() && v.name.strip_prefix(USER)==Some("__workspace epoch")))
                         {
                             return Err(fail("An app with owned records reserves the session identity for built-in accounts.".into(), &st));
                         }
@@ -7944,15 +7984,33 @@ impl<'a> Parser<'a> {
             if let Some(args) = app_marker(e, "app_owned") {
                 let path = text_value(&args[0]);
                 let current = self.make_var(&text_value(&args[1]));
-                let declared = builtin("api_owned", vec![args[0].clone(), args[4].clone()]);
-                let data = builtin("owned_acl", vec![current.clone(), declared, args[2].clone(), args[3].clone(),
-                    args[4].clone(), self.app_var("email", "their email"), args[5].clone(), self.app_var("role", "their role")]);
+                let declared = builtin(if args.len()==8 {"api_workspace"} else {"api_owned"}, vec![args[0].clone(), args[4].clone()]);
+                let mut inputs = vec![current.clone(), declared, args[2].clone(), args[3].clone(),
+                    args[4].clone(), self.app_var("email", "their email"), args[5].clone(), self.app_var("role", "their role")];
+                let data = if args.len()==8 {
+                    inputs.extend([args[6].clone(),args[7].clone(),self.app_var("__workspace epoch","their workspace epoch")]);
+                    builtin("workspace_acl",inputs)
+                } else {builtin("owned_acl",inputs)};
                 let ui = format!("/owned{}", &path[4..]);
                 let conflicts = |a: &str, b: &str| {
                     let a: Vec<&str> = a.trim_matches('/').split('/').collect();
                     let b: Vec<&str> = b.trim_matches('/').split('/').collect();
                     a.len() == b.len() && a.iter().zip(&b).all(|(a,b)| a==b || a.starts_with('{') && a.ends_with('}') || b.starts_with('{') && b.ends_with('}'))
                 };
+                if args.len()==8 {
+                    for (route,methods) in [("/workspace",&["GET","POST","*"][..]),
+                                            ("/workspace/events/{_workspace_epoch}",&["GET","*"][..])] {
+                        if authored_paths.iter().any(|(_,p)| conflicts(route,p)) {
+                            return Err(fail("A workspace address conflicts with an existing route.".into(),s));
+                        }
+                        for verb in methods {
+                            let mut ops=self.account_refresh(s);
+                            ops.push(at(St::Eval(data.clone()),s));
+                            api_route(verb,route,ops,s,true)?;
+                        }
+                    }
+                    links.push_str("<li>GET/POST <a href=\"/workspace\">/workspace</a> (active workspace)</li>");
+                }
                 for (base,verb) in [(path.as_str(),"PATCH"),(ui.as_str(),"POST")] {
                     let leaf = format!("{base}/{{_owned_key}}");
                     if authored_paths.iter().any(|(_,p)| conflicts(base,p) || conflicts(&leaf,p)) {

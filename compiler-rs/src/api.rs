@@ -75,7 +75,7 @@ fn resource(access: &str) -> Value {
     Value::Object(ops)
 }
 
-fn owned(paths: &mut Map<String,Value>, address: &str, edit: &str) {
+fn owned(paths: &mut Map<String,Value>, address: &str, edit: &str, workspace:bool) {
     let obj = json!({"type":"object","additionalProperties":{"type":"string"}});
     let err = json!({"type":"object","properties":{"error":{"type":"string"}},"required":["error"]});
     let operation = |description: &str, shape: Value, codes: &[&str]| {
@@ -86,7 +86,7 @@ fn owned(paths: &mut Map<String,Value>, address: &str, edit: &str) {
                 "404"=>"Record not found.","413"=>"JSON object too large.",_=>"Expected application/json."};
             responses.insert(c.into(),response(text,err.clone()));
         }
-        json!({"responses":responses,"x-plain-access":"record-owner"})
+        json!({"responses":responses,"x-plain-access":if workspace {"workspace-record-owner"} else {"record-owner"}})
     };
     let key = json!({"name":"id","in":"path","required":true,"schema":{"type":"string"}});
     let token = json!({"name":"X-Plain-CSRF","in":"header","required":true,"schema":{"type":"string"}});
@@ -94,10 +94,31 @@ fn owned(paths: &mut Map<String,Value>, address: &str, edit: &str) {
     view["parameters"]=json!([key.clone()]);
     let mut change=operation("The updated record.",obj.clone(), &["400","403","404","413","415"]);
     change["parameters"]=json!([key,token]);
+    if workspace {
+        change["parameters"].as_array_mut().unwrap().push(json!({"name":"X-Plain-Workspace","in":"header","required":true,"schema":{"type":"string"}}));
+        change["responses"]["409"] = response("Workspace changed.",err.clone());
+    }
     change["requestBody"]=json!({"required":true,"content":{"application/json":{"schema":{"type":"object",
         "properties":{(edit):{"type":"string"}},"required":[edit],"additionalProperties":false}}}});
     paths.insert(address.into(),json!({"get":operation("Your records.",json!({"type":"array","items":obj}), &["403"])}));
     paths.insert(format!("{address}/{{id}}"),json!({"get":view,"patch":change}));
+    if workspace {
+        let access="authenticated workspace membership";
+        let state=json!({"type":"object","properties":{"active":{"type":"string"},"epoch":{"type":"string"},"role":{"type":"string"}}});
+        let form=json!({"required":true,"content":{"application/x-www-form-urlencoded":{"schema":{"type":"object",
+            "properties":{"value":{"type":"string"},"proof":{"type":"string","format":"password"},"_csrf":{"type":"string"}},
+            "required":["value","proof","_csrf"]}}}});
+        paths.insert("/workspace".into(),json!({
+            "get":{"x-plain-access":access,"responses":{"200":response("The active workspace.",state.clone()),"403":response("Forbidden.",err.clone())}},
+            "post":{"x-plain-access":access,"requestBody":form,"responses":{"200":response("The selected workspace.",state),
+                "400":response("Invalid workspace form.",err.clone()),"403":response("Forbidden.",err.clone()),
+                "415":response("Expected form data.",err.clone())}}}));
+        paths.insert("/workspace/events/{epoch}".into(),json!({"get":{"x-plain-access":access,
+            "parameters":[{"name":"epoch","in":"path","required":true,"schema":{"type":"string"}}],
+            "responses":{"200":{"description":"Current workspace change notification.",
+                      "content":{"text/event-stream":{"schema":{"type":"string"}}}},
+                      "403":response("Forbidden.",err.clone()),"409":response("Workspace changed.",err)}}}));
+    }
 }
 
 pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
@@ -109,9 +130,9 @@ pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
             walk_expr(&expr, &mut all);
             for e in all {
                 let Ex::Builtin(name, args) = &e.k else { continue };
-                if name=="api_owned" {
+                if matches!(name.as_str(),"api_owned"|"api_workspace") {
                     let (Ex::Text(path),Ex::Text(edit)) = (&args[0].k,&args[1].k) else { unreachable!() };
-                    if !paths.contains_key(path) { owned(&mut paths,path,edit); }
+                    if !paths.contains_key(path) { owned(&mut paths,path,edit,name=="api_workspace"); }
                     continue;
                 }
                 if name=="api_resource" {

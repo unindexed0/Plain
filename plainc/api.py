@@ -61,24 +61,42 @@ def openapi(prog, types):
             ops[method] = op
         return ops
 
-    def owned(paths, address, edit):
+    def owned(paths, address, edit, workspace=False):
         obj = {"type":"object", "additionalProperties":{"type":"string"}}
         err = {"type":"object", "properties":{"error":{"type":"string"}}, "required":["error"]}
         errors = {"400":"Only the editable text field may be written.", "403":"Forbidden.",
-                  "404":"Record not found.", "413":"JSON object too large.", "415":"Expected application/json."}
+                  "404":"Record not found.", "409":"Workspace changed.", "413":"JSON object too large.", "415":"Expected application/json."}
         def operation(description, shape, codes):
             return {"responses":{"200":response(description,shape), **{c:response(errors[c],err) for c in codes}},
-                    "x-plain-access":"record-owner"}
+                    "x-plain-access":"workspace-record-owner" if workspace else "record-owner"}
         key = {"name":"id","in":"path","required":True,"schema":{"type":"string"}}
         token = {"name":"X-Plain-CSRF","in":"header","required":True,"schema":{"type":"string"}}
         view = operation("Your record.",obj,("403","404"))
         view["parameters"]=[key]
         change = operation("The updated record.",obj,("400","403","404","413","415"))
         change["parameters"]=[key,token]
+        if workspace:
+            change["parameters"].append({"name":"X-Plain-Workspace","in":"header","required":True,"schema":{"type":"string"}})
+            change["responses"]["409"]=response(errors["409"],err)
         change["requestBody"]={"required":True,"content":{media:{"schema":{"type":"object",
             "properties":{edit:{"type":"string"}},"required":[edit],"additionalProperties":False}}}}
         paths[address]={"get":operation("Your records.",{"type":"array","items":obj},("403",))}
         paths[address+"/{id}"]={"get":view,"patch":change}
+        if workspace:
+            access = {"x-plain-access":"authenticated workspace membership"}
+            state = {"type":"object","properties":{k:{"type":"string"} for k in ("active","epoch","role")}}
+            form = {"required":True,"content":{"application/x-www-form-urlencoded":{"schema":{"type":"object",
+                    "properties":{"value":{"type":"string"},"proof":{"type":"string","format":"password"},
+                                  "_csrf":{"type":"string"}},"required":["value","proof","_csrf"]}}}}
+            paths["/workspace"]={
+                "get":{**access,"responses":{"200":response("The active workspace.",state),"403":response(errors["403"],err)}},
+                "post":{**access,"requestBody":form,"responses":{"200":response("The selected workspace.",state),
+                    **{c:response(t,err) for c,t in (("400","Invalid workspace form."),("403",errors["403"]),("415","Expected form data."))}}}}
+            paths["/workspace/events/{epoch}"]={"get":{**access,
+                "parameters":[{"name":"epoch","in":"path","required":True,"schema":{"type":"string"}}],
+                "responses":{"200":{"description":"Current workspace change notification.",
+                             "content":{"text/event-stream":{"schema":{"type":"string"}}}},
+                             **{c:response(errors[c],err) for c in ("403","409")}}}}
 
     paths = {}
     for st in walk_stmts(prog):
@@ -86,10 +104,10 @@ def openapi(prog, types):
             for e in walk_expr(expr):
                 if not isinstance(e, Builtin):
                     continue
-                if e.name == "api_owned":
+                if e.name in ("api_owned","api_workspace"):
                     address, edit = e.args
                     if address.value not in paths:
-                        owned(paths, address.value, edit.value)
+                        owned(paths, address.value, edit.value, e.name == "api_workspace")
                     continue
                 if e.name == "api_resource":
                     address, access = e.args

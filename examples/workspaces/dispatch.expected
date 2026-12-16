@@ -1,0 +1,5 @@
+Sign in, then select north with the Alex/north deployment invitation.
+GET /api/orders/A1 returns organization north, status north-ready; Alex can edit.
+Select south with the separate Alex/south invitation.
+GET /api/orders/A1 returns organization south, status south-ready; Alex cannot edit.
+An SSE reconnect using the north epoch returns 409. A north edit cannot yield a south event.

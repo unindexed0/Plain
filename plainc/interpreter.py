@@ -948,10 +948,14 @@ class Interpreter:
             if self.T(e.args[0]).name == "Ratio":
                 return ratio_decimals(a, args[1])
             return f"{float(a):.{min(max(args[1], 0), 20)}f}"
+        if n == "workspace_acl":
+            from .owned_records import workspace
+            active = e.args[-1]
+            return workspace(self.ctx, args, self.csrf(), lambda value: self.store(active,value))
         if n == "owned_acl":
             from .owned_records import run
             return run(self.ctx, *args, self.csrf())
-        if n in ("api_resource", "api_owned"):
+        if n in ("api_resource", "api_owned", "api_workspace"):
             return a
         if n in ("to_json", "api_data"):
             return json_text(a, self.T(e.args[0]))
@@ -1930,6 +1934,8 @@ class Interpreter:
         if self.ctx["redirect"] is not None:
             return 303, headers + [("Location", self.ctx["redirect"])], ""
         text = "\n".join(self.ctx["reply"])
+        if self.ctx.get("workspace_sse"):
+            return 200, headers + [("Content-Type","text/event-stream"), ("Cache-Control","no-store")], text
         if self.ctx.get("json_reply"):
             return self.ctx.get("status", 200), headers + self.ctx.get("rest_headers", []) + [("Content-Type", "application/json; charset=utf-8"),
                                                            ("Cache-Control", "no-store")], text

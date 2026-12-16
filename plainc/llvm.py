@@ -50,6 +50,8 @@ def shared_database(prog):
     for s in walk_stmts(prog):
         for root in stmt_exprs(s):
             for e in walk_expr(root):
+                if isinstance(e, Builtin) and e.name == "workspace_acl":
+                    raise EngError("Shared PostgreSQL memory does not support workspaces.", s.line, s.file)
                 if isinstance(e, Builtin) and e.name in ("db_query", "db_keep_pair", "enable_uploads"):
                     raise EngError("Shared PostgreSQL memory does not support raw SQL, paired SQLite writes or uploads.",
                                    s.line, s.file)
@@ -1158,11 +1160,15 @@ class Gen:
             return self.call("ptr", "pl_ratio_decimals", f"ptr {a}, i64 {vs[1]}")
         if n == "decimals":
             return self.call("ptr", "pl_decimals", f"double {self.conv(a, at, FLOAT)}, i64 {vs[1]}")
+        if n == "workspace_acl":
+            self.cdecls["pl_workspace_acl"] = "declare ptr @pl_workspace_acl(" + ", ".join(["ptr"] * 12) + ")"
+            args = ", ".join(f"ptr {v}" for v in [*vs[:-1], self.addr(e.args[-1]), self.desc(ts[0])])
+            return self.call("ptr", "pl_workspace_acl", args)
         if n == "owned_acl":
             self.cdecls["pl_owned_acl"] = "declare ptr @pl_owned_acl(ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr)"
             args = ", ".join(f"ptr {v}" for v in [*vs, self.desc(ts[0])])
             return self.call("ptr", "pl_owned_acl", args)
-        if n in ("api_resource", "api_owned"):
+        if n in ("api_resource", "api_owned", "api_workspace"):
             return a
         if n in ("to_json", "api_data"):
             return self.call("ptr", "pl_to_json", f"i64 {self.to_slot(a, at)}, ptr {self.desc(at)}")

@@ -1514,6 +1514,47 @@ use 1-64 ASCII letters, digits, underscores or dashes. At most 4096 records are 
   for built-in accounts on apps that opt in. Link to the generated list by its literal URL.
   Ordinary accounts, legacy screens and session resources are unchanged in apps without this policy.
 
+#### Workspace-scoped owned records
+
+An owned list can opt into active workspaces by adding
+`in workspace field "organization" "alex@example.com,north,courier,PLAIN_WORKSPACE_TOKEN_ALEX_NORTH;alex@example.com,south,reader,PLAIN_WORKSPACE_TOKEN_ALEX_SOUTH"`
+after its required `for "courier"` clause. The second text is a semicolon-separated table of
+normalized email, workspace ID, role and deployment environment variable. Roles must be declared
+in the app. Use a distinct variable for each membership and provision each with a distinct random
+secret (32-128 ASCII letters, digits, underscores or dashes; generate at least 128 entropy bits).
+Never put secrets in source, URLs, or logs. A missing, malformed or duplicated configured secret
+does not authorize a switch. Use HTTPS outside localhost. Distribute secrets out of band.
+The authenticated account's claimed email alone is not membership proof.
+
+Use a fourth immutable text field to mark each record's workspace. Its owner must be an authored
+member of that workspace. The same record number is valid in different workspaces, not twice in
+one. A signed-in visitor must select a workspace before generated reads and writes. The list, card and
+API still enforce per-record ownership. Reading needs active membership; writing also requires the
+workspace membership's role named by `for`. This role does not change the app's original account
+role or legacy routes. A read-only card omits the edit form.
+
+- Link to `/workspace` for the browser switch form. JSON clients obtain active context with
+  `GET /workspace` and switch by posting URL-encoded `value` (workspace ID), `proof` (secret),
+  and `_csrf` (token from the current session). The switch returns the active workspace, role and
+  a new opaque epoch, even when reselecting the same workspace. No keys for other memberships
+  are listed before a proof. A sign-out or new sign-in makes the previous workspace inactive.
+  Browser form tokens are bound to the current epoch. API PATCH needs that same epoch in
+  `X-Plain-Workspace` in addition to its normal CSRF header. Stale forms and PATCHes cannot
+  accidentally edit a same-number record in another workspace.
+- Subscribe with EventSource to `/workspace/events/{epoch}`. This is a finite reconnecting SSE
+  endpoint: it emits a change indication only if the authenticated owner's visible workspace
+  snapshot differs from `Last-Event-ID`, and closes each response. It does not include record
+  contents or use the global page-change counter. Each reconnect authorizes the current
+  session and epoch; the previous epoch stops with 409. Close the old EventSource before
+  switching and discard callbacks bearing the previous client generation. A notification
+  already received for the old workspace cannot be recalled. This is a refresh signal, not a
+  durable event queue or a promise to deliver every intermediate edit.
+
+This mode is one bounded literal in-memory collection with one editable text field. It does not
+alter stock account signup, provision user accounts, transfer identities, migrate database rows, or
+isolate arbitrary custom handlers, storage, WebSockets or deployment-wide operational metrics.
+It cannot be combined with the shared PostgreSQL app memory or OIDC previews.
+
 An app's browser supplies its IANA time zone in the `plain_tz` cookie. In a request,
 `their time zone` is that zone as text, or `"UTC"` when the cookie is missing or its zone is unavailable.
 A screen that uses the value reloads once after the browser first supplies a different zone. With scripts or

@@ -690,6 +690,10 @@ To opt in, declare accounts, a shared in-memory list and a rule such as
 `the app serves "/api/orders" as owned "orders" keyed by "code" owned by "courier" editing "status" for "courier".`
 Seed flat text records with unique ASCII keys and owner emails at startup, then link to
 `/owned/orders`. Leave the protected list out of custom handlers, aliases and APIs.
+For workspace ownership, follow the Workspace-scoped owned records section of SPEC and the
+runnable `examples/workspaces/dispatch.eng`. Require the user's tenant/account invitation proof,
+not their self-registered email alone. Close an old EventSource before switching workspaces,
+ignore its late callbacks, and use the new server-issued epoch for SSE and PATCH.
 The generated card and JSON PATCH edit only the named text field and require CSRF.
 
 ### Local Redis

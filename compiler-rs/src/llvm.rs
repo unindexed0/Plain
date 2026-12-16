@@ -1577,7 +1577,17 @@ impl<'a> Gen<'a> {
                 let v = self.conv(a, at.as_ref().unwrap(), &fl);
                 self.call("ptr", "pl_decimals", &format!("double {}, i64 {}", v, vs[1]))
             }
-            "api_resource" | "api_owned" => a.clone(),
+            "api_resource" | "api_owned" | "api_workspace" => a.clone(),
+            "workspace_acl" => {
+                let signature = vec!["ptr";12].join(", ");
+                self.cdecls.insert("pl_workspace_acl".into(),format!("declare ptr @pl_workspace_acl({signature})"));
+                let Ex::Var(var) = &args.last().unwrap().k else { unreachable!() };
+                let slot = self.addr(var);
+                let desc = self.desc(&ts[0]);
+                let actual = vs[..vs.len()-1].iter().chain([&slot,&desc])
+                    .map(|v| format!("ptr {v}")).collect::<Vec<_>>().join(", ");
+                self.call("ptr", "pl_workspace_acl", &actual)
+            }
             "owned_acl" => {
                 self.cdecls.insert("pl_owned_acl".into(), "declare ptr @pl_owned_acl(ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr)".into());
                 let desc = self.desc(&ts[0]);
@@ -3312,6 +3322,9 @@ fn shared_database(prog: &[S]) -> Res<Option<String>> {
             walk_expr(&root, &mut exprs);
             for expr in exprs {
                 if let Ex::Builtin(name, args) = &expr.k {
+                    if name == "workspace_acl" {
+                        return Err(EngError::new("Shared PostgreSQL memory does not support workspaces.", s.line, &s.file));
+                    }
                     if matches!(name.as_str(), "db_query" | "db_keep_pair" | "enable_uploads") {
                         return Err(EngError::new("Shared PostgreSQL memory does not support raw SQL, paired SQLite writes or uploads.",
                                                 s.line, &s.file));

@@ -1,0 +1,13 @@
+the app has accounts with the roles "admin", "courier" and "reader".
+the app keeps orders.
+the app serves "/api/orders" as owned "orders" keyed by "code" owned by "courier" editing "status" for "courier" in workspace field "organization" "alex@example.com,north,courier,PLAIN_WORKSPACE_TOKEN_ALEX_NORTH;alex@example.com,south,reader,PLAIN_WORKSPACE_TOKEN_ALEX_SOUTH;sam@example.com,south,courier,PLAIN_WORKSPACE_TOKEN_SAM".
+an order has a code, a courier, an organization and a status.
+add a new order with code "A1", courier "alex@example.com", organization "north" and status "north-ready" to the orders.
+add a new order with code "A1", courier "alex@example.com", organization "south" and status "south-ready" to the orders.
+add a new order with code "S2", courier "sam@example.com", organization "south" and status "south-sam" to the orders.
+on the "Home" screen
+  show a heading "Workspace Dispatch".
+  show a link "Choose workspace" to "/workspace".
+  show a link "My orders" to "/owned/orders".
+  show a link "Sign in" to the "Sign in" screen.
+that's all.

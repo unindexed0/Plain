@@ -136,6 +136,11 @@ def app_sentence(p, toks):
     if len(toks) > 4 and [t.value for t in toks[:2]] == ["app", "serves"] and toks[4].value == "owned":
         help_text = ('Write it like: the app serves "/api/orders" as owned "orders" keyed by "code" '
                      'owned by "courier" editing "status".')
+        workspace = (len(toks) in (19, 21) and [t.value for t in toks[-5:-2]] == ["in", "workspace", "field"]
+                     and k[-2:] == ["STR","STR"])
+        tenant, grants = [t.value for t in toks[-2:]] if workspace else ("","")
+        if workspace:
+            toks, k = toks[:-5], k[:-5]
         if (len(toks) not in (14, 16)
                 or [toks[i].value for i in (3,6,7,9,10,12)] != ["as","keyed","by","owned","by","editing"]
                 or any(k[i] != "STR" for i in (2,5,8,11,13))
@@ -146,8 +151,13 @@ def app_sentence(p, toks):
                 or any(not re.fullmatch(r"[a-z][a-z0-9_]*", x) for x in (records,key,owner,edit))
                 or len({key,owner,edit}) != 3):
             p.err(help_text)
-        return p.at(Eval(Builtin("app_owned", [Text(x) for x in (path,records,key,owner,edit,
-                                                                  toks[15].value if len(toks)==16 else "")])))
+        role = toks[15].value if len(toks)==16 else ""
+        args = [path,records,key,owner,edit,role]
+        if workspace:
+            if not role or tenant in (key,owner,edit) or not re.fullmatch(r"[a-z][a-z0-9_]*", tenant):
+                p.err("Workspace records need a distinct text field and a declared edit role.")
+            args.extend((tenant,grants))
+        return p.at(Eval(Builtin("app_owned", [Text(x) for x in args])))
     if len(toks) >= 2 and is_word(toks[0], "app") and is_word(toks[1], "serves"):
         if (len(toks) not in (5, 7) or k[2] != "STR" or
                 [t.value for t in toks[3:5]] != ["as", "resource"] or
@@ -989,10 +999,17 @@ def lower(root, p):
         marker = owned_declarations[0]
         if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1":
             fail("OIDC preview cannot be combined with email-owned records.", marker)
-        _, name, key, owner, edit, role = [a.value for a in marker.expr.args]
+        _, name, key, owner, edit, role, *ws = [a.value for a in marker.expr.args]
+        tenant, grants = ws if ws else ("","")
         if (app["accounts"] is None or (role and role not in app["accounts"])
                 or name not in app["keeps"] or name in app["stored"]):
             fail("Owned records need accounts, a declared role if given, and a shared in-memory list.", marker)
+        if tenant:
+            from .owned_records import memberships
+            try:
+                members = memberships(grants, app["accounts"])
+            except ValueError:
+                fail("Workspaces need unique email,workspace,role,credential memberships using declared roles.", marker)
         from .core import New, AddTo
         known, first_kind = set(), None
         def named(v):
@@ -1003,15 +1020,18 @@ def lower(root, p):
             if isinstance(stmt, AddTo) and named(stmt.target):
                 rec = stmt.expr
                 if (not isinstance(rec, New) or first_kind is not None and rec.kind.name != first_kind
-                        or not {key,owner,edit}.issubset(rec.kind.fields)
+                        or not ({key,owner,edit} | ({tenant} if tenant else set())).issubset(rec.kind.fields)
                         or any(not re.fullmatch(r"[a-z][a-z0-9_]*", f) for f in rec.kind.fields)
                         or {f for f,_ in rec.inits} != set(rec.kind.fields)
                         or any(not isinstance(x, Text) for _,x in rec.inits)):
                     fail("Initialize owned records with the same kind and every field as literal text.", stmt)
                 data = {f:x.value for f,x in rec.inits}
-                if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", data[key]) or data[key] in known or not data[owner]:
+                identity = (data.get(tenant, ""), data[key])
+                if tenant and (data[owner],data[tenant]) not in members:
+                    fail("A workspace record owner must be a member of its workspace.", stmt)
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", data[key]) or identity in known or not data[owner]:
                     fail("Each owned record needs a unique address key and a nonempty owner.", stmt)
-                known.add(data[key])
+                known.add(identity)
                 first_kind = rec.kind.name
                 continue
             for st in walk_stmts([stmt]):
@@ -1019,7 +1039,8 @@ def lower(root, p):
                     for x in walk_expr(e):
                         if named(x):
                             fail("An owned list can only be accessed through its generated record routes.", st)
-                        if st.file != "accounts.eng" and isinstance(x, Var) and x.name in (USER + "email", USER + "role"):
+                        if isinstance(x, Var) and (st.file != "accounts.eng" and x.name in (USER + "email", USER + "role")
+                                                   or tenant and x.name == USER + "__workspace epoch"):
                             fail("An app with owned records reserves the session identity for built-in accounts.", st)
         if not known:
             fail("Initialize at least one owned record before the app starts.", marker)
@@ -1655,10 +1676,20 @@ def lower(root, p):
     links = []
     for s in apis:
         if s.expr.name == "app_owned":
-            address, name, key, owner, edit, required_role = s.expr.args
+            address, name, key, owner, edit, required_role, *ws = s.expr.args
             current = p.make_var(name.value)
-            declared = Builtin("api_owned", [address, edit])
+            declared = Builtin("api_workspace" if ws else "api_owned", [address, edit])
             data = Builtin("owned_acl", [current, declared, key, owner, edit, email(), required_role, var("role", "their role")])
+            if ws:
+                active = var("__workspace epoch", "their workspace epoch")
+                data = Builtin("workspace_acl", [*data.args, *ws, active])
+                for route, methods in (("/workspace", ("GET","POST","*")), ("/workspace/events/{_workspace_epoch}", ("GET","*"))):
+                    if any(path_match(existing, route) is not None or path_match(route, existing) is not None
+                           for _, existing in routes):
+                        fail("A workspace address conflicts with an existing route.", s)
+                    for method in methods:
+                        api_route(route, refresh(s) + [at(Eval(data), s)], s, method, rest=True)
+                links.append('<li>GET/POST <a href="/workspace">/workspace</a> (active workspace)</li>')
             ui = "/owned" + address.value[4:]
             for base, verb in ((address.value, "PATCH"), (ui, "POST")):
                 leaf = base + "/{_owned_key}"
