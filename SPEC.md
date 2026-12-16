@@ -1949,6 +1949,15 @@ notifications and serializes checked kept changes between equivalent app
 instances. See [Shared PostgreSQL app memory](SHARED-POSTGRESQL-APP.md) for limits
 and deployment requirements. Local-file and standalone SQL behavior do not change.
 
+#### Local development reload
+
+The [development supervisor](examples/dev_reload/README.md) runs a
+trusted local HTTP app behind a stable loopback address. It watches
+source and local imports, checks a replacement before making it active
+and keeps the last good app serving on failure. A compatible remembered
+session and kept SQLite data survive each successful switch. This is a
+development tool, not a production deployment or a database migration.
+
 ### 9.8 Databases
 
 [Read-only SQLite pages](DATABASE-PAGES.md) filter, sort, and continue in SQLite

@@ -899,6 +899,16 @@ void pl_web_start(int n, const char **names, const char **descs) {
     const char *p = getenv("PORT"), *e = getenv("PLAIN_WEB_EXIT_AFTER");
     left = e ? atoi(e) : 0;
     loopback_only = left > 0;
+    const char *dev_key = getenv("PLAIN_DEV_CSRF_KEY");
+    if (dev_key) {
+        if (left <= 0 || strlen(dev_key) != 64)
+            pl_fail_kind("site", "The development session key requires a loopback server and 64 hexadecimal digits.");
+        for (size_t i = 0; i < 64; i++) {
+            if (hex_session((unsigned char)dev_key[i]) < 0)
+                pl_fail_kind("site", "The development session key requires a loopback server and 64 hexadecimal digits.");
+        }
+        pl_shared_web_key(dev_key, 0);
+    }
     server = socket(AF_INET, SOCK_STREAM, 0);
     fcntl(server, F_SETFD, FD_CLOEXEC);
     int one = 1;

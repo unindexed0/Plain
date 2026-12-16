@@ -1,0 +1,27 @@
+use "headline.eng" only headline.
+the app is called "Development board".
+the app has accounts with the roles "member".
+the navigation bar has "Notes" and "Sign in".
+remember everything in "sessions.json".
+the app keeps notes in the database "notes.db".
+a note has a description.
+only someone signed in can open the "Notes" screen.
+only someone signed in can tap "Add".
+
+on the "Notes" screen
+  show a heading (headline of "board").
+  say "Signed in as" and then their email.
+  show a text box "Note" as their draft, required.
+  show a button "Add".
+  for every note in the notes, show a card with the description of note.
+that's all.
+
+when someone taps "Add"
+  add a new note with description their draft to the notes.
+  set their draft to "".
+  go to the "Notes" screen.
+that's all.
+
+when someone opens "/ready"
+  reply "Ready.".
+that's all.

@@ -1836,6 +1836,11 @@ class Interpreter:
             self.load(path)
         interp = self
         left = int(os.environ.get("PLAIN_WEB_EXIT_AFTER", "0") or 0)
+        dev_key = os.environ.get("PLAIN_DEV_CSRF_KEY")
+        if dev_key is not None:
+            if left <= 0 or not re.fullmatch(r"[0-9a-f]{64}", dev_key):
+                self.fail_as("site", "The development session key requires a loopback server and 64 hexadecimal digits.")
+            self.csrf_key = bytes.fromhex(dev_key)
         ops = self.operations = Operations(self.out)
 
         import json

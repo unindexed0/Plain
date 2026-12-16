@@ -926,3 +926,7 @@ or install a package automatically.
 Use [LSP Rename Symbol](editors/vscode/README.md#rename-a-project-local-function)
 for a checked project-local prefix function. A rejected rename does not edit
 files; do not replace lexical lookalikes globally.
+
+For local source reload, use the [development supervisor](examples/dev_reload/README.md)
+with a read-only readiness path and compatible remembered state. Verify with
+a signed-in browser, a source change, and a deliberately failed candidate.
