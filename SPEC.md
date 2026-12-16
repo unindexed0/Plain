@@ -1978,6 +1978,10 @@ uses the configured port and the loopback interface. For a site with built-in TL
 accepts a certificate issued for its public hostname. If the service fails to start or pass its check,
 the installer restores the previous executable and unit when they exist.
 
+For a disposable Linux loopback deployment spanning several native app instances,
+the [Dispatch scaling rehearsal](LOCAL-SCALEOUT.md) uses readiness probes and
+request draining over shared PostgreSQL. It does not change the SSH deployment command.
+
 ### 12.3 Tests in Plain
 
 Run `plain test` (or `engc.py test`) from the project root to test its nested files.

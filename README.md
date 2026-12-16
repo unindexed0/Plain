@@ -86,6 +86,9 @@ plain run examples/apps/dispatch.eng
 
 Create an account on a fresh database to become the dispatcher. Open **New delivery**, fill in the job, then open it from the board and assign a courier. Later sign-ups get the observer role. [Open Dispatch](http://localhost:8080)
 
+To measure a local readiness-aware 1 to 3 to 1 rollout with real PostgreSQL and
+native binaries, see the [Dispatch scaling rehearsal](LOCAL-SCALEOUT.md).
+
 Plain uses defined English sentence patterns. Use `plain check` to check a draft and `plain explain` to see how the compiler interprets each sentence. [Writing guide](AGENTS.md)
 
 ## More examples
