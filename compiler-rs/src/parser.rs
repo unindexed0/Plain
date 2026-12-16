@@ -1854,6 +1854,15 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        if &*self.file == "accounts.eng" && res.is_empty() {
+            match t.value.as_str() {
+                "linknonce" => return Ok(vec![(builtin("link_nonce", vec![]), i + 1)]),
+                "accountlinkorigin" => return Ok(vec![(builtin("account_link_origin", vec![]), i + 1)]),
+                "linkdigest" | "linkstage" => return Ok(self.tight(toks, i + 1)?.into_iter()
+                    .map(|(x,j)| (builtin(if t.value == "linkdigest" { "link_digest" } else { "link_stage" }, vec![x]), j)).collect()),
+                _ => {}
+            }
+        }
         if t.value == "new" {
             if let Some(n) = nxt {
                 if n.kind == "WORD" {
@@ -4516,6 +4525,7 @@ fn quoted_list(xs: &[String]) -> String {
 }
 
 const ACCOUNTS: &str = include_str!("../../runtime/accounts.eng");
+const ACCOUNT_EMAIL_LINKS: &str = include_str!("../../runtime/account_email_links.eng");
 /// What a password is checked against when the email has no account: the same work, so the time tells nothing.
 const UNKNOWN_HASH: &str = "pbkdf2-sha256$600000$143635bfb56787484c896cab2a11f0ca$d5f5ed249b68f4f53fbdcc4dd30eaa01eca425c753905f84797ee54c7b74cbe3";
 
@@ -4599,7 +4609,8 @@ fn accounts_source(text: &str) -> Option<String> {
     if roles.is_empty() {
         roles.push("member".to_string());
     }
-    Some(ACCOUNTS.replace("{first role}", &roles[0]).replace("{role}", roles.last().unwrap()).replace("{unknown}", UNKNOWN_HASH))
+    let template = if words.get(4..7).is_some_and(|p| p.iter().zip(["with", "email", "links"]).all(|(a,b)| a.eq_ignore_ascii_case(b))) { ACCOUNT_EMAIL_LINKS } else { ACCOUNTS };
+    Some(template.replace("{first role}", &roles[0]).replace("{role}", roles.last().unwrap()).replace("{unknown}", UNKNOWN_HASH))
 }
 
 /// All sentences of a file, with "use" lines replaced by the used file's sentences.
@@ -5272,6 +5283,7 @@ pub struct AppInfo {
     nav_icons: HashMap<String, String>,
     keeps: IndexMap<String, String>, // the app keeps shards: the name, and as it is written
     stored: IndexMap<String, String>, // the app keeps shards in the database "ops.db": the name, and the file
+    email_links: bool,
     accounts: Option<Vec<String>>,    // the app has accounts: its roles
 }
 
@@ -5295,6 +5307,7 @@ fn new_app() -> AppInfo {
         keeps: IndexMap::new(),
         stored: IndexMap::new(),
         accounts: None,
+        email_links: false,
     }
 }
 
@@ -5867,9 +5880,16 @@ impl<'a> Parser<'a> {
                     rest = &rest[..at];
                 }
             }
+            let linked_rest;
             if accounts {
                 // the app has accounts with the roles "admin" and "member"
                 let how = "Write it like: the app has accounts, or: the app has accounts with the roles \"admin\" and \"member\".";
+                let email_links = rest.get(1..4).is_some_and(|p|
+                    p.iter().zip(["with", "email", "links"]).all(|(a,b)| a.is_word(&[b])));
+                if email_links {
+                    linked_rest = [&rest[..1], &rest[4..]].concat();
+                    rest = &linked_rest;
+                }
                 let mut roles: Vec<String> = Vec::new();
                 if rest.len() > 1 {
                     if rest.len() < 4 || !rest[1].is_word(&["with"]) || !rest[2].is_word(&["roles", "role"]) {
@@ -5892,6 +5912,7 @@ impl<'a> Parser<'a> {
                     roles.push("member".into());
                 }
                 self.app.as_mut().unwrap().accounts = Some(roles);
+                self.app.as_mut().unwrap().email_links = email_links;
                 rest = &rest[..1];
             }
             for part in split_top(rest, &["COMMA", "AND"]) {
@@ -6789,6 +6810,33 @@ impl<'a> Parser<'a> {
             let St::Eval(e) = &s.k else { return None };
             Some((s, app_marker(e, "app_owned")?))
         }).collect();
+        if self.app.as_ref().is_some_and(|app| app.email_links) {
+            let marker = root.iter().find(|s| matches!(&s.k, St::Eval(e) if app_marker(e, "app_keeps").is_some()))
+                .unwrap_or(&root[0]);
+            if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
+                return Err(fail("Email links cannot be combined with the OIDC preview.".into(), marker));
+            }
+            if let Some((s,_))=owned.first() {
+                return Err(fail("Email links cannot be combined with owned or workspace records.".into(), s));
+            }
+            if let Some(room) = root.iter().find(|s| matches!(&s.k, St::Eval(e) if app_marker(e, "app_socket").is_some())) {
+                return Err(fail("Email links cannot be combined with WebSocket rooms.".into(), room));
+            }
+            if !self.app.as_ref().unwrap().stored.is_empty() || walk(&root).iter().any(|s| matches!(s.k, St::Persist(_))) {
+                return Err(fail("Email links currently require an in-memory app without stored lists.".into(), marker));
+            }
+            for s in walk(&root) {
+                if &*s.file=="accounts.eng" || matches!(&s.k, St::Eval(e) if app_marker(e,"app_keeps").is_some()) {continue;}
+                for e in stmt_exprs(&s) {
+                    let mut all=Vec::new();
+                    walk_expr(&e,&mut all);
+                    if all.iter().any(|e| matches!(&e.k, Ex::Var(v) if v.scope=="global" && v.name=="accounts"
+                        || matches!(v.name.strip_prefix(USER),Some("email"|"role"|"authversion"|"stagedconfirmation"|"stagedreset")))) {
+                        return Err(fail("Use account guards; email links reserve account and session identity state.".into(),&s));
+                    }
+                }
+            }
+        }
         if owned.len() > 1 { return Err(fail("Declare at most one owned record collection per app.".into(), owned[1].0)); }
         if let Some((marker, args)) = owned.first() {
             if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
@@ -8376,7 +8424,13 @@ impl<'a> Parser<'a> {
             at(St::Assign { target: seen.clone(), expr: num(1) }),
         ];
         let accounts = self.make_var("accounts");
-        let each = at(St::If { cond: cmp("==", field(acct.clone(), "email", "email"), self.app_var("email", "their email")), then: body(found), else_: RefCell::new(None) });
+        let mut matches = cmp("==", field(acct.clone(), "email", "email"), self.app_var("email", "their email"));
+        if self.app.as_ref().is_some_and(|app| app.email_links) {
+            matches = logic("and", vec![matches, cmp("==", field(acct.clone(), "email_verified", "email verified"), num(1)),
+                cmp("==", field(acct.clone(), "login_revision", "login revision"),
+                    self.app_var("authversion", "their authversion"))]);
+        }
+        let each = at(St::If { cond: matches, then: body(found), else_: RefCell::new(None) });
         let refresh = vec![
             at(St::Assign { target: seen.clone(), expr: num(0) }),
             at(St::If {

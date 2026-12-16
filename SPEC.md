@@ -1210,6 +1210,26 @@ Screens and taps:
     those who may tap it. Every rule checks again in the program, whatever a browser sends.
   - The compiler checks: who can open a screen said once, for a screen and a button that exist and roles the app has,
     outside screens and taps, and only in an app with accounts.
+- Opt in with `the app has accounts with email links.` to add the **Email links** screen, email confirmation,
+  and password recovery. Ordinary `the app has accounts.` is unchanged. Optional roles can follow the opt-in, for example `the app has accounts with email links with the roles "admin" and "member".`
+  Set `PLAIN_PUBLIC_ORIGIN` to the app's trusted HTTPS origin; the app never uses a request Host header to make a link.
+  It uses `SMTP_URL` and `SMTP_FROM` as usual. Registration only reserves an email; the confirmation
+  form chooses its first password. Until confirmation, nobody can sign in to that account. The first
+  confirmed account gets the first configured role. This opt-in is for an in-memory app with no stored
+  lists or memory persistence. It cannot be combined with OIDC, owner-bound or workspace record routes, or WebSocket rooms.
+  Reserve account/identity state for the built-in rules; use the ordinary sign-in/role guards.
+  - **Send confirmation** issues a confirmation link for an unconfirmed address (valid 24 hours).
+    **Send reset** issues a reset link for a confirmed address (valid 15 minutes). Both use the same generic
+    response, and repeat requests for one purpose are limited to one per minute per account. The response text
+    doesn't disclose whether a message was sent, but this isn't a guarantee of identical network timing.
+  - Opening a link does not consume it. The app stages the link for that visitor and redirects to an address
+    without it. Submitting the confirmation or password form consumes it exactly once, after the app checks the
+    form token, purpose, account and deadline. A replacement issuance, successful use or expiry invalidates the link.
+    Tokens are 256-bit secure random values; only digests are kept. Don't log query strings for these link routes
+    at a reverse proxy or hosted mail sink.
+  - A reset changes the stored password hash and signs out older web sessions on their next protected request.
+    It does not sign the bearer in or confer roles. An expired, used, mismatched or missing link is rejected.
+    Downloaded data, external API credentials and sessions in other applications are outside this operation.
 - Screens change without loading: a link to another screen or a tap asks the program for the next screen in the background, and only the screen changes, with a short fade (none when the visitor's system asks for less motion). A thin bar at the top shows while it takes longer than a moment, and the button can't be pressed twice. The address, Back and Forward work as with pages; on a new screen the focus goes to its heading (screen readers say it), after a tap to the same screen it stays where it was, and a box the program found wrong gets it. A file, an error or a lost connection is loaded the ordinary way, and without JavaScript every screen is an ordinary page.
 - Live screens: an open screen comes again by itself when what every visitor shares changes: another visitor's tap that changes it (`the app keeps …`, names outside the screens), or work on a schedule (9.7.5). Nothing is written for it. The page listens at `/events` (server-sent events; a word every 20 seconds keeps the connection open through proxies) and each page carries how many such changes it has seen, so a page that is already new is left alone, and the visitor who tapped gets the new screen once. Not while someone types in a box, has a box or choice focused, or has a dialog open: the screen comes when they are done, and what they typed is kept. Without JavaScript or `EventSource` the screen is new at the next tap or link. Changes to a visitor's own values (`their …`) come with their own taps.
 

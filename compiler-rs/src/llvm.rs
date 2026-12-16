@@ -1217,6 +1217,13 @@ impl<'a> Gen<'a> {
         let fl = float();
         let n = if n == "chart_value" { "thousands" } else { n }; // a chart's value is written with thousands separators
         Ok(match n {
+            "link_nonce" | "link_digest" | "link_stage" | "account_link_origin" => {
+                let name = format!("pl_{n}");
+                let arg = if matches!(n, "link_digest" | "link_stage") { "ptr" } else { "" };
+                self.cdecls.insert(name.clone(), format!("declare ptr @{name}({arg})"));
+                let actual = if arg.is_empty() { String::new() } else { format!("ptr {a}") };
+                self.call("ptr", &name, &actual)
+            }
             "buffer_new" | "buffer_get" | "buffer_set" | "buffer_slice" => {
                 let actual = ts.iter().zip(&vs).map(|(tp, v)| format!("{} {}", llt(tp), v)).collect::<Vec<_>>().join(", ");
                 self.call(llt(t), &format!("pl_{}", n), &actual)

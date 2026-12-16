@@ -1029,6 +1029,11 @@ class Checker:
         a0 = ts[0] if ts else None
         sub = english(args[0], False) if args else ""
         num_msg = lambda: f'"{english(e)}" needs a number, but "{sub}" is {words(a0)}.'
+        if n in ("link_nonce", "account_link_origin"):
+            return TEXT
+        if n in ("link_digest", "link_stage"):
+            self.eq(a0, TEXT, "An account link token is text.")
+            return TEXT
         if n in ("buffer_new", "buffer_get", "buffer_slice", "buffer_set"):
             self.has_buffers = True
             for i, t in enumerate(ts):

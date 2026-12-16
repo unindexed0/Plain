@@ -3,6 +3,7 @@
  * makes with hashlib.pbkdf2_hmac, so either one can check a hash the other made. */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #if defined(__wasi__)
 #include <unistd.h>
@@ -225,4 +226,37 @@ int32_t pl_password_check(const char *password, const char *stored) {
     uint8_t diff = 0;
     for (int i = 0; i < 32; i++) diff |= got[i] ^ want[i];   /* the same time for any difference */
     return diff == 0;
+}
+
+/* Account links are bearer secrets, never ordinary 30-bit random IDs. */
+char *pl_link_nonce(void) {
+    unsigned char bytes[32];
+    pl_random_bytes(bytes, sizeof bytes);
+    char *result = pl_alloc_text(65);
+    hex(bytes, sizeof bytes, result);
+    return result;
+}
+
+char *pl_link_digest(const char *token) {
+    if (strlen(token) != 64 || strspn(token, "0123456789abcdef") != 64) return "";
+    static const char domain[] = "Plain account links v1";
+    char *digest = pl_alloc_text(65);
+    pl_hmac_sha256_hex(domain, sizeof domain - 1, token, 64, digest);
+    return digest;
+}
+
+const char *pl_account_link_origin(void) {
+    const char *s = getenv("PLAIN_PUBLIC_ORIGIN");
+    if (s && !strncmp(s, "https://", 8)) {
+        const char *p = s + 8;
+        size_t host = strspn(p, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-");
+        p += host;
+        if (*p == ':') {
+            size_t digits = strspn(++p, "0123456789");
+            if (!digits || digits > 5) host = 0;
+            p += digits;
+        }
+        if (host && !*p) return s;
+    }
+    pl_fail_kind("email", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin for account links.");
 }

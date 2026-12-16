@@ -1949,6 +1949,11 @@ impl Checker {
             Rc::new(move |c| format!("\"{}\" needs text, but \"{}\" is {}.", en(&e), sub, c.words(&a0, false)))
         };
         match n {
+            "link_nonce" | "account_link_origin" => Ok(text_t()),
+            "link_digest" | "link_stage" => {
+                self.eq(&a0, &text_t(), m("An account link token is text."))?;
+                Ok(text_t())
+            }
             "buffer_new" | "buffer_get" | "buffer_slice" | "buffer_set" => {
                 self.has_buffers = true;
                 for (i, t) in ts.iter().enumerate() {

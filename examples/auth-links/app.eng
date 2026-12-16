@@ -1,0 +1,9 @@
+the app has accounts with email links.
+on the "Home" screen
+  show a heading "Welcome".
+  show a link "Sign in" to the "Sign in" screen.
+that's all.
+only someone signed in can open the "Private" screen.
+on the "Private" screen
+  show a heading "Protected notes".
+that's all.

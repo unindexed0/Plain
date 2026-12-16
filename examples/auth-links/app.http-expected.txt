@@ -1,0 +1,6 @@
+An unconfirmed registration cannot sign in or open Private.
+Email links sends a confirmation message to the eligible recipient.
+Opening the confirmation URL stages it. The confirmation form sets the first password.
+Sign-in with that password can open Private.
+Email links sends a separate recovery message. The recovery form sets a new password and revokes the old session.
+An expired, previously used or wrong-purpose link does not confirm an account or change a password.

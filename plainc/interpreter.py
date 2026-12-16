@@ -816,6 +816,17 @@ class Interpreter:
             if self.public_origin and not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", self.public_origin):
                 self.fail_as("https", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin.")
             return 0
+        if n == "link_nonce":
+            return secrets.token_hex(32)
+        if n in ("link_digest", "link_stage"):
+            if n == "link_stage":
+                self.ctx["account_link_referrer"] = True
+            return hmac.new(b"Plain account links v1", a.encode(), hashlib.sha256).hexdigest() if re.fullmatch(r"[0-9a-f]{64}", a) else ""
+        if n == "account_link_origin":
+            origin = os.environ.get("PLAIN_PUBLIC_ORIGIN", "")
+            if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?", origin):
+                self.fail_as("email", "PLAIN_PUBLIC_ORIGIN must be an HTTPS origin for account links.")
+            return origin
         if n == "signin_allowed":
             return self.signin_allowed(a)
         if n == "signin_result":
@@ -1756,6 +1767,7 @@ class Interpreter:
                     ops.request(method, self.path, status, time.monotonic() - now, interp.ctx.get("rule_line", 0))
                     headers = [(k, v) for k, v in headers if k not in ("Cache-Control", "X-Content-Type-Options")]
                     nonce, token = interp.ctx["nonce"], interp.csrf()
+                    account_link_referrer = interp.ctx.get("account_link_referrer", False)
                     if path:
                         interp.save(path)
                     live = interp.ctx.get("live")
@@ -1766,7 +1778,7 @@ class Interpreter:
                 self.send_response(status)
                 for k, v in headers:
                     self.send_header(k, v)
-                for k, v in interp.security_headers(nonce):
+                for k, v in interp.security_headers(nonce, account_link_referrer):
                     self.send_header(k, v)
                 if tls:
                     self.send_header("Strict-Transport-Security", "max-age=31536000")
@@ -2036,11 +2048,11 @@ class Interpreter:
         return ok
 
     @staticmethod
-    def security_headers(nonce):
+    def security_headers(nonce, account_link_referrer=False):
         return [
             ("Cache-Control", "no-store"),
             ("X-Content-Type-Options", "nosniff"),
-            ("Referrer-Policy", "strict-origin-when-cross-origin"),
+            ("Referrer-Policy", "no-referrer" if account_link_referrer else "strict-origin-when-cross-origin"),
             ("X-Frame-Options", "DENY"),
             ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
             ("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'self'; "

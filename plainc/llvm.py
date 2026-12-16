@@ -862,6 +862,11 @@ class Gen:
         ts = [self.T(a) for a in e.args]
         vs = [self.expr(a, n != "length") for a in e.args]
         a, at = (vs[0], ts[0]) if vs else (None, None)
+        if n in ("link_nonce", "link_digest", "link_stage", "account_link_origin"):
+            name = "pl_" + n
+            arg = "ptr" if n in ("link_digest", "link_stage") else ""
+            self.cdecls[name] = f"declare ptr @{name}({arg})"
+            return self.call("ptr", name, f"ptr {a}" if arg else "")
         if n in ("buffer_new", "buffer_get", "buffer_set", "buffer_slice"):
             actual = ", ".join(f"{llt(tp)} {v}" for tp, v in zip(ts, vs))
             return self.call(llt(t), "pl_" + n, actual)

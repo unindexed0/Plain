@@ -106,7 +106,7 @@ def ink_for(hex6):
 def new_app():
     return {"name": "", "theme": "light", "accent": "#3b82f6", "ink": "#ffffff", "style": "", "nav": [], "line": 0,
             "wide": False, "tables": 0, "badges": {}, "cards": "", "layout": "", "corners": "", "font": "", "nav icons": {},
-            "keeps": {}, "stored": {}, "accounts": None, "only": []}
+            "keeps": {}, "stored": {}, "accounts": None, "email links": False, "only": []}
 
 
 def heading_of(words):
@@ -227,6 +227,9 @@ def app_sentence(p, toks):
             rest = rest[:at]
         if accounts:                       # the app has accounts with the roles "admin" and "member"
             how = 'Write it like: the app has accounts, or: the app has accounts with the roles "admin" and "member".'
+            email_links = len(rest) >= 4 and all(is_word(t, word) for t, word in zip(rest[1:4], ("with", "email", "links")))
+            if email_links:
+                rest = rest[:1] + rest[4:]
             roles = []
             if len(rest) > 1:
                 if len(rest) < 4 or not is_word(rest[1], "with") or not is_word(rest[2], "roles", "role"):
@@ -240,6 +243,7 @@ def app_sentence(p, toks):
             if app["accounts"] is not None:
                 p.err("The app has accounts once: keep one of these sentences.")
             app["accounts"] = roles or ["member"]
+            app["email links"] = email_links
             rest = rest[:1]
         for part in split_top(rest, ("COMMA", "AND")):
             if not part or any(t.kind != "WORD" or t.value.startswith(USER) for t in part):
@@ -1025,6 +1029,25 @@ def lower(root, p):
         raise EngError(msg, node.line, node.file)
 
     owned_declarations = [s for s in root if isinstance(s, Eval) and is_app_marker(s.expr, "app_owned")]
+    if app["email links"]:
+        from .core import Persist
+        marker = next((s for s in root if isinstance(s, Eval) and is_app_marker(s.expr,"app_keeps")), root[0])
+        if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1":
+            fail("Email links cannot be combined with the OIDC preview.",marker)
+        if owned_declarations:
+            fail("Email links cannot be combined with owned or workspace records.",owned_declarations[0])
+        room = next((s for s in root if isinstance(s, Eval) and is_app_marker(s.expr, "app_socket")), None)
+        if room is not None:
+            fail("Email links cannot be combined with WebSocket rooms.", room)
+        if app["stored"] or any(isinstance(s,Persist) for s in walk_stmts(root)):
+            fail("Email links currently require an in-memory app without stored lists.",marker)
+        identity = {USER+name for name in ("email","role","authversion","stagedconfirmation","stagedreset")}
+        for st in walk_stmts(root):
+            if getattr(st,"file","") == "accounts.eng" or isinstance(st,Eval) and is_app_marker(st.expr,"app_keeps"):
+                continue
+            if any(isinstance(x,Var) and (x.scope=="global" and x.name=="accounts" or x.name in identity)
+                   for e in stmt_exprs(st) for x in walk_expr(e)):
+                fail("Use account guards; email links reserve account and session identity state.",st)
     if len(owned_declarations) > 1:
         fail("Declare at most one owned record collection per app.", owned_declarations[1])
     if owned_declarations:
@@ -1299,9 +1322,13 @@ def lower(root, p):
         p.globals.setdefault("__account", "account")
         acct, seen = p.make_var("__account"), var("__account seen", "their account seen")
         found = [Assign(role(), Field(acct, "role", "role")), Assign(seen, Num(1))]
+        matches = Cmp("==", Field(acct, "email", "email"), email())
+        if app["email links"]:
+            matches = Logic("and", [matches, Cmp("==", Field(acct, "email_verified", "email verified"), Num(1)),
+                Cmp("==", Field(acct, "login_revision", "login revision"), var("authversion", "their authversion"))])
         out = [Assign(seen, Num(0)),
                If(Cmp("!=", email(), Text("")),
-                  [ForEach(acct, p.make_var("accounts"), [If(Cmp("==", Field(acct, "email", "email"), email()), found)])]),
+                  [ForEach(acct, p.make_var("accounts"), [If(matches, found)])]),
                If(Cmp("==", seen, Num(0)), [Assign(email(), Text("")), Assign(role(), Text(""))])]
         if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1":
             out = [If(Builtin("oidc_current", []), [], out)]

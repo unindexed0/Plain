@@ -770,3 +770,11 @@ See [the shared app preview](SHARED-POSTGRESQL-APP.md). Do not use it as an arbi
 
 For bounded existing-table views use an authored database page (DATABASE-PAGES.md).
 Carry the last sort value and unique _id together.
+### Account email links
+
+On HTTPS opt in using `the app has accounts with email links.` and configure the trusted
+`PLAIN_PUBLIC_ORIGIN`, `SMTP_URL` and `SMTP_FROM`. Use the generated Email links screen.
+Confirmation links last 24 hours, reset links 15 minutes, and opening a link only stages it.
+The confirmation form chooses the initial password, never the signup requester. This opt-in uses only in-memory accounts; do not mix it with persistence, OIDC, owned/workspace records, or WebSocket rooms.
+The CSRF-protected confirmation/password tap consumes the purpose-bound link. Never log bearer
+tokens or attach a real mailbox during tests. Keep ordinary accounts unchanged unless opting in.

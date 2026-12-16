@@ -147,6 +147,7 @@ typedef struct {
     const char *submitted_token;
     const char *visitor_zone;
     int reading_form;
+    int account_link_referrer;
     Upload uploads[64];
     int upload_count, bad_upload, oidc_response;
     char **keys, **vals;         /* form fields, from the query, the body and the path */
@@ -1073,6 +1074,12 @@ static const char api_json_type[] = "application/json; charset=utf-8";
 static int ws_oidc_configured(void);
 #include "websocket_room.h"
 
+char *pl_link_digest(const char *token);
+char *pl_link_stage(const char *token) {
+    if (rq) rq->account_link_referrer = 1;
+    return pl_link_digest(token);
+}
+
 static void respond(void) {
     if (client < 0) return;
     const char *body = page.p ? page.p : "";
@@ -1089,7 +1096,7 @@ static void respond(void) {
     snprintf(line, sizeof line, "HTTP/1.1 %d %s\r\n", status, reason);
     buf_puts(&h, line);
     buf_puts(&h, "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n");
-    buf_puts(&h, rq->oidc_response ? "Referrer-Policy: no-referrer\r\n" :
+    buf_puts(&h, (rq->oidc_response || rq->account_link_referrer) ? "Referrer-Policy: no-referrer\r\n" :
              "Referrer-Policy: strict-origin-when-cross-origin\r\n");
     buf_puts(&h, "X-Frame-Options: DENY\r\n"
                  "Permissions-Policy: camera=(), microphone=(), geolocation=()\r\n"
@@ -1265,6 +1272,7 @@ static int take_request(void) {
         rq->bad_upload = 0;
         rq->oidc_response = 0;
         rq->submitted_token = "";
+        rq->account_link_referrer = 0;
         rq->reading_form = 1;
         const char *media = uploads_enabled ? pl_request_header("Content-Type") : "";
         if (!strncasecmp(media, "multipart/form-data", 19)) rq->bad_upload = !parse_multipart(media);

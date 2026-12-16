@@ -1105,6 +1105,11 @@ class Parser:
                 if end <= len(toks) and all(is_word(tok, w) for tok, w in zip(toks[i + 1:end], tail)):
                     res += [(Builtin(op, [x]), j) for x, j in self.tight(toks, end)]
                     break
+        if self.file == "accounts.eng" and not res:
+            if t.value in ("linknonce", "accountlinkorigin"):
+                return [(Builtin("link_nonce" if t.value == "linknonce" else "account_link_origin", []), i + 1)]
+            if t.value in ("linkdigest", "linkstage"):
+                return [(Builtin("link_digest" if t.value == "linkdigest" else "link_stage", [x]), j) for x, j in self.tight(toks, i + 1)]
         if t.value == "new" and nxt is not None and nxt.kind == "WORD" and nxt.value in self.kinds.by_name:
             res += self.new_object(self.kinds.by_name[nxt.value], toks, i + 2)
         elif t.value == "new" and is_word(nxt, "id"):
@@ -2667,7 +2672,9 @@ def accounts_source(text):
         return None
     head = re.split(r'\bin\s+(?:the|a|an)\s+database\b', text, maxsplit=1, flags=re.IGNORECASE)[0]
     roles = re.findall(r'"((?:[^"\\]|\\.)*)"', head) or ["member"]
-    with open(ACCOUNTS_FILE, encoding="utf-8") as f:
+    linked = re.match(r'\s*the\s+app\s+has\s+accounts\s+with\s+email\s+links\b', text, re.IGNORECASE)
+    template = os.path.join(os.path.dirname(ACCOUNTS_FILE), "account_email_links.eng") if linked else ACCOUNTS_FILE
+    with open(template, encoding="utf-8") as f:
         src = f.read()
     return src.replace("{first role}", roles[0]).replace("{role}", roles[-1]).replace("{unknown}", UNKNOWN_HASH)
 

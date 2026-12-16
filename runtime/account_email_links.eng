@@ -1,0 +1,202 @@
+Note: what "the app has accounts" adds to an app, written in Plain. Both compilers read it after that sentence.
+Note: the first confirmed account gets the first role the app names, every later one the last.
+
+an account has an email, a password hash, a role, an email verified (number), a confirmation digest, a reset digest,
+  a confirmation expiry (number), a reset expiry (number) and a login revision (number).
+
+on the "Sign in" screen
+  show a heading "Sign in".
+  if their email is not ""
+    say "You are signed in as" and then their email and then ".".
+    show a button "Sign out".
+  otherwise
+    show a text box "Email" as their login, required.
+    show a password box "Password" as their password, required.
+    show a button "Sign in".
+    show a link "Create an account" to the "Sign up" screen.
+    show a link "Email links" to the "Email links" screen.
+  that's all.
+that's all.
+
+on the "Sign up" screen
+  show a heading "Create an account".
+  show a text box "Email" as their newemail, required, like "\\s*[^@\\s]+@[^@\\s]+\\.[^@\\s]+\\s*",
+    or say "Write an email like ana@example.com.".
+  show a button "Create account".
+  show a link "I have an account" to the "Sign in" screen.
+that's all.
+
+when someone taps "Sign in"
+  set their login to their login trimmed in lowercase.
+  set their email to "".
+  set their found to 0.
+  for every account in the accounts where the email of account is their login
+    set their found to 1.
+    if their password matches the password hash (the password hash of account)
+      if the email verified of account is 1
+        set their email to the email of account.
+        set their role to the role of account.
+        set their authversion to the login revision of account.
+      that's all.
+    that's all.
+  that's all.
+  Note: an email without an account takes as long as a wrong password, so the time tells nothing.
+  if their found is 0 and their password matches the password hash "{unknown}", set their found to 2.
+  if their email is "", show a popup "The email or the password is wrong.".
+  otherwise
+    start a new visit.
+    if their destination is "", set their destination to "/".
+    go to their destination.
+    set their destination to "".
+  that's all.
+that's all.
+
+when someone taps "Create account"
+  set their newemail to their newemail trimmed in lowercase.
+  if (every account in the accounts where the email of account is their newemail) is not empty
+    show a popup "There is already an account with this email: sign in.".
+  otherwise
+    add a new account with email their newemail and password hash "{unknown}" to the accounts.
+    show a popup "Account created. Request a confirmation link from Email links.".
+    go to the "Email links" screen.
+  that's all.
+that's all.
+
+when someone taps "Sign out"
+  set their email to "".
+  set their role to "".
+  set their authversion to 0.
+  start a new visit.
+  go to the "Sign in" screen.
+that's all.
+
+on the "Email links" screen
+  show a heading "Email links".
+  show a text box "Email" as their linkemail, required, from 3 to 254 letters.
+  show a button "Send confirmation".
+  show a button "Send reset".
+  show a link "Back to sign in" to the "Sign in" screen.
+that's all.
+
+to find the verificationlink of an account
+  set issued to the current time in milliseconds.
+  if (the confirmation expiry of account) is more than issued plus 86340000, give back 0.
+  set secretword to linknonce.
+  set mailtext to (accountlinkorigin, "/receive-confirmation?token=", secretword) joined together.
+  send an email to the email of account with the subject "Confirm your email" saying mailtext.
+  set the confirmation digest of account to linkdigest secretword.
+  set the confirmation expiry of account to issued plus 86400000.
+  give back 1.
+that's all.
+
+to find the recoverylink of an account
+  set issued to the current time in milliseconds.
+  if (the reset expiry of account) is more than issued plus 840000, give back 0.
+  set secretword to linknonce.
+  set mailtext to (accountlinkorigin, "/receive-reset?token=", secretword) joined together.
+  send an email to the email of account with the subject "Reset your password" saying mailtext.
+  set the reset digest of account to linkdigest secretword.
+  set the reset expiry of account to issued plus 900000.
+  give back 1.
+that's all.
+
+when someone taps "Send confirmation"
+  set their linkemail to their linkemail trimmed in lowercase.
+  try the following.
+    for every account in the accounts where the email of account is their linkemail
+      if the email verified of account is not 1, set their linkresult to the verificationlink of account.
+    that's all.
+  on error
+    set their linkresult to 0.
+  that's all.
+  show a popup "If the address is eligible, an email will arrive.".
+that's all.
+
+when someone taps "Send reset"
+  set their linkemail to their linkemail trimmed in lowercase.
+  try the following.
+    for every account in the accounts where the email of account is their linkemail
+      if the email verified of account is 1, set their linkresult to the recoverylink of account.
+    that's all.
+  on error
+    set their linkresult to 0.
+  that's all.
+  show a popup "If the address is eligible, an email will arrive.".
+that's all.
+
+on the "Receive confirmation" screen
+  set their stagedconfirmation to linkstage (the form field "token").
+  go to the "Confirm email" screen.
+that's all.
+
+on the "Receive reset" screen
+  set their stagedreset to linkstage (the form field "token").
+  go to the "Reset password" screen.
+that's all.
+
+on the "Confirm email" screen
+  show a heading "Confirm email".
+  show a password box "Choose a password" as their confirmationpassword, required, from 8 to 200 letters,
+    or say "A password has at least 8 letters.".
+  show a button "Confirm address".
+  show a link "Back to sign in" to the "Sign in" screen.
+that's all.
+
+on the "Reset password" screen
+  show a heading "Reset password".
+  show a password box "New password" as their replacement, required, from 8 to 200 letters.
+  show a button "Change password".
+  show a link "Back to sign in" to the "Sign in" screen.
+that's all.
+
+when someone taps "Confirm address"
+  set their linkresult to 0.
+  if their stagedconfirmation is not ""
+    for every account in the accounts where the confirmation digest of account is their stagedconfirmation
+      if the email verified of account is not 1 and the confirmation expiry of account is more than the current time in milliseconds
+        set the password hash of account to their confirmationpassword hashed as a password.
+        set the role of account to "{role}".
+        if (every verified in the accounts where the email verified of verified is 1) is empty
+          set the role of account to "{first role}".
+        that's all.
+        set the confirmation digest of account to "".
+        set the confirmation expiry of account to 0.
+        set the email verified of account to 1.
+        set their linkresult to 1.
+      that's all.
+    that's all.
+  that's all.
+  set their stagedconfirmation to "".
+  if their linkresult is 1
+    show a popup "Email confirmed. You can sign in.".
+  otherwise
+    show a popup "This link is invalid, used, or expired.".
+  that's all.
+  go to the "Sign in" screen.
+that's all.
+
+when someone taps "Change password"
+  set their linkresult to 0.
+  if their stagedreset is not ""
+    for every account in the accounts where the reset digest of account is their stagedreset
+      if the email verified of account is 1 and the reset expiry of account is more than the current time in milliseconds
+        set the password hash of account to their replacement hashed as a password.
+        add 1 to the login revision of account.
+        set the reset digest of account to "".
+        set the reset expiry of account to 0.
+        set their linkresult to 1.
+      that's all.
+    that's all.
+  that's all.
+  set their stagedreset to "".
+  if their linkresult is 1
+    set their email to "".
+    set their role to "".
+    set their authversion to 0.
+    start a new visit.
+    show a popup "Password changed. Sign in again.".
+  otherwise
+    show a popup "This link is invalid, used, or expired.".
+  that's all.
+  go to the "Sign in" screen.
+that's all.
