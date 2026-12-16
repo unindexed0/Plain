@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "json.h"
+#include "postgres.h"
 
 /* values: one slot per "?" in the query; descs: their type codes, separated by commas */
 static int have_sqlite;
@@ -34,6 +35,7 @@ int pl_databases_healthy(void) {
     memcpy(paths, database_paths, (size_t)n * sizeof *paths);
     pthread_mutex_unlock(&database_lock);
     for (int i = 0; i < n; i++) {
+        if (pg_selected(paths[i])) { if (!pg_healthy(paths[i])) return 0; continue; }
         sqlite3 *db = NULL;
         sqlite3_stmt *st = NULL;
         int ok = sqlite3_open_v2(paths[i], &db, 1, NULL) == SQLITE_OK;  /* SQLITE_OPEN_READONLY */
@@ -50,6 +52,11 @@ int pl_databases_healthy(void) {
 }
 
 char *pl_db_query(const char *db, const char *sql, List *values, const char *descs) {
+    if (pg_selected(nz(db))) {
+        char *rows = pg_query(db, nz(sql), values, descs);
+        track_database(db);
+        return rows;
+    }
     pthread_once(&db_once, db_start);
     if (!have_sqlite) pl_fail_kind("database", PL_NO_SQLITE);
     sqlite3 *h;
@@ -506,6 +513,11 @@ static void delete_row(Writing *w, int64_t id) {
 /* The rows of the table, as a JSON list of things in their order; "" when the table is new (the program's own
    first things are kept then). */
 char *pl_db_rows(const char *file, const char *table) {
+    if (pg_selected(nz(file))) {
+        char *rows = pg_rows(file, nz(table));
+        track_database(file);
+        return rows;
+    }
     file = nz(file), table = nz(table);
     pthread_mutex_lock(&kept_lock);
     Kept *k = kept_of(file, table);
@@ -672,6 +684,11 @@ static void writing_publish(Writing *w) {
 
 /* Write what changed in the list since it was read or written last. */
 int64_t pl_db_keep(const char *file, const char *table, const char *json) {
+    if (pg_selected(nz(file))) {
+        int64_t result = pg_keep(file, nz(table), nz(json));
+        track_database(file);
+        return result;
+    }
     file = nz(file), table = nz(table);
     pthread_mutex_lock(&kept_lock);
     Kept *k = kept_of(file, table);
@@ -711,6 +728,7 @@ int64_t pl_db_keep(const char *file, const char *table, const char *json) {
 void pl_db_keep_pair(const char *file, const char *first, const char *first_json,
                      const char *second, const char *second_json) {
     file=nz(file); first=nz(first); second=nz(second);
+    if (pg_selected(file)) pl_fail_kind("database", "Paired kept writes require SQLite.");
     if (active_cap || !*file || !strcmp(file,":memory:") || same_column(first,second))
         pl_fail_kind("database","One SQLite change needs a persistent database and two distinct kept tables.");
     pthread_mutex_lock(&kept_lock);

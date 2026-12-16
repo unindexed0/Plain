@@ -81,6 +81,11 @@ class Operations:
 
 def databases_healthy(paths):
     for path in paths:
+        if str(path).startswith(("postgresql://", "postgres://")):
+            from .postgres import healthy
+            if not healthy(str(path)):
+                return False
+            continue
         try:
             db = sqlite3.connect(Path(path).absolute().as_uri() + "?mode=ro", uri=True, timeout=0.1)
             try:

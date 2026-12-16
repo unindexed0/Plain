@@ -25,7 +25,7 @@ impl NestedCancel {
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 27] = [
+pub const RUNTIME: [(&str, &str); 28] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
     ("wasm/sjlj.c", include_str!("../../runtime/wasm/sjlj.c")),
@@ -35,6 +35,7 @@ pub const RUNTIME: [(&str, &str); 27] = [
     ("web.c", include_str!("../../runtime/web.c")),
     ("rest_api.h", include_str!("../../runtime/rest_api.h")),
     ("db.c", include_str!("../../runtime/db.c")),
+    ("postgres.h", include_str!("../../runtime/postgres.h")),
     ("db_migrations.h", include_str!("../../runtime/db_migrations.h")),
     ("core.c", include_str!("../../runtime/core.c")),
     ("debug.c", include_str!("../../runtime/debug.c")),

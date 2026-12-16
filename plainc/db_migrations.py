@@ -47,6 +47,8 @@ def apply_columns(con, table, columns):
 def preview(specs):
     plans = []
     for file, table, declared in specs:
+        if file.startswith(("postgresql://", "postgres://")):
+            raise ValueError("Migration preview requires SQLite")
         path = Path(file)
         if not file or file == ":memory:" or file.startswith("file:"):
             raise ValueError("Migration preview needs a regular database pathname.")

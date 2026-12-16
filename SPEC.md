@@ -1179,7 +1179,9 @@ Screens and taps:
   (the old rows read it as empty: `""`, `0`, nothing); a field the kind loses keeps its column and values. Texts and
   numbers are kept as SQLite values; yes/no, lists and things inside things as JSON. Two columns are the table's own:
   `_id` and `_order` (the shard's place in the list). Other programs can read the table with SQL; `remember everything`
-  leaves these lists to the database.
+  leaves these lists to the database. The same declaration with a
+  [PostgreSQL URI](POSTGRESQL.md) stores an ordered JSONB row per collection
+  entry instead of SQLite field columns.
 - `the app has accounts.` (or `the app has accounts with the roles "admin" and "member".`, and `in the database
   "app.db"` at the end to keep them there) gives the app accounts: people sign up with an email and a password and sign
   in and out. It adds what `runtime/accounts.eng` says, which is Plain too: a kind `account` (an email, a password hash
@@ -1515,8 +1517,11 @@ run the query "select id, text from notes where id = ?" on "notes.db" with id an
 set found to rows as a list of notes.
 ```
 
-- This works with SQLite; the database file is made by the first query.
-- Values go only in place of `?`, with `with a, b and c`, never by gluing text, so SQL injection is not possible. Values can be numbers, text, yes/no and money (money is written as a decimal number).
+- Ordinary filenames use SQLite; the database file is made by the first query.
+  A `postgresql://` or `postgres://` URI instead selects PostgreSQL via libpq.
+  Use numbered `$1`, `$2`, ... parameters for PostgreSQL. See
+  [PostgreSQL queries and collections](POSTGRESQL.md) for value mappings and storage.
+- Pass data through `with a, b and c`, never by gluing text into SQL. SQLite placeholders are `?`; PostgreSQL placeholders are numbered. Values can be numbers, text, yes/no and money (money is written as a decimal number).
 - The answer is JSON text: a list of rows, each row an object `{"column": value}`. It reads straight into your kinds: `rows as a list of notes`.
 - A database error is a runtime error of kind `database`: `The database said: no such table: x.`
 

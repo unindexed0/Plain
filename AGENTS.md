@@ -679,3 +679,7 @@ For the [local durable queue preview](DURABLE-QUEUE-PREVIEW.md), keep compiled h
 For old app databases, use migration-preview FILE before exercising the
 managed write path. Do not edit the reserved migration journal; failed
 writes roll back both their added columns and version receipts.
+
+For PostgreSQL queries and app collections, use a PostgreSQL URI and numbered SQL
+parameters bound by `with`. Keep credentials in libpq configuration, not Plain
+source. PostgreSQL collections use ordered JSONB rows. See [POSTGRESQL.md](POSTGRESQL.md).
