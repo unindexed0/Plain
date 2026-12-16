@@ -28,6 +28,12 @@ class Lexicon:
             for form in forms:
                 self.phrases[tuple(form.split())] = kw
         self.max_phrase = max(len(p) for p in self.phrases)
+        # Only lengths with a matching first word can produce a synonym.
+        lengths = {}
+        for phrase in self.phrases:
+            if phrase:
+                lengths.setdefault(phrase[0], set()).add(len(phrase))
+        self.phrase_lengths = {word: tuple(sorted(sizes, reverse=True)) for word, sizes in lengths.items()}
         self.phrase_starts = {p[:2] for p in self.phrases if len(p) > 1}
         self.print_forms = {p[0] for p, kw in self.phrases.items() if kw in ("PRINT", "REPLY") and len(p) == 1}
         self.single_forms = sorted(p[0] for p in self.phrases if len(p) == 1)
@@ -363,7 +369,9 @@ def apply_lexicon(toks, lx):
             continue
         if t.kind == "WORD":
             matched = False
-            for n in range(min(lx.max_phrase, len(toks) - i), 0, -1):
+            for n in lx.phrase_lengths.get(t.value, ()):
+                if n > len(toks) - i:
+                    continue
                 window = toks[i:i + n]
                 if all(w.kind == "WORD" for w in window):
                     key = tuple(w.value for w in window)
