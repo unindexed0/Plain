@@ -1120,6 +1120,8 @@ class Gen:
             return self.call("ptr", "pl_ratio_decimals", f"ptr {a}, i64 {vs[1]}")
         if n == "decimals":
             return self.call("ptr", "pl_decimals", f"double {self.conv(a, at, FLOAT)}, i64 {vs[1]}")
+        if n == "api_resource":
+            return a
         if n in ("to_json", "api_data"):
             return self.call("ptr", "pl_to_json", f"i64 {self.to_slot(a, at)}, ptr {self.desc(at)}")
         if n == "api_schema":

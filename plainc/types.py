@@ -1182,6 +1182,8 @@ class Checker:
                     self.fail(f'{words(c).capitalize()} can\'t be turned into a number.')
             self.when_known(a0, decide)
             return INT if n == "to_int" else FLOAT
+        if n == "api_resource":
+            return TEXT
         if n in ("to_text", "to_json", "api_data"):
             self.rounded(a0)
             return TEXT

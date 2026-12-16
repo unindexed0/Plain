@@ -5041,6 +5041,10 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
             continue;
         }
         let at = |k| Rc::new(Stmt { line: rule.line, file: rule.file.clone(), authored_if: None, k });
+        // Generated REST uses a strict header and its own JSON error.
+        if matches!(args.as_slice(), [_,_,marker] if matches!(&marker.k, Ex::Text(s) if s=="rest-header-token")) {
+            continue;
+        }
         let signed = args.len() == 4;
         let condition = if signed { builtin("web_signature", args[2..].to_vec()) } else { builtin("web_csrf", vec![]) };
         let problem = if signed { "Invalid request signature." } else { "The form token is missing or invalid." };
@@ -5662,6 +5666,22 @@ impl<'a> Parser<'a> {
         let n = toks.len();
         let k: Vec<&str> = toks.iter().map(|t| t.kind.as_str()).collect();
         let w = |i: usize, words: &[&str]| -> bool { i < n && toks[i].is_word(words) };
+        if w(0, &["app"]) && w(1, &["serves"]) {
+            if !matches!(n, 5 | 7) || k[2] != "STR"
+                || toks[3].value != "as" || toks[4].value != "resource"
+                || (n == 7 && (toks[5].value != "for" || k[6] != "STR" || toks[6].value.is_empty()))
+            {
+                return self.err("Write it like: the app serves \"/api/order\" as a resource.");
+            }
+            let path = &toks[2].value;
+            if !path.strip_prefix("/api/").is_some_and(|tail| tail.split('/').all(|part| {
+                !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+            })) {
+                return self.err("An app API address starts with /api/ and uses letters, digits, dashes and underscores in each part.");
+            }
+            let role = if n == 7 { toks[6].value.as_str() } else { "" };
+            return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_rest", vec![text(path), text(role)]))))));
+        }
         if w(0, &["app"]) && w(1, &["answers"]) {
             if n < 6 || k[2] != "STR" || !w(3, &["with"]) || k[n - 1] != "ASJSON" {
                 return self.err("Write it like: the app answers \"/api/shards\" with the shards as json.");
@@ -6633,7 +6653,7 @@ impl<'a> Parser<'a> {
                     onlys.push(s.clone());
                     continue;
                 }
-                if app_marker(e, "app_api").is_some() {
+                if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() {
                     apis.push(s.clone());
                     continue;
                 }
@@ -6663,7 +6683,7 @@ impl<'a> Parser<'a> {
                 if app_marker(e, "app_only").is_some() {
                     return Err(fail("Who can open a screen or tap a button is said once for the whole app, outside screens, taps and commands: only someone signed in can open the \"Today\" screen.".into(), &st));
                 }
-                if app_marker(e, "app_api").is_some() {
+                if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() {
                     return Err(fail("An app API is declared outside screens, taps and commands.".into(), &st));
                 }
             }
@@ -7793,23 +7813,26 @@ impl<'a> Parser<'a> {
         if apis.is_empty() {
             return Ok(out);
         }
-        let mut paths: Vec<String> = out.iter().filter_map(|s| {
+        let mut paths: Vec<(String, String)> = out.iter().filter_map(|s| {
             let St::Handler { cond, .. } = &s.k else { return None };
             let args = app_marker(cond, "web_is")?;
-            (text_value(&args[0]) == "GET").then(|| text_value(&args[1]))
+            Some((text_value(&args[0]), text_value(&args[1])))
         }).collect();
-        let mut api_route = |path: &str, body: Vec<S>, source: &S| -> Res<()> {
+        let mut api_route = |method: &str, path: &str, body: Vec<S>, source: &S, rest: bool| -> Res<()> {
             let path_parts: Vec<&str> = path.trim_matches('/').split('/').collect();
-            if paths.iter().any(|known| {
+            if paths.iter().any(|(m, known)| {
+                if m != method && m != "*" { return false; }
                 let parts: Vec<&str> = known.trim_matches('/').split('/').collect();
                 parts.len() == path_parts.len() && parts.iter().zip(&path_parts).all(|(a, b)| {
                     a == b || (a.len() > 2 && a.starts_with('{') && a.ends_with('}'))
                 })
             }) {
-                return Err(fail(format!("The app API address \"{}\" already has a GET rule.", path), source));
+                return Err(fail(format!("The app API address \"{}\" already has a {} rule.", path, method), source));
             }
-            paths.push(path.to_owned());
-            let cond = builtin("web_is", vec![text("GET"), text(path)]);
+            paths.push((method.to_owned(), path.to_owned()));
+            let mut args = vec![text(method), text(path)];
+            if rest { args.push(text("rest-header-token")); }
+            let cond = builtin("web_is", args);
             out.push(at(St::Handler { cond, body: RefCell::new(body) }, source));
             Ok(())
         };
@@ -7817,6 +7840,41 @@ impl<'a> Parser<'a> {
         let mut links = String::new();
         for s in &apis {
             let St::Eval(e) = &s.k else { unreachable!() };
+            if let Some(args) = app_marker(e, "app_rest") {
+                let path = text_value(&args[0]);
+                let role = text_value(&args[1]);
+                let accounts = self.app.as_ref().unwrap().accounts.is_some();
+                if !role.is_empty() && !accounts {
+                    return Err(fail("A resource role needs an app with accounts.".into(), s));
+                }
+                if !role.is_empty() && !self.app.as_ref().unwrap().accounts.as_ref().unwrap().contains(&role) {
+                    return Err(fail(format!("The resource role \"{role}\" is not declared by the app."),s));
+                }
+                let current = self.app_var(&format!("__rest {path}"), &format!("their resource at {path}"));
+                let access = if !role.is_empty() { format!("role: {role}") }
+                    else if accounts { "signed-in".into() } else { "session".into() };
+                for method in ["GET", "POST", "PUT", "PATCH", "DELETE", "*"] {
+                    let data = piece("rest resource", vec![current.clone(),
+                        builtin("api_resource", vec![text(&path), text(&access)])]);
+                    let action = if matches!(method, "GET" | "*") { St::Eval(data) }
+                        else { St::Assign { target: current.clone(), expr: data } };
+                    let mut ops = vec![at(action, s)];
+                    if accounts {
+                        let roles = if role.is_empty() { vec![] } else { vec![role.clone()] };
+                        let cond = allowed(self, &roles);
+                        let deny = at(St::Eval(piece("rest denied", vec![])), s);
+                        let mut auth = self.account_refresh(s);
+                        auth.push(at(St::If { cond, then: body(ops),
+                            else_: RefCell::new(Some(vec![deny])) }, s));
+                        ops = auth;
+                    }
+                    api_route(method, &path, ops, s, true)?;
+                    if method != "*" {
+                        links.push_str(&format!("<li>{method} <a href=\"{path}\">{path}</a></li>"));
+                    }
+                }
+                continue;
+            }
             let args = app_marker(e, "app_api").unwrap();
             let path = text_value(&args[0]);
             let value = &args[1];
@@ -7837,13 +7895,13 @@ impl<'a> Parser<'a> {
             }
             let data = builtin("api_data", vec![value.clone(), args[0].clone()]);
             first.push(reply(piece("api json", vec![data]), s));
-            api_route(&path, first, s)?;
+            api_route("GET", &path, first, s, false)?;
             links.push_str(&format!("<li>GET <a href=\"{0}\">{0}</a></li>", path));
         }
         let docs = format!("<!DOCTYPE html><html lang=\"en\"><meta charset=\"utf-8\"><title>API</title><h1>API</h1><ul>{}</ul><p><a href=\"/openapi.json\">OpenAPI document</a></p></html>", links);
         let source = &apis[0];
-        api_route("/api", vec![reply(text(&docs), source)], source)?;
-        api_route("/openapi.json", vec![reply(piece("api json", vec![builtin("api_schema", vec![])]), source)], source)?;
+        api_route("GET", "/api", vec![reply(text(&docs), source)], source, false)?;
+        api_route("GET", "/openapi.json", vec![reply(piece("api json", vec![builtin("api_schema", vec![])]), source)], source, false)?;
         Ok(out)
     }
 

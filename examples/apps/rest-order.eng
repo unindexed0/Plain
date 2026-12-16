@@ -1,0 +1,7 @@
+The app is called "Orders".
+
+On the "Home" screen
+  show a heading "Orders".
+That's all.
+
+The app serves "/api/order" as a resource.

@@ -2253,6 +2253,7 @@ impl Checker {
                 )?;
                 Ok(if n == "to_int" { int() } else { float() })
             }
+            "api_resource" => Ok(text_t()),
             "to_text" | "to_json" | "api_data" => {
                 self.rounded(a0)?;
                 Ok(text_t())

@@ -117,7 +117,7 @@ typedef struct {
     int upload_count, bad_upload;
     char **keys, **vals;         /* form fields, from the query, the body and the path */
     size_t file_len;
-    const char *forced_type;
+    const char *forced_type, *allow;
 } Request;
 static _Thread_local Request *rq;   /* in uncollectable memory: the collector does not look into thread-local memory */
 #define client (rq->client)
@@ -1038,9 +1038,10 @@ static const char api_json_type[] = "application/json; charset=utf-8";
 static void respond(void) {
     if (client < 0) return;
     const char *body = page.p ? page.p : "";
-    const char *reason = status == 200 ? "OK" : status == 202 ? "Accepted" : status == 204 ? "No Content" :
+    const char *reason = status == 200 ? "OK" : status == 201 ? "Created" : status == 202 ? "Accepted" : status == 204 ? "No Content" :
                          status == 303 ? "See Other" : status == 304 ? "Not Modified" : status == 404 ? "Not Found" :
-                         status == 400 ? "Bad Request" : status == 403 ? "Forbidden" :
+                         status == 400 ? "Bad Request" : status == 403 ? "Forbidden" : status == 405 ? "Method Not Allowed" :
+                         status == 409 ? "Conflict" : status == 413 ? "Content Too Large" : status == 415 ? "Unsupported Media Type" :
                          status == 500 ? "Internal Server Error" : status == 503 ? "Service Unavailable" : "Response";
     Answer *w = GC_MALLOC_UNCOLLECTABLE(sizeof *w);
     w->fd = client;
@@ -1066,11 +1067,13 @@ static void respond(void) {
         buf_puts(&h, cookie);
         buf_puts(&h, rq->ssl ? "; Path=/; HttpOnly; SameSite=Lax; Secure\r\n" : "; Path=/; HttpOnly; SameSite=Lax\r\n");
     }
-    if (status == 303) {
+    if (rq->allow) { buf_puts(&h, "Allow: "); buf_puts(&h, rq->allow); buf_puts(&h, "\r\n"); }
+    if (status == 303 || (status == 201 && location)) {
         buf_puts(&h, "Location: ");
         buf_puts(&h, location);
         buf_puts(&h, "\r\n");
-    } else {
+    }
+    if (status != 303) {
         buf_puts(&h, "Content-Type: ");
         buf_puts(&h, forced_type ? forced_type : status != 500 ? content_type(body) : "text/plain; charset=utf-8");
         buf_puts(&h, "\r\n");
@@ -1243,6 +1246,7 @@ static int take_request(void) {
         if (page.p) page.p[0] = 0;
         replies = 0, status = 200, handled = 0, location = NULL, forced_type = NULL;
         rq->live = 0;
+        rq->allow = NULL;
         file_body = NULL, file_len = 0;
         rq->stripe = (int)((unsigned long long)id % 64);
         return 1;
@@ -1460,7 +1464,7 @@ void pl_web_serve(void (*the_rules)(void)) {
 
 /* when someone opens "/notes/{id}" */
 int32_t pl_web_is(const char *m, const char *pattern) {
-    if (strcmp(m, method)) return 0;
+    if (strcmp(m, method) && strcmp(m, "*")) return 0;
     const char *p = pattern, *x = path;
     while (*p == '/') p++;
     while (*x == '/') x++;
@@ -2371,10 +2375,14 @@ static void chart(Buf *b, const char *kind, List *l) {
     else pie_chart(b, ps, n);
 }
 
+#include "rest_api.h"
+
 char *pl_app_piece(const char *kind, List *l) {
     Buf b = {0};
     buf_puts(&b, "");
     kind = nz(kind);
+    if (!strcmp(kind, "rest resource")) return rest_resource((char*)part(l, 0), part(l, 1));
+    if (!strcmp(kind, "rest denied")) { rest_reply(403,"{\"error\":\"Forbidden\"}");return pl_strdup(""); }
     if (!strcmp(kind, "api json")) {
         forced_type = api_json_type;
         const char *data = part(l, 0);

@@ -2928,6 +2928,10 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False, *, auth
         root = lower_app(root, p)
     for rule in root:
         if not as_written and isinstance(rule, Handler) and is_web_rule(rule) and rule.cond.args[0].value == "POST":
+            # A generated REST handler validates its session header and writes its
+            # own JSON error; never use the form-token fallback on that route.
+            if len(rule.cond.args) == 3 and isinstance(rule.cond.args[2], Text) and rule.cond.args[2].value == "rest-header-token":
+                continue
             signed = len(rule.cond.args) == 4
             condition = Builtin("web_signature", rule.cond.args[2:]) if signed else Builtin("web_csrf", [])
             rule.cond.args = rule.cond.args[:2]

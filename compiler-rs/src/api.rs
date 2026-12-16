@@ -38,6 +38,43 @@ fn response(description: &str, content: Value) -> Value {
     json!({"description": description, "content": {"application/json": {"schema": content}}})
 }
 
+fn resource(access: &str) -> Value {
+    let obj = json!({"type": "object", "additionalProperties": true});
+    let err = json!({"type": "object", "properties": {"error": {"type": "string"}}, "required": ["error"]});
+    let mut ops = Map::new();
+    let get_errors: &[&str] = if access=="session" { &["404"] } else { &["403", "404"] };
+    for (method, code, errors) in [
+        ("get", "200", get_errors),
+        ("post", "201", &["400", "403", "409", "413", "415"]),
+        ("put", "200", &["400", "403", "404", "413", "415"]),
+        ("patch", "200", &["400", "403", "404", "413", "415"]),
+        ("delete", "204", &["403", "404"]),
+    ] {
+        let mut good = if code == "204" { json!({"description": "Deleted."}) }
+            else { response(if code == "201" { "Created." } else { "The resource." }, obj.clone()) };
+        if code == "201" { good["headers"] = json!({"Location": {"schema": {"type": "string"}}}); }
+        let mut responses = Map::new();
+        responses.insert(code.to_owned(), good);
+        for &e in errors {
+            let desc = match e {
+                "400" => "Invalid JSON object.", "403" => "Forbidden.", "404" => "The resource is missing.",
+                "409" => "The resource already exists.", "413" => "The JSON object is too large.",
+                _ => "Expected application/json.",
+            };
+            responses.insert(e.to_owned(), response(desc, err.clone()));
+        }
+        let mut op = json!({"responses": responses, "x-plain-access": access});
+        if method != "get" {
+            op["parameters"] = json!([{"name": "X-Plain-CSRF", "in": "header", "required": true, "schema": {"type": "string"}}]);
+        }
+        if matches!(method, "post" | "put" | "patch") {
+            op["requestBody"] = json!({"required": true, "content": {"application/json": {"schema": obj}}});
+        }
+        ops.insert(method.to_owned(), op);
+    }
+    Value::Object(ops)
+}
+
 pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
     let mut components = Map::new();
     let mut paths = Map::new();
@@ -47,6 +84,11 @@ pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
             walk_expr(&expr, &mut all);
             for e in all {
                 let Ex::Builtin(name, args) = &e.k else { continue };
+                if name=="api_resource" {
+                    let (Ex::Text(path),Ex::Text(access)) = (&args[0].k,&args[1].k) else { unreachable!() };
+                    if !paths.contains_key(path) { paths.insert(path.clone(),resource(access)); }
+                    continue;
+                }
                 if name != "api_data" {
                     continue;
                 }

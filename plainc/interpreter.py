@@ -770,7 +770,7 @@ class Interpreter:
         if n == "error_kind":
             return self.error_kind
         if n == "web_is":
-            if self.ctx["method"] != args[0]:
+            if args[0] != "*" and self.ctx["method"] != args[0]:
                 return False
             got = path_match(args[1], self.ctx["path"])
             if got is None:
@@ -846,6 +846,13 @@ class Interpreter:
             from .uploads import keep
             return keep(self.ctx["chat"], self.ctx["uploads"][a], args[1], args[2])
         if n == "app_piece":
+            if a == "rest resource":
+                from .rest_api import resource
+                return resource(self.ctx, *args[1], self.csrf())
+            if a == "rest denied":
+                from .rest_api import reply
+                reply(self.ctx, 403, '{"error":"Forbidden"}')
+                return ""
             if a == "api json":
                 self.ctx["json_reply"] = True
                 data = args[1][0]
@@ -928,6 +935,8 @@ class Interpreter:
             if self.T(e.args[0]).name == "Ratio":
                 return ratio_decimals(a, args[1])
             return f"{float(a):.{min(max(args[1], 0), 20)}f}"
+        if n == "api_resource":
+            return a
         if n in ("to_json", "api_data"):
             return json_text(a, self.T(e.args[0]))
         if n == "api_schema":
@@ -1541,6 +1550,10 @@ class Interpreter:
         left = int(os.environ.get("PLAIN_WEB_EXIT_AFTER", "0") or 0)
         ops = self.operations = Operations(self.out)
 
+        import json
+        rest_paths = {path.strip("/") for path, ops in json.loads(self.types.api_schema)["paths"].items()
+                      if "x-plain-access" in ops.get("get", {})}
+
         class Site(BaseHTTPRequestHandler):
             timeout = 15          # a visitor that sends nothing is let go
 
@@ -1552,6 +1565,11 @@ class Interpreter:
 
             def do_POST(self):
                 self.answer("POST")
+
+            def __getattr__(self, name):
+                if name.startswith("do_") and self.path.partition("?")[0].strip("/") in rest_paths:
+                    return lambda: self.answer(name[3:])
+                raise AttributeError(name)
 
             def answer(self, method):
                 from .uploads import MAX_BODY
@@ -1841,7 +1859,7 @@ class Interpreter:
             return 303, headers + [("Location", self.ctx["redirect"])], ""
         text = "\n".join(self.ctx["reply"])
         if self.ctx.get("json_reply"):
-            return self.ctx.get("status", 200), headers + [("Content-Type", "application/json; charset=utf-8"),
+            return self.ctx.get("status", 200), headers + self.ctx.get("rest_headers", []) + [("Content-Type", "application/json; charset=utf-8"),
                                                            ("Cache-Control", "no-store")], text
         return self.ctx.get("status", 200), headers + [("Content-Type", content_type(text))], text
 

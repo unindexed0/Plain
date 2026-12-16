@@ -1444,6 +1444,39 @@ the app answers "/api/preferences" with their preferences as json.
 - `/api` lists the endpoints. `/openapi.json` provides an OpenAPI 3.1 document with schemas derived from the
   program's types, including the fields of its kinds. `plain explain` lists each generated GET rule.
 
+#### Session JSON resources
+
+Declare each resource once at the top level of an app:
+
+    the app serves "/api/order" as a resource.
+    the app serves "/api/review" as a resource for "operator".
+
+A declaration creates one initially absent JSON object at a fixed API path for each visitor session. It
+does not create a database table or a public collection. With accounts enabled, every operation requires
+a signed-in account. An optional role requires a role declared by that app and uses the current
+account role at request time. Apps without accounts use their ordinary isolated visitor sessions. Pass
+the visitor cookie and the X-Plain-CSRF response token as a request header on every write; query and
+form fields are not accepted as tokens for resources. Existing read-only JSON reply declarations keep
+their behavior.
+
+| Method | Success | Effect |
+| --- | --- | --- |
+| GET | 200 JSON | Read the current object. |
+| POST | 201 JSON, Location | Create only when absent; an existing object returns 409. |
+| PUT | 200 JSON | Replace the full existing object. |
+| PATCH | 200 JSON | Replace or add the supplied top-level fields; omitted fields are untouched. Nested values replace as a whole; null is a value, not a deletion command. |
+| DELETE | 204, empty body | Remove the existing object. |
+
+A missing object returns 404 for GET, PUT, PATCH or DELETE. Unauthorized requests return 403;
+unsupported methods on a resource return 405 with Allow. POST, PUT and PATCH require
+application/json and a JSON object. The maximum encoded object is 65,536 bytes, with at most
+128 top-level fields and 32 levels of nesting. Malformed objects (including duplicate top-level names,
+unpaired Unicode surrogates or U+0000 strings) return 400, the wrong media type returns 415, and an
+oversized body or merged result returns 413. A refused write leaves the resource unchanged. Generated
+OpenAPI describes the methods, media types, headers and documented responses. Use a concrete path,
+not parameters or wildcards. Typed request fields, database-backed collections and generated IDs are
+not provided by this resource declaration.
+
 An app's browser supplies its IANA time zone in the `plain_tz` cookie. In a request,
 `their time zone` is that zone as text, or `"UTC"` when the cookie is missing or its zone is unavailable.
 A screen that uses the value reloads once after the browser first supplies a different zone. With scripts or

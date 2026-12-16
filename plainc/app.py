@@ -132,6 +132,15 @@ def app_sentence(p, toks):
     from .parser import is_word, strip_commas, split_top
     app = p.app
     k = [t.kind for t in toks]
+    if len(toks) >= 2 and is_word(toks[0], "app") and is_word(toks[1], "serves"):
+        if (len(toks) not in (5, 7) or k[2] != "STR" or
+                [t.value for t in toks[3:5]] != ["as", "resource"] or
+                (len(toks) == 7 and (toks[5].value != "for" or k[6] != "STR" or not toks[6].value))):
+            p.err('Write it like: the app serves "/api/order" as a resource.')
+        path = toks[2].value
+        if not re.fullmatch(r"/api(?:/[a-zA-Z0-9_-]+)+", path):
+            p.err('An app API address starts with /api/ and uses letters, digits, dashes and underscores in each part.')
+        return p.at(Eval(Builtin("app_rest", [Text(path), Text(toks[6].value if len(toks) == 7 else "")])))
     if len(toks) >= 2 and is_word(toks[0], "app") and is_word(toks[1], "answers"):
         if len(toks) < 6 or k[2] != "STR" or not is_word(toks[3], "with") or k[-1] != "ASJSON":
             p.err('Write it like: the app answers "/api/shards" with the shards as json.')
@@ -962,7 +971,7 @@ def lower(root, p):
     for s in root:
         if isinstance(s, Eval) and is_app_marker(s.expr, "app_only"):
             onlys.append(s)
-        elif isinstance(s, Eval) and is_app_marker(s.expr, "app_api"):
+        elif isinstance(s, Eval) and (is_app_marker(s.expr, "app_api") or is_app_marker(s.expr, "app_rest")):
             apis.append(s)
         elif isinstance(s, Eval) and is_app_marker(s.expr, "app_keeps"):
             for v in s.expr.args:
@@ -1001,7 +1010,7 @@ def lower(root, p):
         return out
 
     for st in walk_stmts(root):
-        if isinstance(st, Eval) and is_app_marker(st.expr, "app_api"):
+        if isinstance(st, Eval) and (is_app_marker(st.expr, "app_api") or is_app_marker(st.expr, "app_rest")):
             fail("An app API is declared outside screens, taps and commands.", st)
         if isinstance(st, Eval) and is_app_marker(st.expr, "app_keeps"):
             fail('What the app keeps is said once for the whole app, outside screens, taps and commands: '
@@ -1569,18 +1578,40 @@ def lower(root, p):
         return out
 
     from .values import path_match
-    routes = [s.cond.args[1].value for s in out if isinstance(s, Handler) and
-              is_app_marker(s.cond, "web_is") and s.cond.args[0].value == "GET"]
+    routes = [(s.cond.args[0].value, s.cond.args[1].value) for s in out if isinstance(s, Handler) and
+              is_app_marker(s.cond, "web_is")]
 
-    def api_route(path, body, src):
-        if any(path_match(route, path) is not None for route in routes):
-            fail(f'The app API address "{path}" already has a GET rule.', src)
-        routes.append(path)
-        out.append(at(Handler(Builtin("web_is", [Text("GET"), Text(path)]), body), src))
+    def api_route(path, body, src, method="GET", rest=False):
+        if any((m == method or m == "*") and path_match(route, path) is not None for m, route in routes):
+            fail(f'The app API address "{path}" already has a {method} rule.', src)
+        routes.append((method, path))
+        args = [Text(method), Text(path)]
+        if rest:
+            args.append(Text("rest-header-token"))
+        out.append(at(Handler(Builtin("web_is", args), body), src))
 
     links = []
     for s in apis:
         address, value = s.expr.args
+        if s.expr.name == "app_rest":
+            roles = [value.value] if value.value else []
+            if roles and app["accounts"] is None:
+                fail("A resource role needs an app with accounts.", s)
+            if roles and roles[0] not in app["accounts"]:
+                fail(f'The resource role "{roles[0]}" is not declared by the app.', s)
+            current = var("__rest " + address.value, "their resource at " + address.value)
+            access = "role: " + roles[0] if roles else "signed-in" if app["accounts"] is not None else "session"
+            for method in ("GET", "POST", "PUT", "PATCH", "DELETE", "*"):
+                data = piece("rest resource", [current, Builtin("api_resource", [address, Text(access)])])
+                action = at(Eval(data) if method in ("GET", "*") else Assign(current, data), s)
+                body = [action]
+                if app["accounts"] is not None:
+                    body = refresh(s) + [at(If(allowed(roles), body,
+                              [at(Eval(piece("rest denied", [])), s)]), s)]
+                api_route(address.value, body, s, method, rest=True)
+                if method != "*":
+                    links.append(f'<li>{method} <a href="{address.value}">{address.value}</a></li>')
+            continue
         if app["accounts"] is not None and value.name == "accounts":
             fail("An app API can't publish the accounts list. Make a list with just the public fields first.", s)
         if value.scope == "user" and value.name[len(USER):] in app["keeps"]:

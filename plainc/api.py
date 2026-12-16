@@ -34,11 +34,45 @@ def openapi(prog, types):
     def response(description, content):
         return {"description": description, "content": {media: {"schema": content}}}
 
+    def resource(access):
+        obj = {"type": "object", "additionalProperties": True}
+        err = {"type": "object", "properties": {"error": {"type": "string"}}, "required": ["error"]}
+        descriptions = {
+            "400": "Invalid JSON object.", "403": "Forbidden.", "404": "The resource is missing.",
+            "409": "The resource already exists.", "413": "The JSON object is too large.", "415": "Expected application/json.",
+        }
+        matrix = {
+            "get": ("200", ["404"] if access == "session" else ["403", "404"]),
+            "post": ("201", ["400", "403", "409", "413", "415"]),
+            "put": ("200", ["400", "403", "404", "413", "415"]),
+            "patch": ("200", ["400", "403", "404", "413", "415"]),
+            "delete": ("204", ["403", "404"]),
+        }
+        ops = {}
+        for method, (code, errors) in matrix.items():
+            good = {"description": "Deleted."} if code == "204" else response("Created." if code == "201" else "The resource.", obj)
+            if code == "201":
+                good["headers"] = {"Location": {"schema": {"type": "string"}}}
+            op = {"responses": {code: good, **{e: response(descriptions[e], err) for e in errors}}, "x-plain-access": access}
+            if method != "get":
+                op["parameters"] = [{"name": "X-Plain-CSRF", "in": "header", "required": True, "schema": {"type": "string"}}]
+            if method in ("post", "put", "patch"):
+                op["requestBody"] = {"required": True, "content": {media: {"schema": obj}}}
+            ops[method] = op
+        return ops
+
     paths = {}
     for st in walk_stmts(prog):
         for expr in stmt_exprs(st):
             for e in walk_expr(expr):
-                if not isinstance(e, Builtin) or e.name != "api_data":
+                if not isinstance(e, Builtin):
+                    continue
+                if e.name == "api_resource":
+                    address, access = e.args
+                    if address.value not in paths:
+                        paths[address.value] = resource(access.value)
+                    continue
+                if e.name != "api_data":
                     continue
                 value, path = e.args
                 t = types.of(value)

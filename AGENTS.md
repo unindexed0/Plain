@@ -666,3 +666,8 @@ and compiled objects rather than timing. This opt-in cannot be combined with
 the scalar, nested-cancel, channel, task-deadline, HTTP or parallel-debug previews.
 
 For the opt-in [Linux mixed fixture preview](docs/mixed-fixture-preview.md), keep each case's port, file, SQLite state, and environment separate. Keep reports in source order and do not change ordinary fixture runs.
+
+For a session-scoped untyped JSON object, write the app serves "/api/order" as a resource.
+Outside the app, clients must keep the visitor cookie and send X-Plain-CSRF on writes. Add
+for "operator" only for a declared account role. Do not treat this declaration as a public
+collection, a stored database table, typed request binding, or nested merge patch.

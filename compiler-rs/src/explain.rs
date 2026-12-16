@@ -20,7 +20,12 @@ fn handler_head(cond: &E) -> String {
     }
     if let Ex::Builtin(name, args) = &cond.k {
         if name == "web_is" && args.iter().all(|a| matches!(a.k, Ex::Text(_))) {
-            let how = if matches!(&args[0].k, Ex::Text(m) if m == "GET") { "opens" } else { "posts to" };
+            let Ex::Text(method) = &args[0].k else { unreachable!() };
+            if matches!(args.as_slice(), [_, _, marker] if matches!(&marker.k, Ex::Text(m) if m=="rest-header-token")) {
+                let how = if method=="*" { "uses another method at".into() } else { format!("sends {method} to") };
+                return format!("when someone {how} {}:", en(&args[1]));
+            }
+            let how = if method == "GET" { "opens" } else { "posts to" };
             return format!("when someone {} {}:", how, en(&args[1]));
         }
     }

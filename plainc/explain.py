@@ -21,7 +21,11 @@ def handler_head(cond):
     if isinstance(cond, Builtin) and cond.name == "every":
         return job_words(cond) + ":"
     if isinstance(cond, Builtin) and cond.name == "web_is" and all(isinstance(a, Text) for a in cond.args):
-        how = "opens" if cond.args[0].value == "GET" else "posts to"
+        method = cond.args[0].value
+        if len(cond.args) == 3 and cond.args[2].value == "rest-header-token":
+            how = "uses another method at" if method == "*" else f"sends {method} to"
+        else:
+            how = "opens" if method == "GET" else "posts to"
         return f"when someone {how} {english(cond.args[1])}:"
     return f"when someone sends a message where {english(cond)}:"
 
