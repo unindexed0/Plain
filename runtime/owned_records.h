@@ -38,9 +38,40 @@ static char *owned_form_value(char **proof) {
     }
     return value;
 }
+extern char *pl_workspace_status(const char *,const char *,const char *,const char *,
+                                 const char *,const char *,const char *,const char *) __attribute__((weak));
+typedef struct { const char *file,*ns; Map *reads; } OwnedDurable;
+static OwnedDurable owned_durable(void){
+    const char *file=getenv("PLAIN_WORKSPACE_DATABASE"),*ns=getenv("PLAIN_WORKSPACE_NAMESPACE");
+    return (OwnedDurable){file&&*file?file:NULL,ns,NULL};
+}
+static void owned_database_error(void){
+    page.n=0;
+    if(page.p)page.p[0]=0;
+    rest_reply(503,"{\"error\":\"Workspace database unavailable\"}");
+}
+static int64_t *owned_live(OwnedDurable *d,const char *api,const char *space,const char *email,
+                            const Kind *kind,int64_t *row,unsigned ks,unsigned es,const char *value){
+    if(!d||!d->file)return row;
+    if(d->file[0]!='/'||!d->ns||!owned_id(d->ns)||!pl_workspace_status)return NULL;
+    const char *got=NULL;
+    if(!value){
+        if(!d->reads)d->reads=pl_map_new(1);
+        if(pl_map_has(d->reads,row[ks]))
+            got=(const char *)(intptr_t)pl_map_get_or_new(d->reads,row[ks],"s");
+    }
+    if(!got)got=pl_workspace_status(d->file,d->ns,api,space,email,owned_text(row,ks),owned_text(row,es),value);
+    if(!got)return NULL;
+    if(!value)pl_map_set(d->reads,row[ks],(int64_t)(intptr_t)got);
+    size_t bytes=((size_t)kind->nfields+1)*sizeof(*row);
+    int64_t *copy=GC_MALLOC(bytes);
+    memcpy(copy,row,bytes);
+    copy[es]=(int64_t)(intptr_t)got;
+    return copy;
+}
 static List *owned_access(List *rows,const char *api,const char *key,const char *owner,const char *edit,
                   const char *email,const char *required,const char *role,const char *desc,
-                  const char *space_field,const char *space,int may_edit,const char *form_token) {
+                  const char *space_field,const char *space,int may_edit,const char *form_token,OwnedDurable *durable) {
     if(!*email||(*required&&strcmp(required,role))){
         rest_reply(403,"{\"error\":\"Forbidden\"}");return rows;
     }
@@ -61,7 +92,7 @@ static List *owned_access(List *rows,const char *api,const char *key,const char 
     const Kind *kind=pl_kind(desc+1);
     unsigned ks=owned_field(kind,key), os=owned_field(kind,owner), es=owned_field(kind,edit);
     unsigned ss=space_field?owned_field(kind,space_field):0;
-    if(!ks||!os||!es||(space_field&&!ss)||count>4096){
+    if(!ks||!os||!es||(space_field&&!ss)||count>(durable&&durable->file?64:4096)){
         rest_reply(500,"{\"error\":\"Invalid record collection\"}");return rows;
     }
     Map *index=pl_map_new(1);
@@ -81,7 +112,9 @@ static List *owned_access(List *rows,const char *api,const char *key,const char 
                 int64_t *row=(int64_t *)(intptr_t)rows->items[i];
                 if((ss&&strcmp(owned_text(row,ss),space))||strcmp(owned_text(row,os),email))continue;
                 if(!first)buf_puts(&result,", ");
-                first=0;pl_json_write(&result,rows->items[i],desc+1);
+                row=owned_live(durable,api,space,email,kind,row,ks,es,NULL);
+                if(!row){owned_database_error();return rows;}
+                first=0;pl_json_write(&result,(int64_t)(intptr_t)row,desc+1);
             }
             buf_putc(&result,']');rest_reply(200,result.p);
         }else{
@@ -110,6 +143,9 @@ static List *owned_access(List *rows,const char *api,const char *key,const char 
         rest_reply(404,"{\"error\":\"Not found\"}");return rows;
     }
     if(!strcmp(method,"GET")){
+        row=owned_live(durable,api,space,email,kind,row,ks,es,NULL);
+        if(!row){owned_database_error();return rows;}
+        value=(int64_t)(intptr_t)row;
         if(json) rest_reply(200,owned_json(value,desc+1));
         else{
             buf_puts(&page,"<h1>");put_html(&page,id);buf_puts(&page,"</h1><dl>");
@@ -148,7 +184,11 @@ static List *owned_access(List *rows,const char *api,const char *key,const char 
         jfree(obj);
     }else new_text=owned_form_value(NULL);
     if(!new_text||strlen(new_text)>4096){owned_bad();return rows;}
-    row[es]=(int64_t)(intptr_t)new_text;
+    if(durable&&durable->file){
+        row=owned_live(durable,api,space,email,kind,row,ks,es,new_text);
+        if(!row){owned_database_error();return rows;}
+        value=(int64_t)(intptr_t)row;
+    }else row[es]=(int64_t)(intptr_t)new_text;
     if(json)rest_reply(200,owned_json(value,desc+1));
     else{
         Buf target={0};buf_puts(&target,base);buf_putc(&target,'/');buf_puts(&target,id);
@@ -159,7 +199,7 @@ static List *owned_access(List *rows,const char *api,const char *key,const char 
 
 List *pl_owned_acl(List *rows,const char *api,const char *key,const char *owner,const char *edit,
                   const char *email,const char *required,const char *role,const char *desc) {
-    return owned_access(rows,api,key,owner,edit,email,required,role,desc,NULL,NULL,1,rq->token);
+    return owned_access(rows,api,key,owner,edit,email,required,role,desc,NULL,NULL,1,rq->token,NULL);
 }
 
 /* Authored grants were validated by the frontend. Active selection is tied to the
@@ -169,15 +209,19 @@ static char *owned_slice(const char *p,size_t n) {
     memcpy(result,p,n);result[n]=0;return result;
 }
 static int owned_version(List *rows,const char *desc,const char *field,const char *current,
-                         const char *owner,const char *email,const char *epoch,char version[65]) {
+                         const char *owner,const char *email,const char *epoch,char version[65],OwnedDurable *durable,
+                         const char *api,const char *key,const char *edit) {
     const Kind *kind=pl_kind(desc+1);
     unsigned ss=owned_field(kind,field),os=owned_field(kind,owner);
-    if(!ss||!os||pl_list_len(rows)>4096)return 0;
+    unsigned ks=owned_field(kind,key),es=owned_field(kind,edit);
+    if(!ss||!os||!ks||!es||pl_list_len(rows)>(durable&&durable->file?64:4096))return 0;
     Buf snapshot={0};
     for(int64_t i=0;i<pl_list_len(rows);i++){
         int64_t *r=(int64_t *)(intptr_t)rows->items[i];
         if(r&&!strcmp(owned_text(r,ss),current)&&!strcmp(owned_text(r,os),email)){
-            pl_json_write(&snapshot,rows->items[i],desc+1);
+            r=owned_live(durable,api,current,email,kind,r,ks,es,NULL);
+            if(!r)return 0;
+            pl_json_write(&snapshot,(int64_t)(intptr_t)r,desc+1);
             buf_putc(&snapshot,'\n');
         }
     }
@@ -275,6 +319,7 @@ List *pl_workspace_acl(List *rows,const char *api,const char *key,const char *ow
         return rows;
     }
     if(!*current){rest_reply(403,"{\"error\":\"Select a workspace\"}");return rows;}
+    OwnedDurable durable=owned_durable();
     static const char events[]="/workspace/events/";
     if(!strncmp(path,events,sizeof(events)-1)){
         if(strcmp(method,"GET")){
@@ -287,8 +332,10 @@ List *pl_workspace_acl(List *rows,const char *api,const char *key,const char *ow
             rest_reply(409,"{\"error\":\"Workspace changed\"}");return rows;
         }
         char version[65];
-        if(!owned_version(rows,desc,field,current,owner,email,epoch,version)){
-            rest_reply(500,"{\"error\":\"Invalid record collection\"}");return rows;
+        if(!owned_version(rows,desc,field,current,owner,email,epoch,version,&durable,api,key,edit)){
+            if(durable.file)owned_database_error();
+            else rest_reply(500,"{\"error\":\"Invalid record collection\"}");
+            return rows;
         }
         buf_puts(&page,"retry: 1000\n");
         if(strcmp(pl_request_header("Last-Event-ID"),version)){
@@ -307,10 +354,10 @@ List *pl_workspace_acl(List *rows,const char *api,const char *key,const char *ow
     }
     char form_token[65];
     pl_hmac_sha256_hex(rq->token,64,epoch,32,form_token);
-    List *result=owned_access(rows,api,key,owner,edit,email,"","",desc,field,current,may_edit,form_token);
+    List *result=owned_access(rows,api,key,owner,edit,email,"","",desc,field,current,may_edit,form_token,&durable);
     if(status==200&&!strcmp(method,"GET")&&!strncmp(path,"/owned/",7)){
         char version[65];
-        if(owned_version(rows,desc,field,current,owner,email,epoch,version)){
+        if(owned_version(rows,desc,field,current,owner,email,epoch,version,&durable,api,key,edit)){
             buf_puts(&page,"<p>Active workspace: ");put_html(&page,current);
             buf_puts(&page,". <a href=\"/workspace\">Switch workspace</a></p><script nonce=\"");
             buf_puts(&page,rq->nonce);buf_puts(&page,"\" data-events=\"/workspace/events/");
@@ -318,7 +365,7 @@ List *pl_workspace_acl(List *rows,const char *api,const char *key,const char *ow
             buf_puts(&page,version);buf_puts(&page,"\">");
             buf_puts(&page,"(()=>{const node=document.currentScript, stream=new EventSource(node.dataset.events); let closed=false; const close=()=>{closed=true;stream.close();}; addEventListener('pagehide',close,{once:true}); stream.addEventListener('workspace',event=>{if(!closed&&event.lastEventId!==node.dataset.version){close();location.reload();}});})();");
             buf_puts(&page,"</script>");
-        }
+        }else if(durable.file)owned_database_error();
     }
     return result;
 }

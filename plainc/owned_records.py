@@ -6,6 +6,7 @@ import json
 import os
 import re
 from urllib.parse import parse_qsl
+from .workspace_cache import DurableError, access, settings
 from .rest_api import MAX_BYTES, Pairs, members, reply, verify
 
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
@@ -13,7 +14,7 @@ MAX_ROWS = 4096
 VALUE_BYTES = 4096
 
 
-def run(ctx, rows, api, key, owner, edit, email, required, role, csrf, tenant='', active='', can_edit=True, form_token=None):
+def run(ctx, rows, api, key, owner, edit, email, required, role, csrf, tenant='', active='', can_edit=True, form_token=None, durable=None):
     form_token = csrf if form_token is None else form_token
     path, method = ctx["path"], ctx["method"]
     ui = "/owned" + api[4:]
@@ -25,7 +26,7 @@ def run(ctx, rows, api, key, owner, edit, email, required, role, csrf, tenant=''
     if not email or (required and role != required):
         reply(ctx, 403, '{"error":"Forbidden"}')
         return rows
-    if len(rows) > MAX_ROWS:
+    if len(rows) > (64 if durable is not None else MAX_ROWS):
         reply(ctx, 500, '{"error":"Invalid record collection"}')
         return rows
     # Validate identity globally before looking at ownership: duplicates never select a row.
@@ -38,10 +39,18 @@ def run(ctx, rows, api, key, owner, edit, email, required, role, csrf, tenant=''
             reply(ctx, 500, '{"error":"Invalid record collection"}')
             return rows
         records[ident_value] = row
+    def live(row):
+        if durable is None:
+            return row
+        from copy import copy
+        copy_row = copy(row)
+        copy_row.fields = dict(row.fields)
+        copy_row.fields[edit] = access(durable,api,active,email,row.fields[key],row.fields[edit])
+        return copy_row
     if listing and method == "GET":
         visible = [(i, row) for i, row in records.items() if row.fields.get(owner) == email]
         if is_api:
-            reply(ctx, 200, "[" + ", ".join(encode(row) for _,row in visible) + "]")
+            reply(ctx, 200, "[" + ", ".join(encode(live(row)) for _,row in visible) + "]")
         else:
             ctx["reply"].append('<h1>Your records</h1><ul>' + "".join(
                 f'<li><a href="{ui}/{i}">{i}</a></li>' for i,_ in visible) + '</ul>')
@@ -54,6 +63,7 @@ def run(ctx, rows, api, key, owner, edit, email, required, role, csrf, tenant=''
         return rows
     row = records[ident]
     if method == "GET":
+        row = live(row)
         if is_api:
             reply(ctx, 200, encode(row))
         else:
@@ -111,6 +121,12 @@ def run(ctx, rows, api, key, owner, edit, email, required, role, csrf, tenant=''
     if "\0" in value or len(value.encode()) > VALUE_BYTES:
         reply(ctx, 400, '{"error":"Only the editable text field may be written"}')
         return rows
+    if durable is not None:
+        from copy import copy
+        value = access(durable,api,active,email,row.fields[key],row.fields[edit],value)
+        cloned = copy(row)
+        cloned.fields = dict(row.fields)
+        row = cloned
     row.fields[edit] = value
     if is_api:
         reply(ctx, 200, encode(row))
@@ -149,12 +165,34 @@ def memberships(source, roles=None):
 _WORKSPACE_CLIENT = "(()=>{const node=document.currentScript, stream=new EventSource(node.dataset.events); let closed=false; const close=()=>{closed=true;stream.close();}; addEventListener('pagehide',close,{once:true}); stream.addEventListener('workspace',event=>{if(!closed&&event.lastEventId!==node.dataset.version){close();location.reload();}});})();"
 
 
-def visible_version(rows, tenant, current, owner, email, epoch):
-    snapshot = "\n".join(encode(row) for row in rows if row.fields[tenant]==current and row.fields[owner]==email)
+def visible_version(rows, tenant, current, owner, email, epoch, durable=None, api=None, key=None, edit=None):
+    visible = [row for row in rows if row.fields[tenant]==current and row.fields[owner]==email]
+    if durable is None:
+        snapshot = "\n".join(encode(row) for row in visible)
+    else:
+        if len(rows)>64:
+            raise DurableError
+        from copy import copy
+        texts=[]
+        for row in visible:
+            copy_row=copy(row)
+            copy_row.fields=dict(row.fields)
+            copy_row.fields[edit]=access(durable,api,current,email,row.fields[key],row.fields[edit])
+            texts.append(encode(copy_row))
+        snapshot="\n".join(texts)
     return hmac.digest(epoch.encode(),snapshot.encode(),hashlib.sha256).hex()
 
 
 def workspace(ctx, args, csrf, set_active):
+    try:
+        return _workspace(ctx,args,csrf,set_active)
+    except DurableError:
+        ctx["reply"].clear()
+        reply(ctx,503,'{"error":"Workspace database unavailable"}')
+        return args[0]
+
+
+def _workspace(ctx, args, csrf, set_active):
     import secrets
     rows, api, key, owner, edit, email, required, _, tenant, source, active = args
     all_members = memberships(source)
@@ -221,7 +259,7 @@ def workspace(ctx, args, csrf, set_active):
             if len(rows) > MAX_ROWS:
                 reply(ctx,500,'{"error":"Invalid record collection"}')
                 return rows
-            change = visible_version(rows,tenant,current,owner,email,epoch)
+            change = visible_version(rows,tenant,current,owner,email,epoch,settings(),api,key,edit)
             body = "retry: 1000\n"
             if ctx["headers"].get("Last-Event-ID","") != change:
                 body += f"id: {change}\nevent: workspace\ndata: changed\n"
@@ -238,10 +276,11 @@ def workspace(ctx, args, csrf, set_active):
             reply(ctx,409,'{"error":"Workspace changed"}')
             return rows
     token = hmac.digest(csrf.encode(),epoch.encode(),hashlib.sha256).hex()
+    durable = settings()
     result = run(ctx, rows, api, key, owner, edit, email, "", "", csrf,
-                 tenant,current,can_edit,token)
+                 tenant,current,can_edit,token,durable)
     if method=="GET" and path.startswith("/owned/") and not ctx.get("json_reply"):
-        version = visible_version(rows,tenant,current,owner,email,epoch)
+        version = visible_version(rows,tenant,current,owner,email,epoch,durable,api,key,edit)
         ctx["reply"].append(f'<p>Active workspace: {current}. <a href="/workspace">Switch workspace</a></p>'
                             f'<script nonce="{ctx["nonce"]}" data-events="/workspace/events/{epoch}" '
                             f'data-version="{version}">{_WORKSPACE_CLIENT}</script>')

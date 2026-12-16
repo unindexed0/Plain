@@ -65,7 +65,8 @@ def openapi(prog, types):
         obj = {"type":"object", "additionalProperties":{"type":"string"}}
         err = {"type":"object", "properties":{"error":{"type":"string"}}, "required":["error"]}
         errors = {"400":"Only the editable text field may be written.", "403":"Forbidden.",
-                  "404":"Record not found.", "409":"Workspace changed.", "413":"JSON object too large.", "415":"Expected application/json."}
+                  "404":"Record not found.", "409":"Workspace changed.", "413":"JSON object too large.", "415":"Expected application/json.",
+                  "503":"The configured workspace database is unavailable."}
         def operation(description, shape, codes):
             return {"responses":{"200":response(description,shape), **{c:response(errors[c],err) for c in codes}},
                     "x-plain-access":"workspace-record-owner" if workspace else "record-owner"}
@@ -77,12 +78,15 @@ def openapi(prog, types):
         change["parameters"]=[key,token]
         if workspace:
             change["parameters"].append({"name":"X-Plain-Workspace","in":"header","required":True,"schema":{"type":"string"}})
+            change["responses"]["503"]=response(errors["503"],err)
             change["responses"]["409"]=response(errors["409"],err)
         change["requestBody"]={"required":True,"content":{media:{"schema":{"type":"object",
             "properties":{edit:{"type":"string"}},"required":[edit],"additionalProperties":False}}}}
         paths[address]={"get":operation("Your records.",{"type":"array","items":obj},("403",))}
         paths[address+"/{id}"]={"get":view,"patch":change}
         if workspace:
+            for op in (paths[address]["get"],view):
+                op["responses"]["503"]=response(errors["503"],err)
             access = {"x-plain-access":"authenticated workspace membership"}
             state = {"type":"object","properties":{k:{"type":"string"} for k in ("active","epoch","role")}}
             form = {"required":True,"content":{"application/x-www-form-urlencoded":{"schema":{"type":"object",
@@ -96,7 +100,7 @@ def openapi(prog, types):
                 "parameters":[{"name":"epoch","in":"path","required":True,"schema":{"type":"string"}}],
                 "responses":{"200":{"description":"Current workspace change notification.",
                              "content":{"text/event-stream":{"schema":{"type":"string"}}}},
-                             **{c:response(errors[c],err) for c in ("403","409")}}}}
+                             **{c:response(errors[c],err) for c in ("403","409","503")}}}}
 
     paths = {}
     for st in walk_stmts(prog):

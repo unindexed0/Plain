@@ -704,6 +704,10 @@ For workspace ownership, follow the Workspace-scoped owned records section of SP
 runnable `examples/workspaces/dispatch.eng`. Require the user's tenant/account invitation proof,
 not their self-registered email alone. Close an old EventSource before switching workspaces,
 ignore its late callbacks, and use the new server-issued epoch for SSE and PATCH.
+For two same-host instances of this example, use a trusted absolute `PLAIN_WORKSPACE_DATABASE`
+and a unique `PLAIN_WORKSPACE_NAMESPACE`. Optional local `PLAIN_WORKSPACE_REDIS` never decides
+authorization or replaces SQLite revision checks. Do not combine this mode with the shared
+PostgreSQL preview, use Redis as the database, or use a namespace from a requester.
 The generated card and JSON PATCH edit only the named text field and require CSRF.
 
 ### Local Redis

@@ -1,0 +1,5 @@
+With trusted same-host SQLite and Redis configured, both native servers initially show north-ready for Alex's north A1.
+A successfully committed north edit is immediately visible from the other server.
+Alex's south A1 still shows south-ready. Other owners cannot read or write either Alex record, even on a Redis hit.
+If SQLite rejects the write, the old value and cache remain valid.
+If Redis stops or is disabled, SQLite serves the last committed value with unchanged access checks.

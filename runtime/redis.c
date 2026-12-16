@@ -141,7 +141,7 @@ static int utf8(const unsigned char *p, size_t n) {
     return 1;
 }
 static char *perform(int op, const char *endpoint, const char *key, const char *value,
-                     int64_t ttl, int64_t timeout, const char *password) {
+                     int64_t ttl, int64_t timeout, const char *password, int soft) {
     enum Err e = GOOD;
     if (timeout < 1 || timeout > 60000 || (op == 1 && (ttl < 1 || ttl > 2147483647))) e = LIMIT;
     if (!e && (strlen(key) > MAX_BULK || strlen(value) > MAX_BULK || strlen(password) > MAX_BULK)) e = TEXT;
@@ -178,6 +178,7 @@ static char *perform(int op, const char *endpoint, const char *key, const char *
     if (c.fd >= 0) close(c.fd);
     if (e) {
         free(text);
+        if (soft) return NULL;
         pl_fail_kind("redis", "%s", messages[e]);
     }
     char *out = text ? pl_strdup(text) : NULL;
@@ -186,20 +187,26 @@ static char *perform(int op, const char *endpoint, const char *key, const char *
 }
 #else
 static char *perform(int op, const char *endpoint, const char *key, const char *value,
-                     int64_t ttl, int64_t timeout, const char *password) {
+                     int64_t ttl, int64_t timeout, const char *password, int soft) {
     (void)op; (void)endpoint; (void)key; (void)value; (void)ttl; (void)timeout; (void)password;
+    if (soft) return NULL;
     pl_fail_kind("redis", "Redis is supported on Linux only.");
 }
 #endif
 char *pl_redis_get(const char *endpoint, const char *key, int64_t timeout, const char *password) {
-    return perform(0, endpoint, key, "", 0, timeout, password);
+    return perform(0, endpoint, key, "", 0, timeout, password, 0);
 }
 int64_t pl_redis_set(const char *endpoint, const char *key, const char *value, int64_t ttl,
                     int64_t timeout, const char *password) {
-    perform(1, endpoint, key, value, ttl, timeout, password);
+    perform(1, endpoint, key, value, ttl, timeout, password, 0);
     return 0;
 }
 int64_t pl_redis_delete(const char *endpoint, const char *key, int64_t timeout, const char *password) {
-    perform(2, endpoint, key, "", 0, timeout, password);
+    perform(2, endpoint, key, "", 0, timeout, password, 0);
     return 0;
+}
+
+/* Cache adapter: same scoped RESP client, fail open to its authoritative database. */
+char *pl_redis_workspace(int op,const char *endpoint,const char *key,const char *value,const char *password) {
+    return perform(op,endpoint,key,value,30000,25,password,1);
 }

@@ -25,7 +25,7 @@ impl NestedCancel {
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 31] = [
+pub const RUNTIME: [(&str, &str); 32] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
     ("wasm/sjlj.c", include_str!("../../runtime/wasm/sjlj.c")),
@@ -36,6 +36,7 @@ pub const RUNTIME: [(&str, &str); 31] = [
     ("rest_api.h", include_str!("../../runtime/rest_api.h")),
     ("owned_records.h", include_str!("../../runtime/owned_records.h")),
     ("db.c", include_str!("../../runtime/db.c")),
+    ("workspace_cache.h", include_str!("../../runtime/workspace_cache.h")),
     ("postgres.h", include_str!("../../runtime/postgres.h")),
     ("postgres_shared.h", include_str!("../../runtime/postgres_shared.h")),
     ("db_migrations.h", include_str!("../../runtime/db_migrations.h")),
@@ -3965,9 +3966,10 @@ fn build_native_units(prog: &[S], ir: &str, output: &Path, debug: bool, profile:
     let preview = ir.contains("call ptr @pl_job_start_http_probe(");
     let net = preview || ["call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("].iter().any(|call| ir.contains(call));
     let web = is_web(prog);
-    let db = ir.contains("call ptr @pl_db_query(") || ir.contains("call ptr @pl_db_rows(");
+    let workspace = ir.contains("call ptr @pl_workspace_acl(");
+    let db = workspace || ir.contains("call ptr @pl_db_query(") || ir.contains("call ptr @pl_db_rows(");
     let py = ir.contains("call i64 @pl_py_call(");
-    let redis = ir.contains(" @pl_redis_");
+    let redis = workspace || ir.contains(" @pl_redis_");
     let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags, mode, preview, redis)?;
     let mut cmd = tc.command();
     let mut inputs = Vec::new();

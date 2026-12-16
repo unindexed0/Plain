@@ -2408,9 +2408,10 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         preview = "call ptr @pl_job_start_http_probe(" in ir
         net = preview or any(call in ir for call in ("call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("))
         web = is_web(prog)
-        db = "call ptr @pl_db_query(" in ir or "call ptr @pl_db_rows(" in ir
+        workspace = "call ptr @pl_workspace_acl(" in ir
+        db = workspace or "call ptr @pl_db_query(" in ir or "call ptr @pl_db_rows(" in ir
         py = "call i64 @pl_py_call(" in ir
-        redis = " @pl_redis_" in ir
+        redis = workspace or " @pl_redis_" in ir
         links = [f"-l{lib[3:] if lib.startswith('lib') else lib}".split(".so")[0]
                  for lib in (line[len("; plain-link: "):] for line in ir.splitlines() if line.startswith("; plain-link: "))]
         # libcurl and SQLite are loaded when first needed (runtime/libs.h)

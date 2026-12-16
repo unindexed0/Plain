@@ -799,3 +799,5 @@ int64_t pl_test_notes_keep(const char *json) {
 }
 
 #endif
+
+#include "workspace_cache.h"

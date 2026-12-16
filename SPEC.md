@@ -1555,6 +1555,39 @@ alter stock account signup, provision user accounts, transfer identities, migrat
 isolate arbitrary custom handlers, storage, WebSockets or deployment-wide operational metrics.
 It cannot be combined with the shared PostgreSQL app memory or OIDC previews.
 
+#### Durable workspace statuses with a shared local Redis cache
+
+The workspace mode above can opt into a SQLite-backed editable field. Run copies of the same
+compiled app with `PLAIN_WORKSPACE_DATABASE` set to one absolute SQLite filename on the same
+machine's local filesystem and `PLAIN_WORKSPACE_NAMESPACE` set to a deployment ID (1-64 ASCII
+letters, digits, dashes or underscores). The namespace identifies one application's data lineage;
+do not reuse it for a different app or authorization policy. Keep the database writable by the
+service, protected from others, and back it up normally. With the database variable unset, the
+ordinary in-memory workspace behavior is unchanged. Configure the database and the same namespace
+on every peer; only the Redis endpoint may differ or be disabled.
+
+An optional `PLAIN_WORKSPACE_REDIS` selects the existing Linux Redis endpoint format (local Unix
+socket or 127.0.0.1 TCP); `PLAIN_WORKSPACE_REDIS_PASSWORD` supplies optional AUTH. Leave the endpoint
+unset to serve from SQLite without Redis. The cache uses a fixed 30-second TTL and short bounded
+Redis operations. Never give a requester access to the deployment variables, SQLite file or Redis
+service. For a local demonstration use [Workspace Dispatch](examples/workspaces/dispatch.eng).
+
+Workspace membership, current session/epoch, record ownership and any edit role are enforced before
+the relevant cached record can be read or written. The authored rows define immutable identity and
+initial values. Only the editable text persists; at most 64 authored records are supported in this
+mode. Each authorized read verifies the SQLite revision and digest before using a Redis value.
+Namespaces include the application route, workspace, authenticated owner, record key and committed
+revision. A successful SQLite write commits the value and fresh revision together, then attempts
+to delete the previous Redis key. Readers cannot use the old generation even if invalidation fails
+or an earlier read races to refill it. A bad cache value, Redis failure or disabled Redis falls back
+to SQLite. A failed or silently ignored SQLite write is not reported as successful and does not
+invalidate the previous cache entry. If authoritative SQLite data is unavailable, a relevant request
+returns an error instead of serving the seed or trusting Redis alone.
+
+This is a bounded same-host deployment mode for the generated list, card, API and workspace event
+snapshots. It does not isolate other SQLite queries, persist or replicate authentication state,
+support cross-host SQLite, or combine with the separate shared PostgreSQL preview.
+
 An app's browser supplies its IANA time zone in the `plain_tz` cookie. In a request,
 `their time zone` is that zone as text, or `"UTC"` when the cookie is missing or its zone is unavailable.
 A screen that uses the value reloads once after the browser first supplies a different zone. With scripts or

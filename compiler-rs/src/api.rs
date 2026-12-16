@@ -94,13 +94,18 @@ fn owned(paths: &mut Map<String,Value>, address: &str, edit: &str, workspace:boo
     view["parameters"]=json!([key.clone()]);
     let mut change=operation("The updated record.",obj.clone(), &["400","403","404","413","415"]);
     change["parameters"]=json!([key,token]);
+    let db_error = "The configured workspace database is unavailable.";
     if workspace {
+        view["responses"]["503"] = response(db_error,err.clone());
+        change["responses"]["503"] = response(db_error,err.clone());
         change["parameters"].as_array_mut().unwrap().push(json!({"name":"X-Plain-Workspace","in":"header","required":true,"schema":{"type":"string"}}));
         change["responses"]["409"] = response("Workspace changed.",err.clone());
     }
     change["requestBody"]=json!({"required":true,"content":{"application/json":{"schema":{"type":"object",
         "properties":{(edit):{"type":"string"}},"required":[edit],"additionalProperties":false}}}});
-    paths.insert(address.into(),json!({"get":operation("Your records.",json!({"type":"array","items":obj}), &["403"])}));
+    let mut list = operation("Your records.",json!({"type":"array","items":obj}), &["403"]);
+    if workspace { list["responses"]["503"] = response(db_error,err.clone()); }
+    paths.insert(address.into(),json!({"get":list}));
     paths.insert(format!("{address}/{{id}}"),json!({"get":view,"patch":change}));
     if workspace {
         let access="authenticated workspace membership";
@@ -117,7 +122,8 @@ fn owned(paths: &mut Map<String,Value>, address: &str, edit: &str, workspace:boo
             "parameters":[{"name":"epoch","in":"path","required":true,"schema":{"type":"string"}}],
             "responses":{"200":{"description":"Current workspace change notification.",
                       "content":{"text/event-stream":{"schema":{"type":"string"}}}},
-                      "403":response("Forbidden.",err.clone()),"409":response("Workspace changed.",err)}}}));
+                      "403":response("Forbidden.",err.clone()),"409":response("Workspace changed.",err.clone()),
+                      "503":response(db_error,err)}}}));
     }
 }
 
