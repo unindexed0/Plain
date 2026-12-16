@@ -2028,6 +2028,15 @@ paginates tables with repeated headers. It returns the local PDF filename.
 See the [Dispatch invoice](examples/apps/dispatch-invoice.eng) for a complete
 example, including the argument order and SQLite snapshot.
 
+
+### Optional typed Excel bridge
+
+The [Excel bridge](stdlib/EXCEL.md) uses existing Python-function declarations
+to read and write a bounded XLSX profile: ordered sheets and explicit text,
+number, calendar date or formula values in a sparse JSON cell map. Omission
+means blank. Formula expressions on read are unevaluated metadata; text
+beginning with an equals sign is not a formula. There is no new core syntax.
+
 ## 10. Errors
 
 A program with a compile error does not run. A runtime error stops the program with exit code 1 unless it is caught. Messages are in English, with the file and the line, and are the same for `engc.py run`, for a program built by `engc.py build` and for one built by `plain`.

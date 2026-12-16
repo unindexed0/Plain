@@ -1,0 +1,5 @@
+set savebook to the Python function "plain_excel.write" taking text and text and giving back text.
+set openbook to the Python function "plain_excel.read" taking text and giving back text.
+read the file "book.json" into source.
+say "Wrote" and then savebook applied to "report.xlsx" and source.
+say openbook applied to "report.xlsx".

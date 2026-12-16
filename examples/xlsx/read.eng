@@ -1,0 +1,2 @@
+set openbook to the Python function "plain_excel.read" taking text and giving back text.
+say openbook applied to "report.xlsx".

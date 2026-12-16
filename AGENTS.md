@@ -847,3 +847,7 @@ visitor-supplied filesystem paths to the Python image functions.
 For offline PDF tables, use the [local PDF adapter](extras/pdf/README.md).
 Supply a trusted TrueType font with glyphs for all text. Verify pagination,
 embedded Unicode fonts and copied text with an independent PDF reader.
+
+For Excel data use the optional [XLSX bridge](stdlib/EXCEL.md) with explicit
+cell kinds. Treat identifiers like 0012 and formula-looking text as text.
+Represent a blank by omitting the cell, not by writing zero.
