@@ -44,7 +44,10 @@ static _Thread_local unsigned long long rng_state;
 static pthread_t profile_main;
 #endif
 
+static _Thread_local int main_errors;
+
 void pl_init(int argc, char **argv) {
+    main_errors = 1;
 #if defined(__linux__) && !defined(__wasi__)
     profile_main = pthread_self();
 #endif
@@ -72,7 +75,6 @@ typedef struct Trap {
     int debug_depth;
 } Trap;
 
-static _Thread_local Trap *traps;
 static _Thread_local const char *error_kind = "failure";   /* what sort of thing went wrong; always a constant */
 /* The garbage collector does not look into thread-local memory, so what a thread keeps there lives in
    memory it does look at: static memory for the main thread, uncollectable cells for the others. */
@@ -81,10 +83,15 @@ typedef struct {
     int64_t *payload;
     int line;
     const char *file;
+    Trap *active;   /* root the chain of heap jump buffers, not just the error */
 } Caught;
 static Caught main_error = {.message = ""};
 static _Thread_local Caught *error_cell;
-#define caught (*(error_cell ? error_cell : &main_error))
+/* Unregistered threads must never jump into another thread. As before,
+   running authored code with GC roots requires pl_init or worker setup. */
+static _Thread_local Caught local_error = {.message = ""};
+#define caught (*(error_cell ? error_cell : main_errors ? &main_error : &local_error))
+#define traps (caught.active)
 #define last_error (caught.message)
 
 void *pl_try_push(void) {
@@ -108,8 +115,7 @@ static void fail_with(int64_t *payload, const char *kind, const char *fmt, va_li
     vsnprintf(msg, sizeof msg, fmt, ap);
     if (traps) {
         Trap *t = traps;
-        traps = t->prev;
-        caught = (Caught){pl_strdup(msg), payload, pl_line, pl_file};
+        caught = (Caught){pl_strdup(msg), payload, pl_line, pl_file, t->prev};
         error_kind = kind;
         if (pl_debug_unwind) pl_debug_unwind(t->debug_depth);
         longjmp(t->jb, 1);
@@ -802,19 +808,17 @@ typedef struct {
  * must be restored before pl_par_map or pl_job_wait propagates such a failure.
  * Keep the saved roots in this stack frame, outside the workers' setjmp frames. */
 static void worker_inline(void *(*worker)(void *), void *job) {
-    Trap *saved_traps = traps;
     Caught *saved_cell = error_cell;
     const char *saved_kind = error_kind, *saved_file = pl_file;
     Buf *saved_cat = cat_buf;
     unsigned long long saved_rng = rng_state;
     int saved_line = pl_line, saved_depth = format_depth;
 
-    traps = NULL;
+    /* The caller's chain stays rooted in its own cell while the worker borrows this thread. */
     error_kind = "failure";
     format_depth = 0;
     worker(job);   /* allocates and frees its own error_cell and cat_buf */
 
-    traps = saved_traps;
     error_cell = saved_cell;
     error_kind = saved_kind;
     cat_buf = saved_cat;

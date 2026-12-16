@@ -6,6 +6,26 @@
 static int debugging;
 static pthread_t caller;
 
+/* Both the main thread and a job must retain nested handlers across a collection. */
+static void check_handlers(void) {
+    Trap *before = traps;
+    if (setjmp(*(jmp_buf *)pl_try_push()) == 0) {
+        if (setjmp(*(jmp_buf *)pl_try_push()) == 0) {
+            GC_gcollect();
+            pl_try_pop();
+        } else abort();
+        GC_gcollect();
+        int64_t *payload = pl_obj_new(0);
+        pl_obj_set(payload, 0, 0, 17);
+        pl_raise_record("typed", payload);
+        abort();
+    }
+    assert(traps == before);
+    GC_gcollect();
+    assert(!strcmp(pl_error_kind(), "problem"));
+    assert(pl_obj_get(pl_catch_record(0), 0, 0) == 17);
+}
+
 static int64_t leaf(void *env) {
     if (debugging) {
         pl_debug_enter("leaf", NULL, 0);
@@ -26,6 +46,7 @@ static int64_t outer(void *env) {
     } else {
         assert(!pthread_equal(caller, pthread_self()));
     }
+    check_handlers();
     pl_line = 29;
     pl_file = "outer.eng";
     if (debugging) pl_debug_at(pl_line, pl_file, 0, "outer");
@@ -59,6 +80,8 @@ int main(int argc, char **argv) {
     const char *fields[] = {"code"}, *descs[] = {"i"};
     const Kind problem = {"problem", 1, fields, descs, -1};
     pl_register_kinds(&problem, 1);
+    check_handlers();
+    assert(!traps);
     caller = pthread_self();
     debugging = argc > 1;
     if (debugging) {
@@ -89,5 +112,6 @@ int main(int argc, char **argv) {
     if (debugging) assert(depth == 1 && !strcmp(current_reading, "root"));
     check_wait(job);
     check_wait(job);
+    assert(!traps);
     return 0;
 }
