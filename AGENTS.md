@@ -391,6 +391,8 @@ The opt-in [task deadline preview](TASK-DEADLINE-PREVIEW.md) charges queue time 
 
 The [native background HTTP preview](HTTP-GET-PREVIEW.md) applies only to eligible loopback GET tasks. Foreground fetches and ordinary builds keep their existing behavior.
 
+An opted-in [SQLite kept pair](ATOMIC-KEPT-PREVIEW.md) uses the same explicit change block for two directly referenced kept tables in one file. Keep raw SQL and other irreversible operations outside it.
+
 ## Files, JSON, the network
 
 ```plain

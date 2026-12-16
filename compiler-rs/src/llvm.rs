@@ -1494,6 +1494,10 @@ impl<'a> Gen<'a> {
                 else { self.call("i64","pl_test_notes_keep",&format!("ptr {}",vs[2])) }
             }
             "db_rows" => self.call("ptr", "pl_db_rows", &format!("ptr {}, ptr {}", vs[0], vs[1])),
+            "db_keep_pair" => {
+                self.cdecls.insert("pl_db_keep_pair".into(),"declare void @pl_db_keep_pair(ptr, ptr, ptr, ptr, ptr)".into());
+                self.call("void","pl_db_keep_pair",&vs.iter().map(|v|format!("ptr {v}")).collect::<Vec<_>>().join(", "))
+            }
             "db_keep" => self.call("i64", "pl_db_keep", &format!("ptr {}, ptr {}, ptr {}", vs[0], vs[1], vs[2])),
             "db_query" => {
                 let sd = self.string("s");

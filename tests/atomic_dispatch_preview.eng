@@ -1,0 +1,33 @@
+the app is called "Dispatch proof".
+a delivery has a courier.
+a journal has an entry.
+the app keeps deliveries in the database "dispatch.db".
+the app keeps journals in the database "dispatch.db".
+add a new delivery with courier "Unassigned" to the deliveries.
+on the "Home" screen
+  for every delivery in the deliveries
+    show a heading the courier of delivery.
+  that's all.
+  for every journal in the journals
+    show a heading the entry of journal.
+  that's all.
+  show a button "Reject".
+  show a button "Assign".
+that's all.
+when someone taps "Reject"
+  set selected to item 1 of the deliveries.
+  try the following
+    do the following as one change
+      set the courier of item 1 of the deliveries to "Rejected Courier".
+      add a new journal with entry "bad" to the journals.
+    that's all.
+  on error
+    show a popup (the error kind and then ":" and then the courier of selected and then the error).
+  that's all.
+that's all.
+when someone taps "Assign"
+  do the following as one change
+    set the courier of item 1 of the deliveries to "Successful Courier".
+    add a new journal with entry "good" to the journals.
+  that's all.
+that's all.

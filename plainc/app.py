@@ -989,6 +989,8 @@ def lower(root, p):
         (only the rows that changed) when each rule ends."""
         if not stored:
             return out
+        from .atomic_kept import lower as atomic_kept
+        atomic_kept(out, stored)
         loads, keeps = [], []
         for name, (v, file, kind, s) in stored.items():
             where = [Text(file), Text(name.replace(" ", "_"))]

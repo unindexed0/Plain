@@ -316,6 +316,8 @@ static void members(const char *text, Member f, void *ctx) {
     }
 }
 
+typedef struct WriteGroup WriteGroup;
+
 typedef struct {
     Kept *k;
     sqlite3 *h;
@@ -327,7 +329,11 @@ typedef struct {
     char **items, **cols;
     Row *rows;
     int nitems, ncols, colcap;
+    int pre, post, old_middle, new_middle, fresh;
+    WriteGroup *group;
 } Writing;
+
+struct WriteGroup { sqlite3 *h; Writing *writes; int n; };
 
 static void writing_discard(Writing *w) {
     for (int i = 0; i < w->nitems; i++) free(w->items[i]);
@@ -343,6 +349,13 @@ static _Noreturn void writing_fail(Writing *w) {
     char err[1024];
     snprintf(err, sizeof err, "%s", sqlite3_errmsg(w->h));
     if (w->st) sqlite3_finalize(w->st);
+    if (w->group) {
+        WriteGroup *g = w->group;
+        if (g->h) sqlite3_close(g->h);
+        for (int i=0;i<g->n;i++) writing_discard(&g->writes[i]);
+        pthread_mutex_unlock(&kept_lock);
+        pl_fail_kind("database", "The database said: %s.", err);
+    }
     cap_rollback(w->h); /* rolls back an uncommitted kept-table write */
 #ifdef PL_INTERNAL_MIXED_FIXTURES
     active_cap = NULL;
@@ -585,6 +598,78 @@ static char **split_items(const char *json, int *count) {
 
 static int same(const char *a, const char *b) { return a && b && !strcmp(a, b); }
 
+static void writing_plan(Writing *w) {
+    int n=w->k->n, m=w->nitems;
+    w->fresh = n > 0 && !w->k->rows[0].json && n == m;
+    if (!w->fresh) {
+        while (w->pre < n && w->pre < m && same(w->k->rows[w->pre].json,w->items[w->pre])) w->pre++;
+        while (w->post < n-w->pre && w->post < m-w->pre &&
+              same(w->k->rows[n-1-w->post].json,w->items[m-1-w->post])) w->post++;
+    }
+    w->old_middle = n-w->pre-w->post;
+    w->new_middle = m-w->pre-w->post;
+}
+
+static void writing_stage(Writing *w) {
+    Kept *k=w->k;
+    int n=k->n, m=w->nitems, pre=w->pre, post=w->post;
+    int olds=w->old_middle, news=w->new_middle, both=olds<news?olds:news;
+    const char *table=k->table;
+    char **items=w->items;
+    if (w->fresh) {
+        w->rows=malloc((size_t)m*sizeof *w->rows);
+        for (int i=0;i<m;i++) w->rows[i]=(Row){k->rows[i].id,k->rows[i].order,items[i]};
+        return;
+    }
+    if (!olds && !news) return;
+    /* Another connection may have changed the table since we read its rows.
+     * Plan from SQLite's schema under this transaction's write reservation. */
+    if (news) {
+        Buf schema = {0};
+        buf_puts(&schema, "SELECT * FROM ");
+        quoted(&schema, table);
+        buf_puts(&schema, " LIMIT 0");
+        if (sqlite3_prepare_v2(w->h, buf_take(&schema), -1, &w->st, NULL) != SQLITE_OK) writing_fail(w);
+        for (int i = pre; i < pre + news; i++) members(items[i], plan_column, w);
+        sqlite3_finalize(w->st);
+        w->st = NULL;
+    }
+    add_columns(w);
+    Row *rows = w->rows = malloc((size_t)(m ? m : 1) * sizeof *rows);
+    for (int i = 0; i < pre; i++) rows[i] = k->rows[i];
+    for (int i = 0; i < both; i++) { /* changed in place */
+        Row *r = &k->rows[pre + i];
+        update_row(w, r->id, items[pre + i]);
+        rows[pre + i] = (Row){r->id, r->order, items[pre + i]};
+    }
+    for (int i = both; i < olds; i++) { /* taken out */
+        delete_row(w, k->rows[pre + i].id);
+    }
+    double before = pre + both > 0 ? rows[pre + both - 1].order : 0;
+    int has_after = post > 0;
+    double after = has_after ? k->rows[n - post].order : 0;
+    for (int i = both; i < news; i++) { /* added */
+        double order = has_after ? (before + after) / 2 : before + 1;
+        int64_t id = insert_row(w, order, items[pre + i]);
+        rows[pre + i] = (Row){id, order, items[pre + i]};
+        before = order;
+    }
+    for (int i = 0; i < post; i++) rows[pre + news + i] = k->rows[n - post + i];
+}
+
+static void writing_publish(Writing *w) {
+    if (!w->rows) { writing_discard(w); return; }
+    Kept *k=w->k;
+    for (int i=w->pre;i<w->pre+w->old_middle;i++) free(k->rows[i].json);
+    for (int i=w->pre;i<w->pre+w->new_middle;i++) w->items[i]=NULL;
+    free(k->rows);
+    k->rows=w->rows;
+    k->n=w->nitems;
+    k->cap=k->n ? k->n : 1;
+    w->rows=NULL;
+    writing_discard(w);
+}
+
 /* Write what changed in the list since it was read or written last. */
 int64_t pl_db_keep(const char *file, const char *table, const char *json) {
     file = nz(file), table = nz(table);
@@ -608,54 +693,64 @@ int64_t pl_db_keep(const char *file, const char *table, const char *json) {
         pthread_mutex_unlock(&kept_lock);
         return 0;
     }
-    int olds = n - pre - post, news = m - pre - post, both = olds < news ? olds : news;
-    Writing w = {.k = k, .items = items, .nitems = m};
+    Writing w = {.k = k, .items = items, .nitems = m, .pre = pre, .post = post,
+                 .old_middle = n - pre - post, .new_middle = m - pre - post};
     writing_open(&w);
     writing_run(&w, "BEGIN IMMEDIATE");
-    /* Another connection may have changed the table since we read its rows.
-     * Plan from SQLite's schema under this transaction's write reservation. */
-    if (news) {
-        Buf schema = {0};
-        buf_puts(&schema, "SELECT * FROM ");
-        quoted(&schema, table);
-        buf_puts(&schema, " LIMIT 0");
-        if (sqlite3_prepare_v2(w.h, buf_take(&schema), -1, &w.st, NULL) != SQLITE_OK) writing_fail(&w);
-        for (int i = pre; i < pre + news; i++) members(items[i], plan_column, &w);
-        sqlite3_finalize(w.st);
-        w.st = NULL;
-    }
-    add_columns(&w);
-    Row *rows = w.rows = malloc((size_t)(m ? m : 1) * sizeof *rows);
-    for (int i = 0; i < pre; i++) rows[i] = k->rows[i];
-    for (int i = 0; i < both; i++) { /* changed in place */
-        Row *r = &k->rows[pre + i];
-        update_row(&w, r->id, items[pre + i]);
-        rows[pre + i] = (Row){r->id, r->order, items[pre + i]};
-    }
-    for (int i = both; i < olds; i++) { /* taken out */
-        delete_row(&w, k->rows[pre + i].id);
-    }
-    double before = pre + both > 0 ? rows[pre + both - 1].order : 0;
-    int has_after = post > 0;
-    double after = has_after ? k->rows[n - post].order : 0;
-    for (int i = both; i < news; i++) { /* added */
-        double order = has_after ? (before + after) / 2 : before + 1;
-        int64_t id = insert_row(&w, order, items[pre + i]);
-        rows[pre + i] = (Row){id, order, items[pre + i]};
-        before = order;
-    }
-    for (int i = 0; i < post; i++) rows[pre + news + i] = k->rows[n - post + i];
+    writing_stage(&w);
     writing_run(&w, "COMMIT");
     cap_close(w.h);
 
-    for (int i = pre; i < pre + olds; i++) free(k->rows[i].json);
-    for (int i = pre; i < pre + news; i++) items[i] = NULL; /* now owned by rows */
-    free(k->rows);
-    k->rows = rows, k->n = m, k->cap = m ? m : 1;
-    w.rows = NULL;
-    writing_discard(&w);
+    writing_publish(&w);
     pthread_mutex_unlock(&kept_lock);
     return 0;
+}
+
+/* Explicit authored pair: one database path, two already-initialized kept tables.
+ * Prepared connection, rows, and failure handler stay private until COMMIT. */
+void pl_db_keep_pair(const char *file, const char *first, const char *first_json,
+                     const char *second, const char *second_json) {
+    file=nz(file); first=nz(first); second=nz(second);
+    if (active_cap || !*file || !strcmp(file,":memory:") || same_column(first,second))
+        pl_fail_kind("database","One SQLite change needs a persistent database and two distinct kept tables.");
+    pthread_mutex_lock(&kept_lock);
+    Kept *a=NULL,*b=NULL;
+    for (int i=0;i<nkept;i++) if (!strcmp(file,kept[i].file)) {
+        if (!strcmp(first,kept[i].table)) a=&kept[i];
+        if (!strcmp(second,kept[i].table)) b=&kept[i];
+    }
+    if (!a || !b) {
+        pthread_mutex_unlock(&kept_lock);
+        pl_fail_kind("database","The SQLite change needs initialized kept tables.");
+    }
+    Writing w[2]={{.k=a},{.k=b}};
+    w[0].items=split_items(first_json,&w[0].nitems);
+    w[1].items=split_items(second_json,&w[1].nitems);
+    for (int i=0;i<2;i++) writing_plan(&w[i]);
+    if (!w[0].fresh && !w[1].fresh && !w[0].old_middle && !w[0].new_middle &&
+        !w[1].old_middle && !w[1].new_middle) {
+        for (int i=0;i<2;i++) writing_discard(&w[i]);
+        pthread_mutex_unlock(&kept_lock);
+        return;
+    }
+    pthread_once(&db_once, db_start);
+    if (!have_sqlite) {
+        for (int i=0;i<2;i++) writing_discard(&w[i]);
+        pthread_mutex_unlock(&kept_lock);
+        pl_fail_kind("database",PL_NO_SQLITE);
+    }
+    WriteGroup g={.writes=w,.n=2};
+    int rc=sqlite3_open(file,&g.h);
+    for (int i=0;i<2;i++) { w[i].h=g.h; w[i].group=&g; }
+    if (rc != SQLITE_OK) writing_fail(&w[0]);
+    track_database(file);
+    sqlite3_busy_timeout(g.h,10000);
+    writing_run(&w[0],"BEGIN IMMEDIATE");
+    writing_stage(&w[0]); writing_stage(&w[1]);
+    writing_run(&w[0],"COMMIT");
+    sqlite3_close(g.h);
+    writing_publish(&w[0]); writing_publish(&w[1]);
+    pthread_mutex_unlock(&kept_lock);
 }
 
 #ifdef PL_INTERNAL_MIXED_FIXTURES

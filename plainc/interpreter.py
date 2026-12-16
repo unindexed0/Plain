@@ -894,6 +894,8 @@ class Interpreter:
             return self.db_rows(a, args[1])
         if n == "db_keep":
             return self.db_keep(a, args[1], args[2])
+        if n == "db_keep_pair":
+            return self.db_keep_pair(a, *args[1:])
         if n == "kind_name":
             return "nothing" if a is None else a.kind
         if n == "now":
@@ -1453,11 +1455,12 @@ class Interpreter:
         finally:
             con.close()
 
-    def db_keep(self, file, table, text):
+    def db_keep(self, file, table, text, *, con=None, staged=None):
         """Write what changed in the list since it was read or written last, in one transaction."""
         import sqlite3
         q = lambda name: '"' + name.replace('"', '""') + '"'
-        rows = self.kept.setdefault((file, table), [])
+        key = (file,table)
+        rows = self.kept.setdefault(key, []) if staged is None else staged.setdefault(key,[r[:] for r in self.kept[key]])
         items = [json.dumps(x, ensure_ascii=False, separators=(", ", ": ")) for x in json.loads(text or "[]")]
         if rows and rows[0][2] is None and len(rows) == len(items):     # just read back: the same things
             for r, x in zip(rows, items):
@@ -1484,9 +1487,12 @@ class Interpreter:
                 out.append((k, v))
             return out
 
-        con = self.kept_open(file)
+        owns_connection = con is None
+        if owns_connection:
+            con = self.kept_open(file)
         try:
-            con.execute("BEGIN IMMEDIATE")
+            if owns_connection:
+                con.execute("BEGIN IMMEDIATE")
             # SQLite folds ASCII letters in identifiers, but not Unicode.
             lower_ascii = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
             have = {c[1].translate(lower_ascii) for c in con.execute(f"PRAGMA table_info({q(table)})")}
@@ -1519,12 +1525,36 @@ class Interpreter:
                 out.append([cur.lastrowid, order, items[pre + i]])
                 before = order
             out += rows[n - post:]
+            if owns_connection:
+                con.execute("COMMIT")
+        except sqlite3.Error as err:
+            self.fail_as("database", f"The database said: {err}.")
+        finally:
+            if owns_connection:
+                con.close()
+        rows[:] = out
+        return 0
+
+
+    def db_keep_pair(self, file, first, first_json, second, second_json):
+        import sqlite3
+        fold = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+        if (not file or file == ":memory:" or first.translate(fold) == second.translate(fold)
+                or (file,first) not in self.kept or (file,second) not in self.kept):
+            self.fail_as("database", "One SQLite change needs two initialized kept tables.")
+        con = self.kept_open(file)
+        staged = {}
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            self.db_keep(file,first,first_json,con=con,staged=staged)
+            self.db_keep(file,second,second_json,con=con,staged=staged)
             con.execute("COMMIT")
         except sqlite3.Error as err:
             self.fail_as("database", f"The database said: {err}.")
         finally:
-            con.close()
-        rows[:] = out
+            con.close()                         # rolls back if either write or commit failed
+        for key, rows in staged.items():
+            self.kept[key][:] = rows
         return 0
 
     def serve_web(self, handlers):

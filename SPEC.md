@@ -1603,6 +1603,7 @@ that's all.
   not stop half-way.
 - `give back`, `stop the loop` and `skip to the next one` leave it as usual and keep its changes. It has no `if
   something goes wrong`: put it inside `try the following` to do something when it fails.
+- The off-by-default [SQLite kept pair preview](ATOMIC-KEPT-PREVIEW.md) can also commit two admitted same-database collections inside one group, before its in-memory rollback boundary closes.
 - In a site or an app no other rule sees a change half-made (section 9.7): rules that change what visitors share run
   one at a time.
 

@@ -1083,6 +1083,9 @@ class Gen:
                     raise ValueError("unattested notes fixture")
                 return self.call("i64", "pl_test_notes_keep", f"ptr {vs[2]}")
             return self.call("i64", "pl_db_keep", f"ptr {vs[0]}, ptr {vs[1]}, ptr {vs[2]}")
+        if n == "db_keep_pair":
+            self.cdecls["pl_db_keep_pair"] = "declare void @pl_db_keep_pair(ptr, ptr, ptr, ptr, ptr)"
+            return self.call("void", "pl_db_keep_pair", ", ".join(f"ptr {v}" for v in vs))
         if n == "db_query":
             values = self.call("ptr", "pl_list_of", f"ptr {self.string('s')}")
             for v, t2 in zip(vs[2:], ts[2:]):

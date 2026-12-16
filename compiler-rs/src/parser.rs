@@ -6707,7 +6707,7 @@ impl<'a> Parser<'a> {
             if let Some(node) = taps.iter().chain(starts.iter()).next() {
                 return Err(fail("An app needs at least one screen: on the \"Home\" screen ... that's all.".into(), node));
             }
-            return Ok(self.keep_stored(root, &stored));
+            return self.keep_stored(root, &stored);
         }
         if starts.len() > 1 {
             return Err(fail("\"When someone opens the app\" is written twice: keep one.".into(), &starts[1]));
@@ -7809,7 +7809,7 @@ impl<'a> Parser<'a> {
         }
         out.extend(made);
         out.push(home);
-        let mut out = self.keep_stored(out, &stored);
+        let mut out = self.keep_stored(out, &stored)?;
         if apis.is_empty() {
             return Ok(out);
         }
@@ -7966,10 +7966,49 @@ impl<'a> Parser<'a> {
 
     /// The lists kept in a database: read back once the program's own first sentences have run, and written (only
     /// the rows that changed) when each rule ends.
-    fn keep_stored(&mut self, out: Vec<S>, stored: &[(E, String, Kind, S)]) -> Vec<S> {
-        if stored.is_empty() {
-            return out;
+    // Match the Python app lowering, stitching the SQL commit into the existing memory snapshot.
+    fn lower_atomic_kept(out: &[S], stored: &[(E,String,Kind,S)]) -> Res<()> {
+        if std::env::var("PLAIN_EXPERIMENTAL_ATOMIC_KEPT").as_deref()!=Ok("1") { return Ok(()) }
+        for handler in out {
+            let St::Handler { body: handler_body, .. } = &handler.k else { continue };
+            let groups=walk(&handler_body.borrow());
+            for group in groups {
+                let St::Try {body: group_body,..}= &group.k else { continue };
+                if !is_as_one(&group) { continue }
+                let stmts=walk(&group_body.borrow());
+                let mut nodes=Vec::new();
+                for s in &stmts { for e in stmt_exprs(s) { walk_expr(&e,&mut nodes); } }
+                let used: std::collections::HashSet<_> = nodes.iter().filter_map(|e|e.var())
+                    .filter(|v|v.scope=="global").map(|v|v.name.as_str()).collect();
+                let selected: Vec<_> = stored.iter().filter(|(e,_,_,_)|used.contains(e.var().unwrap().name.as_str())).collect();
+                let err=|text|EngError::new(text,group.line,&group.file);
+                if selected.len()!=2 || selected[0].1!=selected[1].1 || selected[0].1.is_empty() || selected[0].1==":memory:" {
+                    return Err(err("One SQLite change needs exactly two kept tables in the same persistent database."));
+                }
+                if stmts.iter().any(|s|!matches!(&s.k, St::Assign{..}|St::AddTo{..}|St::If{..}))
+                    || nodes.iter().any(|e|!matches!(&e.k,
+                        Ex::Var(_)|Ex::Text(_)|Ex::Num(_)|Ex::Dec(_)|Ex::BoolLit(_)|Ex::Truth|Ex::New(..)
+                        |Ex::Field{..}|Ex::Index{..}|Ex::Lookup{..}|Ex::ListLit(_)|Ex::Concat(_)|Ex::Bin(..)
+                        |Ex::Cmp{..}|Ex::Logic(..)|Ex::Nothing)) {
+                    return Err(err("A kept SQLite change preview accepts only in-memory mutations without calls or early exit."));
+                }
+                let mut args=vec![text(&selected[0].1)];
+                for (var,_,_,_) in selected {
+                    args.push(text(&var.var().unwrap().name.replace(' ', "_")));
+                    args.push(builtin("to_json",vec![var.clone()]));
+                }
+                group_body.borrow_mut().push(Rc::new(Stmt { line: group.line,file:group.file.clone(),
+                    authored_if: None,k:St::Eval(builtin("db_keep_pair",args)) }));
+            }
         }
+        Ok(())
+    }
+
+    fn keep_stored(&mut self, out: Vec<S>, stored: &[(E, String, Kind, S)]) -> Res<Vec<S>> {
+        if stored.is_empty() {
+            return Ok(out);
+        }
+        Self::lower_atomic_kept(&out,stored)?;
         let mut loads = Vec::new();
         let mut keeps = Vec::new();
         for (v, file, kind, s) in stored {
@@ -8012,7 +8051,7 @@ impl<'a> Parser<'a> {
                 body.borrow_mut().extend(keeps.iter().cloned());
             }
         }
-        res
+        Ok(res)
     }
 }
 

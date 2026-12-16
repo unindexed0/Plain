@@ -49,6 +49,7 @@ assert "PLAIN_EXPERIMENTAL_HTTP_GET" not in os.environ
 assert "PLAIN_EXPERIMENTAL_HTTP" not in os.environ
 assert "PLAIN_EXPERIMENTAL_SCALAR_STEPS" not in os.environ
 assert "PLAIN_EXPERIMENTAL_NESTED_CANCEL" not in os.environ
+assert "PLAIN_EXPERIMENTAL_ATOMIC_KEPT" not in os.environ
 assert "PLAIN_EXPERIMENTAL_CHANNELS" not in os.environ
 assert "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS" not in os.environ
 assert "PLAIN_EXPERIMENTAL_PARALLEL_DEBUG" not in os.environ
@@ -83,6 +84,7 @@ else:
                                          "PLAIN_EXPERIMENTAL_HTTP": "1",
                                          "PLAIN_EXPERIMENTAL_SCALAR_STEPS": "1",
                                          "PLAIN_EXPERIMENTAL_NESTED_CANCEL": "propagate",
+                                         "PLAIN_EXPERIMENTAL_ATOMIC_KEPT": "1",
                                          "PLAIN_EXPERIMENTAL_CHANNELS": "1",
                                          "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS": "100",
                                          "PLAIN_EXPERIMENTAL_PARALLEL_DEBUG": "1",
