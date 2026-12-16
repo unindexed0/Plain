@@ -2639,7 +2639,7 @@ def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, au
     from .app_tests import split_tests
     main = main or file
     modules = modules or Modules()
-    if os.environ.get("PLAIN_OBJECT_CACHE"):
+    if modules.record_sources or os.environ.get("PLAIN_OBJECT_CACHE"):
         import hashlib
         modules.cache_sources.append((file, url, lx.edition, hashlib.sha256(src.encode()).hexdigest()))
     out = []
@@ -2723,13 +2723,14 @@ def opens_group(text):
     return "," not in outside and ":" not in outside
 
 
-def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None, test_mock=None):
+def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None, test_mock=None, _record_sources=False):
     """The sentences read into a tree. as_written keeps an app's screens and taps as they are written (for fmt)
     instead of turning them into the rules of a site."""
     lx = lx or Lexicon()
     # Field words are derived from this program, not an earlier check.
     lx.protected.clear()
     modules = Modules()
+    modules.record_sources = _record_sources
     mock = [*test_mock, False] if test_mock is not None else None
     sentences = load_sentences(src, file, {os.path.abspath(file)} if file else set(), lx, modules=modules,
                                authored_through=authored_through, mock=mock)

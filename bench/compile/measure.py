@@ -107,7 +107,11 @@ def version(command, pattern, env):
 
 
 def benchmark_env():
-    """Keep ambient instrumentation and experimental build settings out of all probes and runs."""
+    """Keep ambient instrumentation and experimental build settings out of all probes and runs.
+
+    The incremental preview additionally requires an explicit command option;
+    benchmark command lines deliberately do not request it.
+    """
     env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
     for name in ("PLAIN_HOME", "PLAIN_LIST_PROFILE_LINE", "PLAIN_OBJECT_CACHE",
                  "PLAIN_BENCH_MAIN_LTO_LINES", "PLAIN_EXPERIMENTAL_TIMER",

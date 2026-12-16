@@ -1547,7 +1547,10 @@ class Checker:
             return
         if s.expr is None:
             self.fail(f'"{self.func.display}" has to give back a value, for example: give back the total.')
-        self.flow(self.expr(s.expr), self.ret[self.func.name],
+        self.flow_return(self.expr(s.expr))
+
+    def flow_return(self, ty):
+        self.flow(ty, self.ret[self.func.name],
                   self.return_message(self.func, lambda a, b:
                                       f'"{self.func.display}" gives back {words(a)} here and {words(b)} elsewhere.'))
 
@@ -1818,11 +1821,11 @@ class OnDemand(dict):
         return value
 
 
-def find_generic(funcs):
+def find_generic(funcs, checker=Checker):
     """Functions whose values stay open after checking the body on its own: they work with any type."""
     generic = set()
     for sig in funcs.sigs:
-        scratch = Checker(funcs, lazy=True)
+        scratch = checker(funcs, lazy=True)
         try:
             scratch.function(sig)
             scratch.settle()
@@ -1949,8 +1952,7 @@ def check_constants(prog, constants):
                     raise EngError(f'You cannot change the constant "{target.display}".', stmt.line, stmt.file)
 
 
-def check(prog, funcs):
-    names = required_settings(prog)
+def _configure_kinds_and_currency(funcs):
     kinds = getattr(funcs, "kinds", None)
     KIND_IDS.clear()
     PARENT.clear()
@@ -1960,8 +1962,13 @@ def check(prog, funcs):
         KIND_IDS.update({name: k.id for name, k in kinds.by_name.items()})
         children = {k.parent for k in kinds.by_name.values() if k.parent}
         PARENT.update({k.name: k.parent for k in kinds.by_name.values() if k.parent or k.name in children})
-    generic = find_generic(funcs) - funcs.contracts.keys()
-    c = Checker(funcs, generic)
+
+
+def check(prog, funcs, *, _checker=Checker):
+    names = required_settings(prog)
+    _configure_kinds_and_currency(funcs)
+    generic = find_generic(funcs, _checker) - funcs.contracts.keys()
+    c = _checker(funcs, generic)
     for name, (_, result) in funcs.contracts.items():
         c.ret[name] = {"number": INT, "decimal": FLOAT, "text": TEXT}[result]
     c.site = any(isinstance(s, Handler) and isinstance(s.cond, Builtin) and s.cond.name == "web_is" for s in prog)

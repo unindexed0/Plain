@@ -8,6 +8,7 @@ Usage:
     engc.py run   FILE [ARGS...]      run the program right away
     engc.py build FILE [-o OUT] [--profile debug|release | --target wasm|windows]
                                       compile to a native executable (LLVM + clang), or to WebAssembly
+    engc.py check|build FILE --incremental  preview cached checking/building on Linux
     engc.py ir    FILE                print the LLVM IR       (alias: --emit-llvm)
     engc.py core  FILE                print the Core IR       (alias: --dump-core)
     engc.py explain FILE              show how each sentence was read, with brackets
@@ -78,9 +79,9 @@ def emit_llvm(program):
     return llvm.emit(program.prog, program.funcs, program.types, program.file)
 
 
-def build(program, output, target=None, profile=None, *, cache_cli=False):
+def build(program, output, target=None, profile=None, *, cache_cli=False, _partition_cache=False):
     from plainc import llvm
-    llvm.build(program.prog, program.funcs, program.types, program.file, output, target, profile, cache_cli=cache_cli)
+    llvm.build(program.prog, program.funcs, program.types, program.file, output, target, profile, cache_cli=cache_cli, _partition_cache=_partition_cache)
 
 
 ALIASES = {"--emit-llvm": "ir", "--dump-core": "core"}
@@ -184,6 +185,54 @@ def main(argv):
         print(__doc__.strip())
         return 2
     cmd, path = ALIASES.get(argv[0], argv[0]), argv[1]
+    incremental = cmd in ("check", "build") and "--incremental" in argv[2:]
+    cache_root = None
+    if incremental:
+        i = argv.index("--incremental")
+        if argv.count("--incremental") != 1 or argv[i - 1] in ("-o", "--target"):
+            print("Use --incremental once, after FILE.", file=sys.stderr)
+            return 2
+        argv.pop(i)
+        if os.environ.get("PLAIN_EXPERIMENTAL_HTTP") == "1":
+            print("--incremental cannot be combined with the HTTP preview.", file=sys.stderr)
+            return 2
+        if os.environ.get("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG", "0") not in ("", "0"):
+            print("--incremental cannot be combined with the parallel-debug preview.", file=sys.stderr)
+            return 2
+        if "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS" in os.environ:
+            print("--incremental cannot be combined with the task-deadline preview.", file=sys.stderr)
+            return 2
+        if any(os.environ.get(k, "0") not in ("", "0") for k in (
+                "PLAIN_EXPERIMENTAL_SCALAR_STEPS", "PLAIN_EXPERIMENTAL_NESTED_CANCEL",
+                "PLAIN_EXPERIMENTAL_CHANNELS")):
+            print("--incremental cannot be combined with scalar, nested-cancel or channel preview modes.", file=sys.stderr)
+            return 2
+        if (lx is None and not strict and profile is None and "--target" not in argv
+                and not any(os.environ.get(k) for k in ("PLAIN_EXPERIMENTAL_SCALAR_STEPS",
+                    "PLAIN_EXPERIMENTAL_NESTED_CANCEL", "PLAIN_EXPERIMENTAL_TIMER", "PLAIN_LIST_PROFILE_LINE"))):
+            from plainc.object_cache import private_root
+            try:
+                cache_root = private_root()
+            except (OSError, RuntimeError):
+                pass
+
+    def compile_requested():
+        if cache_root is None:
+            if incremental:
+                print("incremental check: stock fallback", file=sys.stderr)
+            return compile_file(path, lx, strict=strict)
+        from plainc.closed_check import durable_check
+        with open(path, encoding="utf-8") as source:
+            prog, funcs = parse_program(source.read(), path, _record_sources=True)
+        types, checked, reused = durable_check(prog, funcs, cache_root)
+        if checked or reused:
+            print(f"incremental check: checked {checked}, reused {reused}", file=sys.stderr)
+        else:
+            print("incremental check: stock fallback", file=sys.stderr)
+        program = Program(prog, funcs, types, path)
+        program.incremental = bool(checked or reused)
+        return program
+
     if cmd in ("search", "publish"):
         from plainc import packages
         try:
@@ -229,7 +278,7 @@ def main(argv):
             return 1
     if cmd == "check" and as_json:
         try:
-            compile_file(path, lx, strict=strict)
+            compile_requested()
             print(check_report(path))
             return 0
         except EngError as e:
@@ -294,7 +343,7 @@ def main(argv):
                     update = flags[-1]
                     flags = flags[:-2]
                 return run_tests(f.read(), path, compile_source, parse_fixtures(flags, path), update)
-        program = compile_file(path, lx, strict=strict)
+        program = compile_requested()
         if cmd == "run":
             run(program, argv[2:])
         elif cmd == "profile":
@@ -354,7 +403,8 @@ def main(argv):
             if profile:
                 default += "." + profile
             out = argv[argv.index("-o") + 1] if "-o" in argv else default
-            build(program, out, target, profile, cache_cli=True)
+            build(program, out, target, profile, cache_cli=True,
+                  _partition_cache=getattr(program, "incremental", False))
             print(f"built {out}")
         else:
             print(f"unknown command {cmd}\n\n{__doc__.strip()}")

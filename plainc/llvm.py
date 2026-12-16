@@ -253,7 +253,22 @@ def _probe_get(lam, types):
     return (url.value, os.path.basename(a.file), a.line) if isinstance(v, Var) and v.scope == "local" and v.func == fn.name and v.name == fn.params[0] else None
 
 
+@dataclasses.dataclass(frozen=True)
+class FunctionOwnership:
+    """Structured records of supported function emissions, not linkable units."""
+    symbol: str
+    file: str
+    abi: tuple
+    imports: tuple
+    module_private_strings: tuple
+    runtime_symbols: tuple
+    module_private_constants: tuple = ()
+
+
 class Gen:
+    _ownership = None
+    _partition_names = None
+
     def __init__(self, prog, funcs, types, file):
         self.scalar_resume_probe = False
         self.deadline_ms = None
@@ -312,9 +327,15 @@ class Gen:
     def string(self, s):
         if s not in self.strings:
             self.strings[s] = f"@.s{len(self.strings)}"
-        return self.strings[s]
+        symbol = self.strings[s]
+        if self._ownership is not None:
+            self._ownership["strings"][symbol] = s
+        return symbol
 
     def call(self, ret, fn, args=""):
+        if self._ownership is not None and fn in ("pl_out_int", "pl_out_text", "pl_out_print"):
+            arg_types = {"pl_out_int": ("i64",), "pl_out_text": ("ptr",), "pl_out_print": ()}
+            self._ownership["runtime"][fn] = ("runtime-function", ("void", arg_types[fn]))
         if ret == "{i64, i64}":     # a pair comes back through memory the function is given (as on every platform)
             slot = self.f.t()
             self.f.alloca(slot, ret)
@@ -687,6 +708,8 @@ class Gen:
             f.emit(f"{r} = {dict(zip('+-*', ['add', 'sub', 'mul']))[e.op]} i64 {a}, {b}")
             return r
         fn = {"/": "pl_div", "%": "pl_rem", "^": "pl_ipow"}[e.op]
+        if self._ownership is not None and fn == "pl_div":
+            self._ownership["runtime"][fn] = ("runtime-function", ("i64", ("i64", "i64")))
         return self.call("i64", fn, f"i64 {a}, i64 {b}")
 
     def compare(self, e):
@@ -769,13 +792,20 @@ class Gen:
         f.emit(f"{r} = load i1, ptr {slot}")
         return r
 
+    def function_symbol(self, sig):
+        if self._partition_names is not None:
+            return self._partition_names[sig.name]
+        return f"plain.{sig.name}"
+
     def call_fn(self, e):
         sig = e.func
         args = []
         for x, pt in zip(e.args, self.types.param_types(sig)):
             args.append(f"{llt(pt)} {self.conv(self.expr(x), self.T(x), pt)}")
         ret = self.types.ret_type(sig) if sig.returns else None
-        return self.call(llt(ret) if ret else "void", f"plain.{sig.name}", ", ".join(args))
+        if self._ownership is not None:
+            self._ownership["imports"][self.function_symbol(sig)] = self._function_abi(sig)
+        return self.call(llt(ret) if ret else "void", self.function_symbol(sig), ", ".join(args))
 
     def apply(self, e):
         """f applied to x: a function value is a pointer to its code, followed by the values it copied."""
@@ -1200,8 +1230,12 @@ class Gen:
                     function = self.string(self.sig.display if self.sig else "<main>")
                     wait = isinstance(s, Eval) and isinstance(s.expr, Builtin) and s.expr.name == "wait"
                     self.call("void", "pl_cpu_at", f"ptr {file}, i32 {line}, ptr {function}, i32 {int(wait)}")
+                if self._ownership is not None:
+                    self._ownership["runtime"]["pl_line"] = ("diagnostic-tls", "i32")
                 self.f.emit(f"store i32 {line}, ptr @pl_line")
                 if not self.one_file:
+                    if self._ownership is not None:
+                        self._ownership["runtime"]["pl_file"] = ("diagnostic-tls", "ptr")
                     self.f.emit(f"store ptr {self.string(os.path.basename(s.file or self.file))}, ptr @pl_file")
             if line == self.profile_line and (not s.file or s.file == self.file):
                 self.call("void", "pl_profile_snapshot", f"i32 {line}")
@@ -1522,10 +1556,88 @@ class Gen:
 
     # ── functions and the module ──
 
-    def function(self, sig):
+    def _function_abi(self, sig):
+        ret = llt(self.types.ret_type(sig)) if sig.returns else "void"
+        return ret, tuple(llt(t) for t in self.types.param_types(sig))
+
+    def _ownership_supported(self, sig, targets):
+        if self.cpu or self.profile_line is not None or self.http_probe:
+            return False
+        if not sig.returns or sig.dispatch or len(sig.body) != 1:
+            return False
+        abi = self._function_abi(sig)
+        if abi[0] not in ("i64", "ptr") or any(t != "i64" for t in abi[1]):
+            return False
+        stmt = sig.body[0]
+        if type(stmt) is not Return or stmt.expr is None:
+            return False
+
+        return (self.types.ret_type(sig).name == self.T(stmt.expr).name in ("Int", "Text")
+                and self._ownership_expr(stmt.expr, sig, targets))
+
+    def _ownership_expr(self, e, sig, targets):
+        t = self.T(e).name
+        if type(e) is Num:
+            return t == "Int"
+        if type(e) is Text:
+            return t == "Text"
+        if type(e) is Var:
+            return sig is not None and t == "Int" and e.scope == "local" and e.func == sig.name and e.name in sig.params
+        if type(e) is Call:
+            return (e.func.name in targets and targets[e.func.name] is e.func
+                    and e.func.returns and self._function_abi(e.func)[0] in ("i64", "ptr")
+                    and all(pt.name == self.T(a).name == "Int" and self._ownership_expr(a, sig, targets)
+                            for a, pt in zip(e.args, self.types.param_types(e.func)))
+                    and len(e.args) == len(e.func.params))
+        if type(e) is Bin:
+            return e.op == "/" and t == "Int" and all(
+                self.T(x).name == "Int" and self._ownership_expr(x, sig, targets) for x in (e.left, e.right))
+        return False
+
+
+    def entry_with_ownership(self):
+        """Emit the synchronous direct-Print entry subset, or decline the whole entry."""
+        targets = {s.sig.name: s.sig for s in self.prog if type(s) is FuncDef}
+        kinds = self.types.kinds.by_name if self.types.kinds else {}
+        if (self.cpu or self.profile_line is not None or self.http_probe or self.globals_ or self.users
+                or self.types.settings or any(k.name != "moment" or k.file or k.line for k in kinds.values())
+                or any(not self._ownership_supported(sig, targets) for sig in targets.values())):
+            return None
+        for stmt in self.prog:
+            if type(stmt) is FuncDef:
+                continue
+            if type(stmt) is not Print or any(
+                    self.T(e).name not in ("Int", "Text") or not self._ownership_expr(e, None, targets)
+                    for e in stmt.parts):
+                return None
+
+        record = self._ownership = {"imports": {}, "strings": {}, "runtime": {}}
+        try:
+            code = self.main()
+        finally:
+            self._ownership = None
+        if self.cdecls or self.links:
+            return None
+        return code, FunctionOwnership("main", self.file, ("i32", ("i32", "ptr")),
+                                       tuple(record["imports"].items()), tuple(record["strings"].items()),
+                                       tuple(record["runtime"].items()), tuple(self.extra))
+
+    def _function_with_ownership(self, sig, targets, *, linkage="internal"):
+        if not self._ownership_supported(sig, targets):
+            return self.function(sig), None
+        record = self._ownership = {"imports": {}, "strings": {}, "runtime": {}}
+        try:
+            code = self.function(sig, linkage=linkage)
+        finally:
+            self._ownership = None
+        return code, FunctionOwnership(self.function_symbol(sig), sig.file, self._function_abi(sig),
+                                       tuple(record["imports"].items()), tuple(record["strings"].items()),
+                                       tuple(record["runtime"].items()))
+
+    def function(self, sig, *, linkage="internal"):
         params = self.types.param_types(sig)
         ret = self.types.ret_type(sig) if sig.returns else None
-        header = (f"define internal {llt(ret) if ret else 'void'} @plain.{sig.name}(" +
+        header = (f"define {linkage} {llt(ret) if ret else 'void'} @{self.function_symbol(sig)}(" +
                   ", ".join(f"{llt(t)} %p.{san(n)}" for n, t in zip(sig.params, params)) + ")")
         f = self.f = Fn(self, header)
         f.volatile = any(isinstance(x, Try) for x in walk_stmts(sig.body))
@@ -1669,6 +1781,9 @@ class Gen:
         f.volatile = any(isinstance(x, Try) for x in walk_stmts([s for s in self.prog if not isinstance(s, FuncDef)])) \
             or is_web(self.prog)
         self.sig = None
+        if self._ownership is not None:
+            self._ownership["runtime"]["pl_init"] = ("runtime-function", ("void", ("i32", "ptr")))
+            self._ownership["runtime"]["pl_file"] = ("diagnostic-tls", "ptr")
         f.emit("call void @pl_init(i32 %argc, ptr %argv)")
         if self.cpu:
             f.emit("call void @pl_cpu_start()")
@@ -1686,6 +1801,8 @@ class Gen:
                             f"ptr @pl.kind{k.id}.fields, ptr @pl.kind{k.id}.descs, i32 {parent}}}")
             self.extra.append(f"@pl.kinds = private constant [{len(rows)} x {{ptr, i32, ptr, ptr, i32}}] "
                               f"[{', '.join(rows)}]")
+            if self._ownership is not None:
+                self._ownership["runtime"]["pl_register_kinds"] = ("runtime-function", ("void", ("ptr", "i32")))
             f.emit(f"call void @pl_register_kinds(ptr @pl.kinds, i32 {len(rows)})")
         f.emit(f"store ptr {self.string(os.path.basename(self.file))}, ptr @pl_file")
         if self.types.settings:
@@ -1784,7 +1901,7 @@ class Gen:
         f.term(f"br label %{poll}")
         f.start(stop)
 
-    def module(self):
+    def module(self, *, ownership=None):
         if self.cpu_physical_probe:
             if not self.cpu:
                 raise ValueError("Physical probe requires statement instrumentation")
@@ -1817,7 +1934,16 @@ class Gen:
                     and s.expr.work is matches[0][0] for s in self.prog) != 1:
                 raise EngError("The deadline preview needs exactly one direct two-wait background task.",0,self.file)
             self.deadline_shape = matches[0]
-        fns = [self.function(s.sig) for s in self.prog if isinstance(s, FuncDef)]
+        sigs = [s.sig for s in self.prog if isinstance(s, FuncDef)]
+        if ownership is None:
+            fns = [self.function(sig) for sig in sigs]
+        else:
+            targets = {sig.name: sig for sig in sigs}
+            fns = []
+            for sig in sigs:
+                code, record = self._function_with_ownership(sig, targets)
+                fns.append(code)
+                ownership[f"plain.{sig.name}"] = record
         fns += [self.lambda_function(lam) for lam in lambdas_in(self.prog)]
         fns += [self.slot_function(lam) for lam in parallel_lambdas(self.prog)]
         fns += [self.job_function(lam) for lam in background_lambdas(self.prog)]
@@ -1943,6 +2069,17 @@ def emit(prog, funcs, types, file=""):
     configure_nested_cancel(gen, prog, file)
     configure_deadline(gen,prog,file,bool(os.environ.get("PLAIN_LIST_PROFILE_LINE")))
     return gen.module()
+
+
+def emit_with_function_ownership(prog, funcs, types, file=""):
+    """Whole-module bytes with advisory ownership; unsupported functions map to None.
+
+    This does not describe the entry/runtime initialization or permit independent
+    linking. The caller must supply a checked program, as with emit().
+    """
+    ownership = {}
+    code = Gen(prog, funcs, types, file).module(ownership=ownership)
+    return code, ownership
 
 
 # Link-time optimisation lets LLVM inline the runtime (list access, arithmetic helpers) into the program.
@@ -2142,7 +2279,8 @@ def build_windows(ir, output):
                         "-static", "-lgc", "-lbcrypt", "-lpthread", "-lm", "-o", output], check=True)
 
 
-def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli=False, *, _http_probe=None):
+def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli=False, *,
+          _http_probe=None, _partition_cache=False):
     cpu_profile = profile in ("cpu", "cpu-physical")
     if profile and not cpu_profile and (target or sys.platform == "win32"):
         raise EngError("Profiles need a native build on a non-Windows host.", 0, file)
@@ -2190,10 +2328,19 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         libs = ["-lgc", "-lm"] + (["-ldl"] if (bot or net or web or db) and sys.platform.startswith("linux") else []) + links
         app_flags, runtime_flags, link_flags = native_flags(profile)
         objs = runtime_objects(bot and not web, net, web, db, py, profile, scalar_steps=scalar_steps, task_deadline=gen.deadline_ms is not None, _http_probe=preview)
-        if not scalar_steps and gen.deadline_ms is None and cache_cli and os.environ.get("PLAIN_OBJECT_CACHE"):
+        inputs = None
+        if (_partition_cache and not gen.http_probe and not scalar_steps and gen.deadline_ms is None and profile is None and not point
+                and os.environ.get("PLAIN_EXPERIMENTAL_CHANNELS", "0") in ("0", "")
+                and os.environ.get("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG", "0") in ("0", "")
+                and not (bot or net or web or db or py or links)):
+            from .partition_cache import application_inputs
+            inputs = application_inputs(Gen, prog, funcs, types, file, ll, app_flags, link_flags, objs)
+        if _partition_cache and inputs is None:
+            print("incremental objects: stock fallback", file=sys.stderr)
+        if inputs is None and not scalar_steps and gen.deadline_ms is None and cache_cli and os.environ.get("PLAIN_OBJECT_CACHE"):
             from .object_cache import application_input
             ll = application_input(ll, funcs.modules.cache_sources, profile, (app_flags, runtime_flags, link_flags), objs)
-        subprocess.run(["clang", *app_flags, *link_flags, "-Wno-override-module", ll] +
+        subprocess.run(["clang", *app_flags, *link_flags, "-Wno-override-module"] + (inputs if inputs is not None else [ll]) +
                        objs + ["-o", output] + libs, check=True)
         if profile and not cpu_profile:
             print(f"profile {profile}: app {' '.join(app_flags)}; runtime {' '.join(runtime_flags)}; "

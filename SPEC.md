@@ -2088,3 +2088,8 @@ The snapshot of the edition is `editions/2026.json`; the `Editions` test checks 
 - sites, the network, databases and Python in WebAssembly and Windows programs (12.1);
 - native mobile apps: a site or an app can be installed on a phone's home screen (9.7.2, 9.7.4), but there is no build for the app stores;
 - inline buttons under a message and sending a message to everyone.
+
+The optional Linux incremental compilation preview is documented in
+[INCREMENTAL-PREVIEW.md](INCREMENTAL-PREVIEW.md). It does not change Plain syntax,
+ordinary frontend behavior, or the default language edition. Its closed subset
+cached build and ordinary clean build must agree on output and diagnostics.

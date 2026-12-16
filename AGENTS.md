@@ -656,3 +656,11 @@ For bounded binary copies use `copy file "source" to new file "target" in blocks
 For the opt-in native typed Int channel unit and its restrictions, see [CHANNEL-PREVIEW.md](CHANNEL-PREVIEW.md). Keep ordinary 2026 jobs unchanged.
 
 For real bounded-worker task snapshots and source-qualified breakpoints, use the [native parallel debugger preview](PARALLEL-DEBUG-PREVIEW.md); sequential debugging remains the default.
+
+Incremental compile preview (`check|build FILE --incremental`):
+keep default frontend behavior and ordinary LLVM IR unchanged. Preserve
+the closed zero-argument literal/forwarding checker gate; do not substitute
+cached solved signatures into contextual inference. The acceptance scripts in
+`bench/partition_build_check/` compare both frontends and count checked bodies
+and compiled objects rather than timing. This opt-in cannot be combined with
+the scalar, nested-cancel, channel, task-deadline, HTTP or parallel-debug previews.

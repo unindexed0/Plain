@@ -22,6 +22,7 @@ def directive(toks):
 class Modules:
     def __init__(self):
         self.cache_sources = []
+        self.record_sources = False
         self.declarations = {}
         self.edges = []
         self.bindings = {}

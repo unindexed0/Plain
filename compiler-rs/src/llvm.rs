@@ -148,7 +148,25 @@ fn http_literal_job<'a>(work: &'a E, types: &Types) -> Option<(&'a str, String, 
     same_local(var, parameter).then(|| (url.as_str(), basename(&assignment.file).to_string(), assignment.line))
 }
 
+#[derive(Debug, Eq, PartialEq, Clone)]
+struct UnitAbi(&'static str, Vec<&'static str>);
+
+#[derive(Debug, Eq, PartialEq, Clone)]
+enum RuntimeOwner {
+    Tls(&'static str),
+    Function(UnitAbi),
+}
+
+#[derive(Default, Debug, Eq, PartialEq)]
+struct Ownership {
+    imports: IndexMap<String, UnitAbi>,
+    strings: IndexMap<String, String>,
+    runtime: IndexMap<&'static str, RuntimeOwner>,
+}
+
 struct Gen<'a> {
+    ownership: Option<Ownership>,
+    partition_names: Option<HashMap<String, String>>,
     deadline_ms: Option<i64>,
     deadline_shape: Option<(E, i64, i64)>,
     prog: Vec<S>,
@@ -208,6 +226,8 @@ impl<'a> Gen<'a> {
         }
         let files: HashSet<String> = all.iter().map(|s| basename(if s.file.is_empty() { file } else { &s.file })).collect();
         let mut g = Gen {
+            ownership: None,
+            partition_names: None,
             prog: prog.to_vec(),
             types,
             file: file.to_string(),
@@ -363,15 +383,31 @@ impl<'a> Gen<'a> {
     }
 
     fn string(&mut self, s: &str) -> String {
-        if let Some(g) = self.strings.get(s) {
-            return g.clone();
+        let symbol = if let Some(g) = self.strings.get(s) {
+            g.clone()
+        } else {
+            let g = format!("@.s{}", self.strings.len());
+            self.strings.insert(s.to_string(), g.clone());
+            g
+        };
+        if let Some(record) = self.ownership.as_mut() {
+            record.strings.insert(symbol.clone(), s.to_string());
         }
-        let g = format!("@.s{}", self.strings.len());
-        self.strings.insert(s.to_string(), g.clone());
-        g
+        symbol
     }
 
     fn call(&mut self, ret: &str, func: &str, args: &str) -> String {
+        if let Some(record) = self.ownership.as_mut() {
+            let declared = match func {
+                "pl_out_int" => Some(("pl_out_int", vec!["i64"])),
+                "pl_out_text" => Some(("pl_out_text", vec!["ptr"])),
+                "pl_out_print" => Some(("pl_out_print", vec![])),
+                _ => None,
+            };
+            if let Some((sym, args)) = declared {
+                record.runtime.insert(sym, RuntimeOwner::Function(UnitAbi("void", args)));
+            }
+        }
         if ret == "{i64, i64}" {
             // a pair comes back through memory the function is given (as on every platform)
             let slot = self.t();
@@ -946,6 +982,11 @@ impl<'a> Gen<'a> {
             "%" => "pl_rem",
             _ => "pl_ipow",
         };
+        if func == "pl_div" {
+            if let Some(record) = self.ownership.as_mut() {
+                record.runtime.insert("pl_div", RuntimeOwner::Function(UnitAbi("i64", vec!["i64", "i64"])));
+            }
+        }
         Ok(self.call("i64", func, &format!("i64 {}, i64 {}", a, b)))
     }
 
@@ -1113,6 +1154,11 @@ impl<'a> Gen<'a> {
         Ok(r)
     }
 
+    fn function_symbol(&self, sig: &Sig) -> String {
+        self.partition_names.as_ref().and_then(|names| names.get(&sig.name)).cloned()
+            .unwrap_or_else(|| format!("plain.{}", sig.name))
+    }
+
     fn call_fn(&mut self, e: &E) -> Res<String> {
         let (func, args) = match &e.k {
             Ex::Call { func, args } => (func.borrow().clone(), args),
@@ -1127,7 +1173,11 @@ impl<'a> Gen<'a> {
             out.push(format!("{} {}", llt(pt), v));
         }
         let ret = if func.returns { llt(&self.types.ret_type(&func)) } else { "void" };
-        Ok(self.call(ret, &format!("plain.{}", func.name), &out.join(", ")))
+        let symbol = self.function_symbol(&func);
+        if let Some(record) = self.ownership.as_mut() {
+            record.imports.insert(symbol.clone(), UnitAbi(ret, pts.iter().map(llt).collect()));
+        }
+        Ok(self.call(ret, &symbol, &out.join(", ")))
     }
 
     fn builtin(&mut self, e: &E, t: &Ty) -> Res<String> {
@@ -1675,6 +1725,12 @@ impl<'a> Gen<'a> {
                     let function = self.string(&display);
                     let wait = matches!(&s.k, St::Eval(e) if matches!(&e.k, Ex::Builtin(n, _) if n == "wait"));
                     self.call("void", "pl_cpu_at", &format!("ptr {file}, i32 {}, ptr {function}, i32 {}", s.line, i32::from(wait)));
+                }
+                if let Some(record) = self.ownership.as_mut() {
+                    record.runtime.insert("pl_line", RuntimeOwner::Tls("i32"));
+                    if !self.one_file {
+                        record.runtime.insert("pl_file", RuntimeOwner::Tls("ptr"));
+                    }
                 }
                 self.emit(format!("store i32 {}, ptr @pl_line", s.line));
                 if !self.one_file {
@@ -2234,14 +2290,64 @@ impl<'a> Gen<'a> {
 
     // ── functions and the module ──
 
+    fn owns_expr(&self, e: &E, owner: Option<&Sig>, targets: &HashMap<String, Sig>) -> bool {
+        let t = self.ty(e);
+        match &e.k {
+            Ex::Num(_) => t.name() == "Int",
+            Ex::Text(_) => t.name() == "Text",
+            Ex::Var(v) => owner.is_some_and(|owner| t.name() == "Int" && v.scope == "local"
+                && v.func == owner.name && owner.params.contains(&v.name)),
+            Ex::Bin(op, a, b) => op == "/" && t.name() == "Int"
+                && [a, b].iter().all(|e| self.ty(e).name() == "Int" && self.owns_expr(e, owner, targets)),
+            Ex::Call { func, args } => {
+                let f = func.borrow();
+                targets.get(&f.name).is_some_and(|s| std::rc::Rc::ptr_eq(s, &f))
+                    && f.returns && matches!(t.name(), "Int" | "Text")
+                    && args.len() == f.params.len()
+                    && args.iter().zip(self.types.param_types(&f)).all(|(arg, pt)| {
+                        pt.name() == "Int" && self.ty(arg).name() == "Int" && self.owns_expr(arg, owner, targets)
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    fn owned_function(&mut self, sig: &Sig, targets: &HashMap<String, Sig>, linkage: &str) -> Res<Option<(String, UnitAbi, Ownership)>> {
+        if self.cpu || self.http_probe || self.debug.is_some() || self.profile_line.is_some() || self.coverage.is_some()
+            || self.coverage_preview.is_some() || !sig.returns || sig.dispatch.is_some() {
+            return Ok(None);
+        }
+        {
+            let body = sig.body.borrow();
+            let [s] = body.as_slice() else { return Ok(None) };
+            let St::Return(Some(e)) = &s.k else { return Ok(None) };
+            let ret = self.types.ret_type(sig);
+            if !matches!(ret.name(), "Int" | "Text") || ret.name() != self.ty(e).name()
+                || !self.types.param_types(sig).iter().all(|p| p.name() == "Int")
+                || !self.owns_expr(e, Some(sig), targets) {
+                return Ok(None);
+            }
+        }
+        self.ownership = Some(Ownership::default());
+        let code = self.function_with_linkage(sig, linkage);
+        let ownership = self.ownership.take().unwrap();
+        let abi = UnitAbi(llt(&self.types.ret_type(sig)), self.types.param_types(sig).iter().map(llt).collect());
+        Ok(Some((code?, abi, ownership)))
+    }
+
     fn function(&mut self, sig: &Sig) -> Res<String> {
+        self.function_with_linkage(sig, "internal")
+    }
+
+    fn function_with_linkage(&mut self, sig: &Sig, linkage: &str) -> Res<String> {
         let params = self.types.param_types(sig);
         let ret = if sig.returns { Some(self.types.ret_type(sig)) } else { None };
         let ps: Vec<String> = sig.params.iter().zip(params.iter()).map(|(n, t)| format!("{} %p.{}", llt(t), san(n))).collect();
         let header = format!(
-            "define internal {} @plain.{}({})",
+            "define {} {} @{}({})",
+            linkage,
             ret.as_ref().map(llt).unwrap_or("void"),
-            sig.name,
+            self.function_symbol(sig),
             ps.join(", ")
         );
         self.f = Fn::new(header);
@@ -2456,11 +2562,36 @@ impl<'a> Gen<'a> {
         self.f.text()
     }
 
+    fn owned_entry(&mut self, targets: &HashMap<String, Sig>) -> Res<Option<(String, UnitAbi, Ownership)>> {
+        if !self.globals.is_empty() || !self.users.is_empty() || !self.types.settings.is_empty()
+            || self.types.kinds().values().any(|k| k.name != "moment" || k.line != 0 || !k.file.is_empty())
+            || self.cpu || self.profile_line.is_some() || self.debug.is_some()
+            || self.coverage.is_some() || self.coverage_preview.is_some() || self.scalar_resume_probe || self.http_probe {
+            return Ok(None);
+        }
+        for s in &self.prog {
+            match &s.k {
+                St::FuncDef(_) => (),
+                St::Print(parts) if parts.iter().all(|e| self.owns_expr(e, None, targets)) => (),
+                _ => return Ok(None),
+            }
+        }
+        self.ownership = Some(Ownership::default());
+        let code = self.main();
+        let ownership = self.ownership.take().unwrap();
+        if !self.cdecls.is_empty() || !self.links.is_empty() { return Ok(None); }
+        Ok(Some((code?, UnitAbi("i32", vec!["i32", "ptr"]), ownership)))
+    }
+
     fn main(&mut self) -> Res<String> {
         self.f = Fn::new("define i32 @main(i32 %argc, ptr %argv)".into());
         let top: Vec<S> = self.prog.iter().filter(|s| !matches!(s.k, St::FuncDef(_))).cloned().collect();
         self.f.volatile = walk(&top).iter().any(|s| matches!(s.k, St::Try { .. })) || is_web(&self.prog);
         self.sig = None;
+        if let Some(record) = self.ownership.as_mut() {
+            record.runtime.insert("pl_init", RuntimeOwner::Function(UnitAbi("void", vec!["i32", "ptr"])));
+            record.runtime.insert("pl_file", RuntimeOwner::Tls("ptr"));
+        }
         self.emit("call void @pl_init(i32 %argc, ptr %argv)");
         if self.cpu {
             self.emit("call void @pl_cpu_start()");
@@ -2493,6 +2624,9 @@ impl<'a> Gen<'a> {
                 ));
             }
             self.extra.push(format!("@pl.kinds = private constant [{} x {{ptr, i32, ptr, ptr, i32}}] [{}]", rows.len(), rows.join(", ")));
+            if let Some(record) = self.ownership.as_mut() {
+                record.runtime.insert("pl_register_kinds", RuntimeOwner::Function(UnitAbi("void", vec!["ptr", "i32"])));
+            }
             self.emit(format!("call void @pl_register_kinds(ptr @pl.kinds, i32 {})", rows.len()));
         }
         let fname = self.string(&basename(&self.file));
@@ -2971,6 +3105,26 @@ pub fn emit(prog: &[S], types: &Types, file: &str) -> Res<String> {
     configure_nested_cancel(&mut gen,prog,file)?;
     configure_deadline(&mut gen,prog,file,list_profile)?;
     gen.module()
+}
+
+#[cfg(test)]
+pub(crate) fn verify_owned_fixture(prog: &[S], types: &Types, file: &str, expected_leaf: &str) -> Res<()> {
+    let targets: HashMap<String, Sig> = prog.iter().filter_map(|s| match &s.k {
+        St::FuncDef(sig) => Some((sig.name.clone(), sig.clone())), _ => None,
+    }).collect();
+    let leaf = targets.values().find(|s| s.name.starts_with("score_")).unwrap();
+    let caller = targets.values().find(|s| s.name.starts_with("total_")).unwrap();
+    let whole = emit(prog, types, file)?;
+    let mut g = Gen::new(prog, types, file);
+    let (body, abi, owner) = g.owned_function(leaf, &targets, "internal")?.unwrap();
+    assert_eq!(body, Gen::new(prog, types, file).function(leaf)?);
+    assert_eq!(owner.runtime["pl_div"], RuntimeOwner::Function(UnitAbi("i64", vec!["i64", "i64"])));
+    assert_eq!(owner.runtime["pl_file"], RuntimeOwner::Tls("ptr"));
+    assert!(owner.strings.values().any(|s| s == expected_leaf));
+    let (_, _, caller_owner) = g.owned_function(caller, &targets, "internal")?.unwrap();
+    assert_eq!(caller_owner.imports[&format!("plain.{}", leaf.name)], abi);
+    assert_eq!(whole, emit(prog, types, file)?);
+    Ok(())
 }
 
 // ───────────── building ─────────────
@@ -3659,6 +3813,14 @@ pub(crate) fn build_channel_ir(ir: &str, output: &Path) -> Res<()> {
 
 fn build_native_mode(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>,
                      _cache: Option<&str>, mode: NativeRuntime) -> Res<()> {
+    build_native_units(prog, ir, output, debug, profile, _cache, mode, None)
+}
+
+type PartitionRequest<'a> = (&'a Path, &'a [(String, String)], &'a mut Vec<bool>);
+
+fn build_native_units(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>,
+                      _cache: Option<&str>, mode: NativeRuntime,
+                      _partitions: Option<PartitionRequest<'_>>) -> Res<()> {
     if cfg!(windows) {
         return build_windows(&platform_ir(ir, "windows")?, output, debug);
     }
@@ -3675,13 +3837,35 @@ fn build_native_mode(prog: &[S], ir: &str, output: &Path, debug: bool, profile: 
     let py = ir.contains("call i64 @pl_py_call(");
     let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags, mode, preview)?;
     let mut cmd = tc.command();
+    let mut inputs = Vec::new();
     #[cfg(target_os = "linux")]
-    let ll = _cache.filter(|_| tc.gc.is_none() && !debug).and_then(|inputs| {
-        let salt = format!("{:?}", (inputs, profile, &flags.app, &flags.runtime, &flags.link));
-        crate::object_cache::application_input(&ll, &salt, &flags.app, &objs)
-    }).unwrap_or(ll);
+    if let Some((root, units, trace)) = _partitions.filter(|_| {
+        mode == NativeRuntime::Stock && tc.gc.is_none() && !debug && profile.is_none() && !bot && !net && !web && !db && !py
+            && !ir.contains("; plain-link: ")
+    }) {
+        let prepared: Option<Vec<(PathBuf, bool)>> = units.iter().enumerate().map(|(i, (text, abi))| {
+            let ll = dir.join(format!("partition-{i}.ll"));
+            std::fs::write(&ll, text).ok()?;
+            let salt = format!("{:?}", ("typed-partition-v1", abi, &flags.app, &flags.runtime, &flags.link));
+            crate::object_cache::partition_input(&ll, &salt, &flags.app, &objs, root, i)
+        }).collect();
+        if let Some(prepared) = prepared {
+            for (obj, hit) in prepared {
+                inputs.push(obj);
+                trace.push(hit);
+            }
+        }
+    }
+    if inputs.is_empty() {
+        #[cfg(target_os = "linux")]
+        let ll = _cache.filter(|_| tc.gc.is_none() && !debug).and_then(|inputs| {
+            let salt = format!("{:?}", (inputs, profile, &flags.app, &flags.runtime, &flags.link));
+            crate::object_cache::application_input(&ll, &salt, &flags.app, &objs)
+        }).unwrap_or(ll);
+        inputs.push(ll);
+    }
     cmd.args(&flags.app).args(&flags.link);
-    cmd.arg("-Wno-override-module").arg(&ll).args(&objs).arg("-o").arg(output);
+    cmd.arg("-Wno-override-module").args(&inputs).args(&objs).arg("-o").arg(output);
     match &tc.gc {
         Some(gc) => {
             cmd.arg(gc.join("lib").join("libgc.a")).arg("-lpthread");
@@ -3710,6 +3894,92 @@ fn build_native_mode(prog: &[S], ir: &str, output: &Path, debug: bool, profile: 
     }
     let _ = std::fs::remove_dir_all(&dir);
     r
+}
+
+fn render_owned(code: &str, extra: &[String], owner: &Ownership) -> String {
+    let mut lines = vec!["source_filename = \"plain-rust-owned-unit\"".to_owned()];
+    for (sym, UnitAbi(ret, args)) in &owner.imports {
+        lines.push(format!("declare hidden {ret} @{sym}({})", args.join(", ")));
+    }
+    for (sym, kind) in &owner.runtime {
+        lines.push(match kind {
+            RuntimeOwner::Tls(ty) => format!("@{sym} = external thread_local global {ty}"),
+            RuntimeOwner::Function(UnitAbi(ret, args)) => format!("declare {ret} @{sym}({})", args.join(", ")),
+        });
+    }
+    for (sym, value) in &owner.strings {
+        let mut bytes = value.as_bytes().to_vec();
+        bytes.push(0);
+        let enc = bytes.iter().map(|b| format!("\\{b:02X}")).collect::<String>();
+        lines.push(format!("{sym} = private constant [{} x i8] c\"{enc}\"", bytes.len()));
+    }
+    lines.extend(extra.iter().cloned());
+    lines.push(code.to_owned());
+    lines.push(String::new());
+    lines.join("\n")
+}
+
+fn private_units(prog: &[S], types: &Types, file: &str) -> Res<Option<Vec<(String, String)>>> {
+    let sigs: Vec<_> = prog.iter().filter_map(|s| match &s.k {
+        St::FuncDef(sig) => Some(sig.clone()), _ => None,
+    }).collect();
+    let targets: HashMap<_, _> = sigs.iter().map(|s| (s.name.clone(), s.clone())).collect();
+    if targets.len() != sigs.len() || sigs.len() > 15 { return Ok(None); }
+    let mut owned_slots = Vec::new();
+    let mut names = HashMap::new();
+    let mut counts = HashMap::new();
+    for sig in &sigs {
+        let origin = sig.origin.as_ref().unwrap_or(sig);
+        let identity = (origin.file.clone(), origin.line, format!("{:?}", origin.pattern));
+        let index = counts.entry(identity.clone()).or_insert(0usize);
+        let slot = (identity, *index);
+        *index += 1;
+        let abi = UnitAbi(llt(&types.ret_type(sig)), types.param_types(sig).iter().map(llt).collect());
+        let id = crate::packages::sha256(format!("{:?}", (&slot, abi)).as_bytes());
+        names.insert(sig.name.clone(), format!("plain.part.{id}"));
+        owned_slots.push((slot, sig.clone()));
+    }
+    owned_slots.sort_by(|(a, _), (b, _)| a.cmp(b));
+    let mut g = Gen::new(prog, types, file);
+    g.partition_names = Some(names.clone());
+    let Some((code, abi, owner)) = g.owned_entry(&targets)? else { return Ok(None) };
+    let mut units = vec![("main".to_owned(), render_owned(&code, &g.extra, &owner), abi, owner)];
+    for (_, s) in &owned_slots {
+        let mut g = Gen::new(prog, types, file);
+        g.partition_names = Some(names.clone());
+        let Some((code, abi, owner)) = g.owned_function(s, &targets, "hidden")? else { return Ok(None) };
+        if !g.extra.is_empty() || !g.cdecls.is_empty() || !g.links.is_empty() { return Ok(None); }
+        units.push((g.function_symbol(s), render_owned(&code, &[], &owner), abi, owner));
+    }
+    let exports: HashMap<_, _> = units.iter().map(|(s, _, abi, _)| (s.clone(), abi.clone())).collect();
+    if units.iter().any(|(_, _, _, own)| own.imports.iter().any(|(s, a)| exports.get(s) != Some(a))) {
+        return Ok(None);
+    }
+    Ok(Some(units.into_iter().map(|(s, ir, abi, own)| {
+        (ir, format!("{:?}", (s, abi, own.imports, own.runtime)))
+    }).collect()))
+}
+
+pub(crate) fn build_incremental(prog: &[S], types: &Types, file: &str, output: &Path, root: &Path)
+    -> Res<Vec<bool>> {
+    if std::env::var_os("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS").is_some()
+        || std::env::var("PLAIN_EXPERIMENTAL_HTTP").as_deref() == Ok("1")
+        || std::env::var("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG").is_ok_and(|v| !v.is_empty() && v != "0") {
+        build(prog, types, file, output)?;
+        return Ok(Vec::new());
+    }
+    let ir = emit(prog, types, file)?;
+    let mut hits = Vec::new();
+    let units = if cfg!(target_os = "linux") && std::env::var_os(SCALAR_PREVIEW_ENV).is_none()
+        && std::env::var_os("PLAIN_LIST_PROFILE_LINE").is_none()
+        && std::env::var_os("PLAIN_EXPERIMENTAL_TIMER").is_none()
+        && std::env::var_os(NESTED_CANCEL_ENV).is_none()
+        && std::env::var_os("PLAIN_EXPERIMENTAL_CHANNELS").is_none() {
+        private_units(prog, types, file)?
+    } else { None };
+    let request = units.as_deref().map(|units| (root, units, &mut hits));
+    build_native_units(prog, &ir, output, false, None, None, NativeRuntime::Stock, request)?;
+    Ok(hits)
 }
 
 // Deliberately narrow timer preview for background lambdas after type checking. A match returns milliseconds; the result is always

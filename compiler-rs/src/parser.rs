@@ -4548,6 +4548,11 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
     if std::env::var_os("PLAIN_OBJECT_CACHE").is_some() {
         modules.cache_sources.push(format!("{:?}", (file, url, crate::packages::sha256(src.as_bytes()))));
     }
+    if let Some(sources) = modules.recipe_sources.as_mut() {
+        if url.is_none() {
+            sources.insert(file.to_string(), crate::packages::sha256(src.as_bytes()));
+        }
+    }
     let mut out = Vec::new();
     let sentences = match authored_through {
         Some(last_line) => split_authored_sentences(src, file, last_line)?,
@@ -4684,26 +4689,30 @@ fn opens_group(text: &str) -> bool {
 }
 
 pub fn parse_program(src: &str, file: &str, lx: &mut Lexicon, strict: bool) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, strict, None, None)
+    read_program(src, file, lx, false, strict, None, None, false)
 }
 
 pub fn parse_test_program(src: &str, file: &str, lx: &mut Lexicon, target: &str, replacement: &str) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, false, None, Some((target, replacement)))
+    read_program(src, file, lx, false, false, None, Some((target, replacement)), false)
 }
 
 /// The sentences read into a tree, with an app's screens and taps kept as they are written (for fmt) instead of
 /// turned into the rules of a site.
 pub fn parse_as_written(src: &str, file: &str, lx: &mut Lexicon) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, true, false, None, None)
+    read_program(src, file, lx, true, false, None, None, false)
 }
 
 pub(crate) fn parse_program_with_authored_ifs(
     src: &str, file: &str, lx: &mut Lexicon, strict: bool, last_line: u32,
 ) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, strict, Some(last_line), None)
+    read_program(src, file, lx, false, strict, Some(last_line), None, false)
 }
 
-fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, strict: bool, authored_through: Option<u32>, test_mock: Option<(&str, &str)>) -> Res<(Vec<S>, Funcs)> {
+pub(crate) fn parse_recorded_program(src: &str, file: &str, lx: &mut Lexicon) -> Res<(Vec<S>, Funcs)> {
+    read_program(src, file, lx, false, false, None, None, true)
+}
+
+fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, strict: bool, authored_through: Option<u32>, test_mock: Option<(&str, &str)>, record_recipes: bool) -> Res<(Vec<S>, Funcs)> {
     // Field words are derived from this program, not an earlier check.
     lx.protected.clear();
     let mut seen = HashSet::new();
@@ -4711,6 +4720,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
         seen.insert(abspath(file));
     }
     let mut modules = Modules::default();
+    modules.recipe_sources = record_recipes.then(IndexMap::new);
     let mut replaced = false;
     let mock = test_mock.map(|(name, body)| (name, body, &mut replaced));
     let sentences = load_sentences(src, file, &mut seen, lx, file, None, &mut modules, authored_through, mock)?;

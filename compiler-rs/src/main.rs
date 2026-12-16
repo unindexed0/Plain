@@ -40,6 +40,7 @@ Usage:
     plain run   FILE [ARGS...]      build the program and run it right away
     plain build FILE [-o OUT] [--profile debug|release | --target wasm|windows]
                                     compile to a native executable (LLVM + clang), or to WebAssembly
+    plain check|build FILE --incremental  preview cached checking/building on Linux
     plain deploy FILE user@host     install a site as a systemd service and check its health
     plain test  [FILE|DIR]        run app or function tests with fresh state for each case
     plain test  FILE --fixtures JSON  run one test file with isolated fixtures
@@ -107,6 +108,18 @@ fn compile_with_test_options(
         presence::check(&prog)?;
     }
     Ok(Program { prog, types, funcs, file: path.to_string() })
+}
+
+fn finish_incremental_build(program: &Program, out: &str, root: &std::path::Path) -> Result<(), EngError> {
+    let hits = llvm::build_incremental(&program.prog, &program.types, &program.file, &PathBuf::from(out), root)?;
+    if hits.is_empty() {
+        eprintln!("incremental objects: stock fallback");
+    } else {
+        let cached = hits.iter().filter(|&&hit| hit).count();
+        eprintln!("incremental objects: built {}, reused {}", hits.len() - cached, cached);
+    }
+    println!("built {out}");
+    Ok(())
 }
 
 fn main() {
@@ -219,6 +232,64 @@ fn main() {
         println!("{}", USAGE);
         exit(2);
     }
+    let incremental = matches!(args[0].as_str(), "check" | "build")
+        && args[2..].iter().any(|a| a == "--incremental");
+    if incremental {
+        let flags: Vec<_> = args.iter().enumerate().filter(|(_, a)| *a == "--incremental").map(|(i, _)| i).collect();
+        if flags.len() != 1 || flags[0] < 2 || matches!(args[flags[0] - 1].as_str(), "-o" | "--target") {
+            eprintln!("Use --incremental once, after FILE.");
+            exit(2);
+        }
+        args.remove(flags[0]);
+        if std::env::var("PLAIN_EXPERIMENTAL_HTTP").as_deref() == Ok("1") {
+            eprintln!("--incremental cannot be combined with the HTTP preview.");
+            exit(2);
+        }
+        if std::env::var("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG").is_ok_and(|v| !v.is_empty() && v != "0") {
+            eprintln!("--incremental cannot be combined with the parallel-debug preview.");
+            exit(2);
+        }
+        if std::env::var_os("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS").is_some() {
+            eprintln!("--incremental cannot be combined with the task-deadline preview.");
+            exit(2);
+        }
+        if ["PLAIN_EXPERIMENTAL_SCALAR_STEPS", "PLAIN_EXPERIMENTAL_NESTED_CANCEL", "PLAIN_EXPERIMENTAL_CHANNELS"]
+            .iter().any(|key| std::env::var(key).is_ok_and(|v| !v.is_empty() && v != "0")) {
+            eprintln!("--incremental cannot be combined with scalar, nested-cancel or channel preview modes.");
+            exit(2);
+        }
+    }
+    let incremental_root: Option<PathBuf> = {
+        #[cfg(target_os = "linux")]
+        {
+            if incremental && !strict && vocabulary == syntax::LEXICON_JSON && profile.is_none()
+                && !args.iter().any(|a| a == "--target") && ![
+                    "PLAIN_EXPERIMENTAL_SCALAR_STEPS", "PLAIN_EXPERIMENTAL_NESTED_CANCEL",
+                    "PLAIN_EXPERIMENTAL_TIMER", "PLAIN_LIST_PROFILE_LINE",
+                ].iter().any(|k| std::env::var_os(k).is_some()) {
+                object_cache::trusted_root()
+            } else { None }
+        }
+        #[cfg(not(target_os = "linux"))]
+        { None }
+    };
+    let compile_requested = |path: &str| -> Result<(Program, bool), EngError> {
+        #[cfg(target_os = "linux")]
+        if let Some(root) = &incremental_root {
+            let src = std::fs::read_to_string(path).map_err(|_| EngError::new(format!("I can't find the file {}.", path), 0, ""))?;
+            let (mut prog, funcs) = parser::parse_recorded_program(&src, path, &mut Lexicon::load())?;
+            let (types, checked, reused) = types::check_incremental(&mut prog, &funcs, root)?;
+            let eligible = checked != 0 || reused != 0;
+            if eligible {
+                eprintln!("incremental check: checked {checked}, reused {reused}");
+            } else {
+                eprintln!("incremental check: stock fallback");
+            }
+            return Ok((Program { prog, types, funcs, file: path.to_string() }, eligible));
+        }
+        if incremental { eprintln!("incremental check: stock fallback"); }
+        Ok((compile(path, vocabulary, strict)?, false))
+    };
     let cmd = match args[0].as_str() {
         "--emit-llvm" => "ir",
         "--dump-core" => "core",
@@ -278,7 +349,7 @@ fn main() {
     if cmd == "check" && as_json {
         update::notify();
         let name = pyfmt::basename(path);
-        match compile(path, vocabulary, strict) {
+        match compile_requested(path) {
             Ok(_) => {
                 println!("{{\"ok\": true, \"file\": {}}}", pyfmt::json_str(&name));
                 exit(0)
@@ -330,7 +401,7 @@ fn main() {
         let passed = app_tests::run_tests(&source, path, &args[2..]).unwrap_or_else(|e| report(e));
         exit(if passed { 0 } else { 1 });
     }
-    let program = compile(path, vocabulary, strict).unwrap_or_else(|e| report(e));
+    let (program, incremental_eligible) = compile_requested(path).unwrap_or_else(|e| report(e));
     match cmd {
         "check" => println!("{}: no problems found.", pyfmt::basename(path)),
         "core" => println!("{}", core::dump_program(&program.prog)),
@@ -391,6 +462,9 @@ fn main() {
             match &target {
                 Some(t) => llvm::build_target(&program.prog, &program.types, &program.file, &PathBuf::from(&out), t),
                 None => {
+                    if let Some(root) = incremental_root.as_ref().filter(|_| incremental_eligible) {
+                        return finish_incremental_build(&program, &out, root).unwrap_or_else(|e| report(e));
+                    }
                     let inputs = &program.funcs.modules.cache_sources;
                     let salt = (!inputs.is_empty()).then(|| format!("{:?}:{}", inputs, packages::sha256(vocabulary.as_bytes())));
                     llvm::build_profile(&program.prog, &program.types, &program.file, &PathBuf::from(&out), profile.as_deref(), salt.as_deref())

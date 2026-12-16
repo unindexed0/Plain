@@ -8,8 +8,7 @@ use std::process::Command;
 
 const LIMIT: usize = 64 * 1024 * 1024;
 
-fn private_root(uid: u32) -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("PLAIN_OBJECT_CACHE")?);
+fn private_root(path: PathBuf, uid: u32) -> Option<PathBuf> {
     if !path.is_absolute() || path.canonicalize().ok()? != path {
         return None;
     }
@@ -56,9 +55,26 @@ fn publish(entry: &Path, key: &str, data: &[u8]) -> io::Result<()> {
     result
 }
 
-pub fn application_input(ll: &Path, salt: &str, app: &[&str], objs: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn trusted_root() -> Option<PathBuf> {
     let uid = fs::metadata("/proc/self").ok()?.uid();
-    let root = private_root(uid)?;
+    private_root(PathBuf::from(std::env::var_os("PLAIN_OBJECT_CACHE")?), uid)
+}
+
+pub fn application_input(ll: &Path, salt: &str, app: &[&str], objs: &[PathBuf]) -> Option<PathBuf> {
+    let root = PathBuf::from(std::env::var_os("PLAIN_OBJECT_CACHE")?);
+    input(ll, salt, app, objs, root, None).map(|(path, _)| path)
+}
+
+pub(crate) fn partition_input(ll: &Path, salt: &str, app: &[&str], objs: &[PathBuf],
+                              root: &Path, slot: usize) -> Option<(PathBuf, bool)> {
+    if slot >= 16 { return None; }
+    input(ll, salt, app, objs, root.to_owned(), Some(slot))
+}
+
+fn input(ll: &Path, salt: &str, app: &[&str], objs: &[PathBuf],
+         root: PathBuf, slot: Option<usize>) -> Option<(PathBuf, bool)> {
+    let uid = fs::metadata("/proc/self").ok()?.uid();
+    let root = private_root(root, uid)?;
     let cc = std::env::split_paths(&std::env::var_os("PATH")?).map(|p| p.join("clang"))
         .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0))?;
     let cc = if cc.is_absolute() { cc } else { std::env::current_dir().ok()?.join(cc) };
@@ -78,19 +94,26 @@ pub fn application_input(ll: &Path, salt: &str, app: &[&str], objs: &[PathBuf]) 
         parts.push(sha256(&fs::read(o).ok()?));
     }
     let key = sha256(&serde_json::to_vec(&parts).ok()?);
-    let entry = root.join(format!("rs-{key}.objcache"));
+    let entry = root.join(match slot {
+        Some(i) => format!("rs-part-{i}.objcache"),
+        None => format!("rs-{key}.objcache"),
+    });
     let stage = ll.with_extension("o");
-    if let Some(data) = read_entry(&entry, &key, uid) {
+    let hit = if let Some(data) = read_entry(&entry, &key, uid) {
         let mut out = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&stage).ok()?;
         out.write_all(&data).ok()?;
-        eprintln!("application object cache: hit");
+        if slot.is_none() { eprintln!("application object cache: hit"); }
+        true
     } else {
-        eprintln!("application object cache: miss");
+        if slot.is_none() { eprintln!("application object cache: miss"); }
         if !Command::new(&cc).args(app).args(["-Wno-override-module", "-c"]).arg(ll)
             .arg("-o").arg(&stage).status().ok()?.success() {
             return None;
         }
-        let _ = publish(&entry, &key, &fs::read(&stage).ok()?);
-    }
-    Some(stage)
+        let data = fs::read(&stage).ok()?;
+        if slot.is_some() && !object(&data) { return None; }
+        let _ = publish(&entry, &key, &data);
+        false
+    };
+    Some((stage, hit))
 }

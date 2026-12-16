@@ -200,7 +200,78 @@ impl Shared {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum RecipeOp { Mirror, Divide(i64) }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Recipe {
+    file: String,
+    line: u32,
+    binder: String,
+    op: RecipeOp,
+}
+
+type RecipeKey = (String, u32, String);
+type IssuedRecipes = HashMap<RecipeKey, (String, Recipe)>;
+
+#[derive(Clone)]
+struct RecipeReplay {
+    issued: Rc<IssuedRecipes>,
+    sources: Rc<IndexMap<String, String>>,
+    trace: Rc<std::cell::RefCell<Vec<String>>>,
+}
+
+fn recipe_key(sig: &Sig) -> RecipeKey {
+    let root = sig.origin.as_ref().unwrap_or(sig);
+    (root.file.clone(), root.line, format!("{:?}", root.pattern))
+}
+
+fn describe_recipe(sig: &Sig) -> Option<Recipe> {
+    if !sig.returns || sig.params.len() != 1 || !sig.param_kinds.is_empty()
+        || sig.dispatch.is_some() || !sig.member_of.borrow().is_empty() || sig.adjective || sig.part {
+        return None;
+    }
+    let body = sig.body.borrow();
+    let [stmt] = body.as_slice() else { return None };
+    let St::Return(Some(expr)) = &stmt.k else { return None };
+    let (var, op) = match &expr.k {
+        Ex::Var(_) => (expr, RecipeOp::Mirror),
+        Ex::Bin(op, a, b) if op == "/" => {
+            let Ex::Num(n) = &b.k else { return None };
+            (a, RecipeOp::Divide(*n))
+        }
+        _ => return None,
+    };
+    let Ex::Var(var) = &var.k else { return None };
+    if var.scope != "local" || var.func != sig.name || var.name != sig.params[0] {
+        return None;
+    }
+    Some(Recipe { file: stmt.file.clone(), line: stmt.line, binder: var.name.clone(), op })
+}
+
+#[cfg(test)]
+fn issue_recipes(funcs: &Funcs) -> Rc<IssuedRecipes> {
+    let mut result = HashMap::new();
+    let mut ambiguous = HashSet::new();
+    if let Some(sources) = &funcs.modules.recipe_sources {
+        for sig in &funcs.sigs {
+            let key = recipe_key(sig);
+            if funcs.modules.declarations.contains_key(&sig.file) {
+                if let (Some(source), Some(recipe)) = (sources.get(&sig.file), describe_recipe(sig)) {
+                    if result.insert(key.clone(), (source.clone(), recipe)).is_some() {
+                        ambiguous.insert(key);
+                    }
+                }
+            }
+        }
+    }
+    result.retain(|k, _| !ambiguous.contains(k));
+    Rc::new(result)
+}
+
 pub struct Checker {
+    recipe_replay: Option<RecipeReplay>,
+    sealed: Option<Rc<HashMap<String, Ty>>>,
     requirements: HashMap<String, (String, String, bool)>,
     contracts: HashMap<String, String>,
     sigs: Rc<Vec<Sig>>,
@@ -263,6 +334,8 @@ impl Checker {
     fn make(shared: &Shared, generic: HashSet<String>, lazy: bool) -> Checker {
         let kinds = shared.kinds.clone();
         let mut c = Checker {
+            recipe_replay: None,
+            sealed: None,
             requirements: HashMap::new(),
             contracts: HashMap::new(),
             sigs: shared.sigs.clone(),
@@ -2809,19 +2882,79 @@ impl Checker {
             Some(e) => e,
         };
         let t = self.expr(e)?;
+        self.flow_return(&func, t)
+    }
+
+    fn flow_return(&mut self, func: &Sig, t: Ty) -> Res<()> {
         let display = func.display.clone();
         self.ensure_sig(&func.name);
         let r = self.ret[&func.name].clone();
         self.flow(
             t,
             r,
-            self.return_message(&func, Rc::new(move |c, a, b| {
+            self.return_message(func, Rc::new(move |c, a, b| {
                 format!("\"{}\" gives back {} here and {} elsewhere.", display, c.words(a, false), c.words(b, false))
             })),
         )
     }
 
+    fn replay_function(&mut self, sig: &Sig) -> Option<Res<()>> {
+        let replay = self.recipe_replay.as_ref()?;
+        let (digest, recipe) = replay.issued.get(&recipe_key(sig))?;
+        if replay.sources.get(&sig.file) != Some(digest) || describe_recipe(sig).as_ref() != Some(recipe) {
+            return None;
+        }
+        replay.trace.borrow_mut().push(sig.file.clone());
+        let recipe = recipe.clone();
+        self.func = Some(sig.clone());
+        self.ensure_sig(&sig.name);
+        let param = self.params[&sig.name][0].clone();
+        self.vars.insert(("local".into(), sig.name.clone(), recipe.binder), param.clone());
+        self.line = recipe.line;
+        self.file = recipe.file;
+        let body = sig.body.borrow();
+        let St::Return(Some(expr)) = &body[0].k else { unreachable!() };
+        let result = (|| {
+            let ty = if let Ex::Bin(_, left, right) = &expr.k {
+                self.types.insert(left.id, param.clone());
+                self.types.insert(right.id, int());
+                let res = self.new();
+                self.arith(expr.clone(), param, int(), res.clone())?;
+                res
+            } else {
+                param
+            };
+            self.types.insert(expr.id, ty.clone());
+            self.flow_return(sig, ty)
+        })();
+        self.func = None;
+        Some(result)
+    }
+
+    fn sealed_function(&mut self, sig: &Sig) -> Option<Res<()>> {
+        let ty = self.sealed.as_ref()?.get(&sig.origin.as_ref().unwrap_or(sig).name)?.clone();
+        self.func = Some(sig.clone());
+        self.ensure_sig(&sig.name);
+        self.ret.insert(sig.name.clone(), ty.clone());
+        let body = sig.body.borrow();
+        let St::Return(Some(expr)) = &body[0].k else { unreachable!() };
+        self.line = body[0].line;
+        self.file = body[0].file.clone();
+        let result = (|| {
+            if matches!(expr.k, Ex::Call { .. }) {
+                // Stock clone/rename ordering only; the provider's result is settled.
+                self.expr(expr)?;
+            }
+            self.types.insert(expr.id, ty);
+            Ok(())
+        })();
+        self.func = None;
+        Some(result)
+    }
+
     fn function(&mut self, sig: &Sig) -> Res<()> {
+        if let Some(result) = self.sealed_function(sig) { return result; }
+        if let Some(result) = self.replay_function(sig) { return result; }
         self.func = Some(sig.clone());
         self.ensure_sig(&sig.name);
         let ps = self.params[&sig.name].clone();
@@ -3276,11 +3409,12 @@ impl Types {
 }
 
 /// Functions whose values stay open after checking the body on its own: they work with any type.
-fn find_generic(funcs: &Funcs) -> HashSet<String> {
+fn find_generic(funcs: &Funcs, replay: &Option<RecipeReplay>) -> HashSet<String> {
     let mut generic = HashSet::new();
     let shared = Shared::of(funcs);
     for sig in &funcs.sigs {
         let mut scratch = Checker::make(&shared, HashSet::new(), true);
+        scratch.recipe_replay = replay.clone();
         if scratch.function(sig).is_err() || scratch.settle().is_err() {
             continue;
         }
@@ -3486,10 +3620,15 @@ fn check_constants(c: &Checker, prog: &[S], constants: &IndexMap<String, S>) -> 
 }
 
 pub fn check(prog: &mut Vec<S>, funcs: &Funcs) -> Res<Types> {
+    check_with_recipes(prog, funcs, None)
+}
+
+fn check_with_recipes(prog: &mut Vec<S>, funcs: &Funcs, replay: Option<RecipeReplay>) -> Res<Types> {
     let settings = required_settings(prog)?;
-    let mut generic = find_generic(funcs);
+    let mut generic = find_generic(funcs, &replay);
     generic.retain(|name| !funcs.contracts.contains_key(name));
     let mut c = Checker::create(funcs, generic.clone());
+    c.recipe_replay = replay;
     c.requirements = funcs.constraints.clone();
     for (name, (declaration, result)) in &funcs.contracts {
         let ty = match result.as_str() {
@@ -3605,3 +3744,214 @@ fn cancels_work(body: &[S], seen: &mut HashSet<String>) -> bool {
     }
     false
 }
+
+#[derive(Default)]
+struct ClosedCheck {
+    results: HashMap<RecipeKey, (String, Option<(RecipeKey, String)>, String)>,
+    checked: Vec<RecipeKey>,
+    reused: Vec<RecipeKey>,
+}
+
+impl ClosedCheck {
+    fn checked_type(&mut self, prog: &mut Vec<S>, funcs: &Funcs) -> Res<Types> {
+        self.checked.clear();
+        self.reused.clear();
+        if let Some(types) = self.closed(prog, funcs)? {
+            return Ok(types);
+        }
+        self.checked.clear();
+        self.reused.clear();
+        check(prog, funcs)
+    }
+
+    fn closed(&mut self, prog: &mut Vec<S>, funcs: &Funcs) -> Res<Option<Types>> {
+        let Some(sources) = &funcs.modules.recipe_sources else { return Ok(None) };
+        let defs: HashMap<_, _> = prog.iter().filter_map(|s| match &s.k {
+            St::FuncDef(sig) => Some((sig.name.clone(), sig.clone())), _ => None,
+        }).collect();
+        if defs.is_empty() || defs.len() > 128 || funcs.sigs.len() != defs.len()
+            || funcs.sigs.iter().any(|s| !defs.get(&s.name).is_some_and(|d| Rc::ptr_eq(s, d)))
+            || !funcs.contracts.is_empty() || !funcs.constraints.is_empty() || !funcs.constants.borrow().is_empty()
+            || !funcs.modules.package_users.is_empty() {
+            return Ok(None);
+        }
+        let shared = Shared::of(funcs);
+        if shared.kinds.values().any(|k| k.name != "moment" || !k.file.is_empty() || k.line != 0) {
+            return Ok(None);
+        }
+        let allowed = |e: &E| match &e.k {
+            Ex::Num(_) | Ex::BoolLit(_) => true,
+            Ex::Text(_) => e.strict_error.is_none(),
+            Ex::Call { func, args } => {
+                let f = func.borrow();
+                args.is_empty() && defs.get(&f.name).is_some_and(|s| Rc::ptr_eq(s, &f))
+            }
+            _ => false,
+        };
+        for stmt in prog.iter() {
+            match &stmt.k {
+                St::FuncDef(sig) => {
+                    if !sig.params.is_empty() || !sig.returns || sig.part || sig.adjective || sig.dispatch.is_some()
+                        || !sig.member_of.borrow().is_empty() || !sources.contains_key(&sig.file) {
+                        return Ok(None);
+                    }
+                    let b = sig.body.borrow();
+                    let [stmt] = b.as_slice() else { return Ok(None) };
+                    if !matches!(&stmt.k, St::Return(Some(e)) if allowed(e)) { return Ok(None); }
+                }
+                St::Print(parts) if parts.iter().all(allowed) => (),
+                _ => return Ok(None),
+            }
+        }
+        let keys: HashMap<_, _> = defs.values().map(|s| (s.name.clone(), recipe_key(s))).collect();
+        if keys.values().collect::<HashSet<_>>().len() != defs.len() { return Ok(None); }
+        let mut pending: Vec<Sig> = funcs.sigs.clone();
+        let mut solved: HashMap<String, Ty> = HashMap::new();
+        let mut staged = HashMap::new();
+        let mut generic = HashSet::new();
+        while !pending.is_empty() {
+            let before = pending.len();
+            let mut next = Vec::new();
+            for sig in pending {
+                let b = sig.body.borrow();
+                let St::Return(Some(e)) = &b[0].k else { unreachable!() };
+                let dep = match &e.k {
+                    Ex::Call { func, .. } => Some(func.borrow().clone()),
+                    _ => None,
+                };
+                if dep.as_ref().is_some_and(|f| !solved.contains_key(&f.name)) {
+                    next.push(sig.clone());
+                    continue;
+                }
+                if matches!(e.k, Ex::Call { .. } | Ex::Num(_)) { generic.insert(sig.name.clone()); }
+                // Scope cache identity to resolved provider and the imported ABI, not source order or alias spelling.
+                let dep_key = dep.as_ref().map(|f| (keys[&f.name].clone(), solved[&f.name].name().to_owned()));
+                let key = keys[&sig.name].clone();
+                let source = sources[&sig.file].clone();
+                let result = if let Some((old_source, old_dep, old_type)) = self.results.get(&key) {
+                    if old_source == &source && old_dep == &dep_key { Some(old_type.clone()) } else { None }
+                } else { None };
+                let result = if let Some(name) = result {
+                    self.reused.push(key.clone());
+                    name
+                } else {
+                    let mut worker = Checker::make(&shared, HashSet::new(), true);
+                    if let Some(dep) = &dep {
+                        worker.params.insert(dep.name.clone(), Vec::new());
+                        worker.ret.insert(dep.name.clone(), solved[&dep.name].clone());
+                    }
+                    if worker.function(&sig).is_err() || worker.solve().is_err() { return Ok(None); }
+                    let name = worker.deep(&worker.ret[&sig.name]).name().to_owned();
+                    if worker.deep(&worker.ty(e)).name() != name { return Ok(None); }
+                    self.checked.push(key.clone());
+                    name
+                };
+                let ty = match result.as_str() {
+                    "Int" => int(),
+                    "Bool" => boolean(),
+                    "Text" => text_t(),
+                    _ => return Ok(None),
+                };
+                solved.insert(sig.name.clone(), ty);
+                staged.insert(key, (source, dep_key, result));
+            }
+            if next.len() == before { return Ok(None); }
+            pending = next;
+        }
+        let mut c = Checker::create(funcs, generic.clone());
+        for (name, ty) in &solved {
+            if !generic.contains(name) { c.ret.insert(name.clone(), ty.clone()); }
+        }
+        c.sealed = Some(Rc::new(solved));
+        let setup: Vec<S> = prog.iter().filter(|s| matches!(s.k, St::Print(_))).cloned().collect();
+        let def: Vec<S> = prog.iter().filter(|s| matches!(s.k, St::FuncDef(_))).cloned().collect();
+        c.block(&setup)?;
+        c.block(&def)?;
+        c.solve()?;
+        prog.retain(|s| !matches!(&s.k, St::FuncDef(sig) if generic.contains(&sig.name)));
+        for i in &c.instances {
+            prog.push(Rc::new(Stmt { line: 0, file: String::new(), authored_if: None, k: St::FuncDef(i.clone()) }));
+        }
+        let mut t = Types { c, api_schema: String::new(), settings: Vec::new() };
+        t.api_schema = crate::api::openapi(prog, &t)?;
+        self.results = staged;
+        Ok(Some(t))
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn check_incremental(prog: &mut Vec<S>, funcs: &Funcs, root: &std::path::Path)
+    -> Res<(Types, usize, usize)> {
+    use crate::packages::sha256;
+    use serde_json::{Value, json};
+    use std::fs::{self, OpenOptions};
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    const LIMIT: usize = 1 << 20;
+    let path = root.join("rs-checked-modules.json");
+    let version = sha256(&[
+        b"plain-rs-closed-v1".as_slice(), include_bytes!("types.rs").as_slice(),
+        include_bytes!("parser.rs").as_slice(), include_bytes!("modules.rs").as_slice(),
+        include_bytes!("core.rs").as_slice(), include_bytes!("syntax.rs").as_slice(),
+        crate::syntax::LEXICON_JSON.as_bytes(),
+    ].concat());
+
+    fn read_key(v: &Value) -> Option<RecipeKey> {
+        let [file, line, pattern] = v.as_array()?.as_slice() else { return None };
+        Some((file.as_str()?.to_owned(), line.as_u64()?.try_into().ok()?, pattern.as_str()?.to_owned()))
+    }
+
+    let restore = || -> Option<ClosedCheck> {
+        let st = path.symlink_metadata().ok()?;
+        if !st.is_file() || st.uid() != fs::metadata("/proc/self").ok()?.uid()
+            || st.nlink() != 1 || st.mode() & 0o7777 != 0o600 || st.len() > LIMIT as u64 { return None; }
+        let mut data = Vec::new();
+        fs::File::open(&path).ok()?.take((LIMIT + 1) as u64).read_to_end(&mut data).ok()?;
+        if data.len() > LIMIT || data.get(..64)? != sha256(data.get(64..)?).as_bytes() { return None; }
+        let v: Value = serde_json::from_slice(data.get(64..)?).ok()?;
+        let [stamp, records] = v.as_array()?.as_slice() else { return None };
+        if stamp.as_str()? != version { return None; }
+        let rows = records.as_array()?;
+        if rows.len() > 128 { return None; }
+        let mut cache = ClosedCheck::default();
+        for row in rows {
+            let [key, digest, dep, result] = row.as_array()?.as_slice() else { return None };
+            let dep = if dep.is_null() {
+                None
+            } else {
+                let [other, result] = dep.as_array()?.as_slice() else { return None };
+                Some((read_key(other)?, result.as_str()?.to_owned()))
+            };
+            let result = result.as_str()?;
+            if !matches!(result, "Int" | "Bool" | "Text") { return None; }
+            if cache.results.insert(read_key(key)?, (digest.as_str()?.to_owned(), dep, result.to_owned())).is_some() {
+                return None;
+            }
+        }
+        Some(cache)
+    };
+
+    let mut cache = restore().unwrap_or_default();
+    let types = cache.checked_type(prog, funcs)?;
+    let checked = cache.checked.len();
+    let reused = cache.reused.len();
+    if checked != 0 || reused != 0 {
+        let mut rows: Vec<_> = cache.results.iter().collect();
+        rows.sort_by(|a, b| a.0.cmp(b.0));
+        let values: Vec<_> = rows.into_iter().map(|(key, (digest, dep, result))| json!([key, digest, dep, result])).collect();
+        let bytes = serde_json::to_vec(&json!([version, values])).expect("JSON strings and tuples");
+        if bytes.len() + 64 <= LIMIT {
+            let stage = root.join(format!("rs-checked-modules-{}.tmp", std::process::id()));
+            if let Ok(mut out) = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&stage) {
+                let result = out.write_all(sha256(&bytes).as_bytes()).and_then(|_| out.write_all(&bytes));
+                drop(out);
+                if result.is_err() || fs::rename(&stage, &path).is_err() { let _ = fs::remove_file(&stage); }
+            }
+        }
+    }
+    Ok((types, checked, reused))
+}
+
+#[cfg(test)]
+#[path = "types_incremental_tests.rs"]
+mod incremental_tests;
