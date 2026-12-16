@@ -48,6 +48,10 @@ class CompileBenchmark(unittest.TestCase):
             fake.write_text("""#!/usr/bin/env python3
 from pathlib import Path
 import os, sys
+assert os.environ["BENCH_CONTROL"] == "keep"
+assert "PLAIN_EXPERIMENTAL_TIMER" not in os.environ
+assert "PLAIN_EXPERIMENTAL_HTTP_GET" not in os.environ
+assert "PLAIN_BENCH_MAIN_LTO_LINES" not in os.environ
 if sys.argv[1] == "--version":
     print("plain 0.3.0 (edition 2026) " + os.getcwd())
     sys.exit(0)
@@ -68,13 +72,17 @@ else:
 """, encoding="utf-8")
             fake.chmod(0o700)
             output = Path(tmp) / "result.json"
-            with patch.dict(os.environ, {"PLAIN_HOME": tmp, "PLAIN_LIST_PROFILE_LINE": "1",
+            with patch.dict(os.environ, {"BENCH_CONTROL": "keep", "PLAIN_EXPERIMENTAL_TIMER": "1",
+                                         "PLAIN_EXPERIMENTAL_HTTP_GET": "1",
+                                         "PLAIN_BENCH_MAIN_LTO_LINES": "1",
+                                         "PLAIN_HOME": tmp, "PLAIN_LIST_PROFILE_LINE": "1",
                                          "PLAIN_OBJECT_CACHE": tmp}):
                 self.assertEqual(measure.benchmark(fake, 2, 2026, 10, output), 0)
             raw = output.read_text(encoding="utf-8")
             self.assertNotIn(tmp, raw)
             self.assertNotIn(os.getcwd(), raw)
             report = json.loads(raw)
+            self.assertEqual(report["compiler"]["plain"], "0.3.0 (edition 2026)")
             self.assertEqual(report["measurement_sha256"], sha256(Path(measure.__file__).read_bytes()).hexdigest())
             rows = report["scenarios"]
             self.assertEqual(tuple(row["name"] for row in rows), measure.SCENARIOS)

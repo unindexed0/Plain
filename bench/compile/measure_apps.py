@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from make_big import part
-from measure import DEFAULT_PLAIN, digest, measure, measurement_sha256
+from measure import DEFAULT_PLAIN, benchmark_env, digest, measure, measurement_sha256
 
 SCHEMA = 1
 SCENARIOS = ("check_all", "clean_build_all", "edit_one_build")
@@ -76,10 +76,7 @@ def benchmark(plain, apps, parts, seed, invocation_limit, overall_limit, profile
     started = time.monotonic()
     deadline = started + overall_limit
     plain = plain.resolve(strict=True)
-    env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
-    for name in ("PLAIN_HOME", "PLAIN_LIST_PROFILE_LINE", "PLAIN_OBJECT_CACHE",
-                 "PLAIN_BENCH_MAIN_LTO_LINES", "PLAIN_EXPERIMENTAL_TIMER", "PLAIN_EXPERIMENTAL_HTTP_GET"):
-        env.pop(name, None)
+    env = benchmark_env()
 
     def version_headline(command):
         left = deadline - time.monotonic()

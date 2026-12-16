@@ -106,12 +106,18 @@ def version(command, pattern, env):
     return match.group(1) if match else None
 
 
+def benchmark_env():
+    """Keep ambient instrumentation and experimental build settings out of all probes and runs."""
+    env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
+    for name in ("PLAIN_HOME", "PLAIN_LIST_PROFILE_LINE", "PLAIN_OBJECT_CACHE",
+                 "PLAIN_BENCH_MAIN_LTO_LINES", "PLAIN_EXPERIMENTAL_TIMER", "PLAIN_EXPERIMENTAL_HTTP_GET"):
+        env.pop(name, None)
+    return env
+
+
 def benchmark(plain, parts, seed, timeout, output, profile=None, application_cache=False):
     plain = plain.resolve(strict=True)
-    env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
-    # Select system Clang and never collect timing with hidden instrumentation.
-    for name in ("PLAIN_HOME", "PLAIN_LIST_PROFILE_LINE", "PLAIN_OBJECT_CACHE"):
-        env.pop(name, None)
+    env = benchmark_env()
     original, edited, line = inputs(parts, seed)
     report = {
         "schema": 1, "profile": profile or "default", "application_cache": application_cache, "parts": parts, "seed": seed, "edit_line": line, "timeout_seconds": timeout,
