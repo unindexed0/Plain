@@ -200,6 +200,24 @@ else:
                 timer.cancel()
                 timer.join()
 
+    def test_delayed_callback_cannot_signal_reaped_group(self):
+        timers = []
+        wait = os.wait4
+
+        def reap(*args):
+            result = wait(*args)
+            timers[0].function()
+            return result
+
+        with patch.object(measure.threading.Timer, "start", lambda timer: timers.append(timer)), \
+             patch.object(measure.threading.Timer, "join"), \
+             patch.object(os, "wait4", reap), patch.object(os, "killpg") as kill:
+            result = measure.measure(["/bin/true"], ".", {}, 2)
+        kill.assert_not_called()
+        self.assertFalse(result["timed_out"])
+        self.assertEqual(result["exit_code"], 0)
+        self.assertIsInstance(result["peak_rss_kib"], int)
+
     def test_timeout(self):
         result = measure.measure([sys.executable, "-c", "import time; time.sleep(10)"], ".", os.environ, 0.1)
         self.assertTrue(result["timed_out"])

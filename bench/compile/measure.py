@@ -43,12 +43,13 @@ def measure(cmd, cwd, env, timeout):
     expired = threading.Event()
 
     stop_lock = threading.Lock()
+    disarmed = False
 
     def stop():
         # start() may raise after launching the timer. Never signal a group
         # twice, especially after the context manager has reaped its leader.
         with stop_lock:
-            if expired.is_set():
+            if disarmed or expired.is_set():
                 return
             expired.set()
             try:
@@ -76,14 +77,22 @@ def measure(cmd, cwd, env, timeout):
             stop()
             raise
         try:
-            _, status, usage = os.wait4(proc.pid, 0)
-            proc.returncode = os.waitstatus_to_exitcode(status)
+            # Keep the group leader unreaped until the watchdog is disarmed.
+            os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+        except ChildProcessError:
+            # No waitable child: never signal an unowned numeric group.
+            raise
         except BaseException:
             stop()
             raise
         finally:
+            with stop_lock:
+                disarmed = True
             timer.cancel()
             timer.join()
+        _, status, usage = os.wait4(proc.pid, 0)
+        proc.returncode = os.waitstatus_to_exitcode(status)
+
     return {"seconds": round(time.perf_counter() - start, 6), "peak_rss_kib": usage.ru_maxrss,
             "exit_code": proc.returncode, "timed_out": expired.is_set()}
 
