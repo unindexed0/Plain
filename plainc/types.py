@@ -1034,6 +1034,12 @@ class Checker:
         if n in ("link_digest", "link_stage"):
             self.eq(a0, TEXT, "An account link token is text.")
             return TEXT
+        if n in ("buffer_read_int", "buffer_read_float", "buffer_write_int", "buffer_write_float"):
+            self.has_buffers = True
+            value = FLOAT if n.endswith("_float") else INT
+            for t, want in zip(ts, [BUFFER, INT, INT, TEXT, value]):
+                self.eq(t, want, "A binary field needs a byte buffer, whole-number width and position, byte order and a matching value.")
+            return value if n.startswith("buffer_read_") else BUFFER
         if n in ("buffer_new", "buffer_get", "buffer_slice", "buffer_set"):
             self.has_buffers = True
             for i, t in enumerate(ts):
@@ -1905,7 +1911,7 @@ def check_snapshots(prog):
 
     def readable(e):
         return (not mentions(e) or path(e) or
-                (isinstance(e, Builtin) and e.name in ("length", "buffer_get", "buffer_slice") and path(e.args[0]) and not any(mentions(a) for a in e.args[1:])))
+                (isinstance(e, Builtin) and e.name in ("length", "buffer_get", "buffer_slice", "buffer_read_int", "buffer_read_float") and path(e.args[0]) and not any(mentions(a) for a in e.args[1:])))
 
     for s in walk_stmts(prog):
         if not any(mentions(e) for e in stmt_exprs(s)):
@@ -1920,7 +1926,7 @@ def check_snapshots(prog):
             if declared or not mentions(s.target):
                 if isinstance(expr, Builtin) and expr.name in ("graph_copy", "graph_snapshot") and readable(expr.args[0]):
                     continue
-                if isinstance(expr, Builtin) and expr.name in ("length", "buffer_get", "buffer_slice") and readable(expr):
+                if isinstance(expr, Builtin) and expr.name in ("length", "buffer_get", "buffer_slice", "buffer_read_int", "buffer_read_float") and readable(expr):
                     continue
         raise EngError("A snapshot is read-only. Use set (copy) with a new name before changing or passing it.",
                        s.line, s.file)
@@ -1939,7 +1945,7 @@ def check_buffers(prog):
         if isinstance(s, Assign) and isinstance(s.target, Var) and s.target.scope != "user":
             allowed.update([id(s.target), id(s.expr)])
         for x in nodes:
-            if isinstance(x, Builtin) and x.name in ("buffer_get", "buffer_set", "buffer_slice", "graph_copy", "graph_snapshot"):
+            if isinstance(x, Builtin) and x.name in ("buffer_get", "buffer_set", "buffer_slice", "buffer_read_int", "buffer_read_float", "buffer_write_int", "buffer_write_float", "graph_copy", "graph_snapshot"):
                 allowed.add(id(x.args[0]))
         if storage or any(id(x) not in allowed or not isinstance(x, (Var, Builtin)) for x in buffers):
             raise EngError("Keep byte buffers in standalone names without persistence. Read individual bytes instead.",

@@ -2929,6 +2929,34 @@ impl<'a> Parser<'a> {
         }
         let mut res = Vec::new();
         let n = toks.len();
+        if n >= 8 && toks[0].is_word(&["binary"]) && toks[1].is_word(&["integer", "decimal"])
+            && toks[3].is_word(&["at"]) && toks[6].kind == "WORD" && toks[7].kind == "STR"
+            && !toks[7].value.contains('\0')
+            && self.scope_of(&toks[6].value).is_some()
+        {
+            let read = n == 8 && toks[5].kind == "FROM";
+            let write = n >= 10 && toks[5].is_word(&["in"]) && toks[8].is_word(&["with"]);
+            if read || write {
+                let kind = if toks[1].is_word(&["integer"]) { "int" } else { "float" };
+                let name = format!("buffer_{}_{}", if read { "read" } else { "write" }, kind);
+                for width in self.expr_full(&toks[2..3])? {
+                    for i in self.expr_full(&toks[4..5])? {
+                        for order in self.expr_full(&toks[7..8])? {
+                            let args = vec![self.make_var(&toks[6].value), width.clone(), i.clone(), order];
+                            if read {
+                                res.push(builtin(&name, args));
+                            } else {
+                                for v in self.expr_full(&toks[9..])? {
+                                    let mut a = args.clone();
+                                    a.push(v);
+                                    res.push(builtin(&name, a));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Byte operations are whole phrases, not reserved words.
         if n >= 5 && toks.iter().zip(["byte", "buffer", "of", "size"]).all(|(t, w)| t.is_word(&[w])) {
             for size in self.expr_full(&toks[4..])? {

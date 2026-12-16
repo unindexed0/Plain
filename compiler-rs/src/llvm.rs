@@ -1226,6 +1226,13 @@ impl<'a> Gen<'a> {
                 let actual = if arg.is_empty() { String::new() } else { format!("ptr {a}") };
                 self.call("ptr", &name, &actual)
             }
+            "buffer_read_int" | "buffer_read_float" | "buffer_write_int" | "buffer_write_float" => {
+                let name = format!("pl_{n}");
+                let signature = ts.iter().map(|tp| llt(tp)).collect::<Vec<_>>().join(", ");
+                self.cdecls.insert(name.clone(), format!("declare {} @{name}({signature})", llt(t)));
+                let actual = ts.iter().zip(&vs).map(|(tp, v)| format!("{} {v}", llt(tp))).collect::<Vec<_>>().join(", ");
+                self.call(llt(t), &name, &actual)
+            }
             "buffer_new" | "buffer_get" | "buffer_set" | "buffer_slice" => {
                 let actual = ts.iter().zip(&vs).map(|(tp, v)| format!("{} {}", llt(tp), v)).collect::<Vec<_>>().join(", ");
                 self.call(llt(t), &format!("pl_{}", n), &actual)

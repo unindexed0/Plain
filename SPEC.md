@@ -518,6 +518,25 @@ say byte 1 of part.
   bytes to obtain whole numbers. Text length and the numeric formatter `as bytes`
   keep their previous meanings.
 
+#### Binary fields
+Read or replace a field without changing the buffer length or the input buffer:
+```text
+set packet to a byte buffer of size 2.
+set packet to binary integer 2 at 1 in packet "big" with 258.
+say binary integer 2 at 1 from packet "big".
+```
+Widths count bytes. Positions count from 1. Width and position are each a
+whole-number literal or one-word name. Use the exact byte order text literal
+`"big"` (most significant first) or `"little"` (least significant first).
+Use `binary integer` for signed two's-complement values occupying 1, 2, 4
+or 8 bytes, or `binary decimal` for IEEE 754 values occupying 4 or 8 bytes.
+Reads return a whole number or decimal respectively. Decimal writes take a
+decimal; 4-byte writes round to binary32. Non-finite decimals and finite values
+outside the format's magnitude limit are rejected. A bad width, byte order,
+short field, out-of-bounds position or unrepresentable value raises `buffer`
+without replacing the destination. A short field reports the starting
+position and required width. The standalone buffer restrictions still apply.
+
 ### 5.6 Tables
 
 ```text

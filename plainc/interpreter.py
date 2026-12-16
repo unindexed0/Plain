@@ -9,6 +9,7 @@ import os
 import random
 import re
 import secrets
+import struct
 import subprocess
 import sys
 import threading
@@ -597,6 +598,35 @@ class Interpreter:
             if not 0 <= a <= 1048576:
                 self.fail_as("buffer", "A byte buffer size must be from 0 to 1048576.")
             return bytes(a)
+        if n in ("buffer_read_int", "buffer_read_float", "buffer_write_int", "buffer_write_float"):
+            width, i, order = args[1:4]
+            floating = n.endswith("_float")
+            if width not in ((4, 8) if floating else (1, 2, 4, 8)):
+                self.fail_as("buffer", "Unsupported binary field width.")
+            if order not in ("big", "little"):
+                self.fail_as("buffer", 'Binary byte order must be "big" or "little".')
+            if i < 1 or i > len(a) or width > len(a) - i + 1:
+                self.fail_as("buffer", f"Binary field at position {i} needs {width} bytes.")
+            first = i - 1
+            last = first + width
+            fmt = ("<" if order == "little" else ">") + ("f" if width == 4 else "d")
+            if n.startswith("buffer_read_"):
+                if not floating:
+                    return int.from_bytes(a[first:last], order, signed=True)
+                result, = struct.unpack(fmt, a[first:last])
+                if not math.isfinite(result):
+                    self.fail_as("buffer", "Binary decimal must be finite and fit its width.")
+                return result
+            if floating:
+                if not math.isfinite(args[4]) or (width == 4 and abs(args[4]) > float.fromhex("0x1.fffffep127")):
+                    self.fail_as("buffer", "Binary decimal must be finite and fit its width.")
+                encoded = struct.pack(fmt, args[4])
+            else:
+                try:
+                    encoded = args[4].to_bytes(width, order, signed=True)
+                except OverflowError:
+                    self.fail_as("buffer", "Binary integer does not fit its width.")
+            return a[:first] + encoded + a[last:]
         if n in ("buffer_get", "buffer_set", "buffer_slice"):
             i = args[1]
             end = args[2] if n == "buffer_slice" else i

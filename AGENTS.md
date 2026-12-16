@@ -829,3 +829,8 @@ For shared screens, use [live fragments](LIVE-FRAGMENTS.md) for small display-on
 For whole-number sets, FIFO queues, LIFO stacks and min-heaps, use the
 [collections package](registry/README.md#collections-100). Do not write to its
 backing list directly.
+
+Use `binary integer 2 at 1 from packet "big"` to read a signed binary
+field. Replace a buffer using `set packet to binary integer 2 at 1 in packet "big" with 258.`
+Use `binary decimal` for 4- or 8-byte IEEE 754 fields. Positions start at
+one; checked bounds failures have error kind `buffer`.

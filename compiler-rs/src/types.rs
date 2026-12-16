@@ -1954,6 +1954,15 @@ impl Checker {
                 self.eq(&a0, &text_t(), m("An account link token is text."))?;
                 Ok(text_t())
             }
+            "buffer_read_int" | "buffer_read_float" | "buffer_write_int" | "buffer_write_float" => {
+                self.has_buffers = true;
+                let buf = mk("ByteBuffer", vec![]);
+                let value = if n.ends_with("_float") { float() } else { int() };
+                for (t, want) in ts.iter().zip([buf.clone(), int(), int(), text_t(), value.clone()]) {
+                    self.eq(t, &want, m("A binary field needs a byte buffer, whole-number width and position, byte order and a matching value."))?;
+                }
+                Ok(if n.starts_with("buffer_read_") { value } else { buf })
+            }
             "buffer_new" | "buffer_get" | "buffer_slice" | "buffer_set" => {
                 self.has_buffers = true;
                 for (i, t) in ts.iter().enumerate() {
@@ -3488,7 +3497,7 @@ fn check_snapshots(prog: &[S]) -> Res<()> {
     }
     fn readable(e: &E, frozen: &Frozen) -> bool {
         !mentions(e, frozen) || path(e, frozen)
-            || matches!(&e.k, Ex::Builtin(n, xs) if matches!(n.as_str(), "length" | "buffer_get" | "buffer_slice") && path(&xs[0], frozen) && !xs[1..].iter().any(|a| mentions(a, frozen)))
+            || matches!(&e.k, Ex::Builtin(n, xs) if matches!(n.as_str(), "length" | "buffer_get" | "buffer_slice" | "buffer_read_int" | "buffer_read_float") && path(&xs[0], frozen) && !xs[1..].iter().any(|a| mentions(a, frozen)))
     }
     let mut frozen = Frozen::new();
     let mut all = vec![];
@@ -3536,7 +3545,7 @@ fn check_snapshots(prog: &[S]) -> Res<()> {
                         if matches!(n.as_str(), "graph_copy" | "graph_snapshot") && readable(&xs[0], &frozen) {
                             continue;
                         }
-                        if matches!(n.as_str(), "length" | "buffer_get" | "buffer_slice") && readable(expr, &frozen) {
+                        if matches!(n.as_str(), "length" | "buffer_get" | "buffer_slice" | "buffer_read_int" | "buffer_read_float") && readable(expr, &frozen) {
                             continue;
                         }
                     }
@@ -3565,7 +3574,7 @@ fn check_buffers(prog: &[S], c: &Checker) -> Res<()> {
         }
         for x in &nodes {
             if let Ex::Builtin(n, args) = &x.k {
-                if matches!(n.as_str(), "buffer_get" | "buffer_set" | "buffer_slice" | "graph_copy" | "graph_snapshot") {
+                if matches!(n.as_str(), "buffer_get" | "buffer_set" | "buffer_slice" | "buffer_read_int" | "buffer_read_float" | "buffer_write_int" | "buffer_write_float" | "graph_copy" | "graph_snapshot") {
                     allowed.insert(args[0].id);
                 }
             }

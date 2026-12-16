@@ -1,5 +1,8 @@
 /* Lists: 1-based positions, as in everyday speech. */
 #include <stdlib.h>
+#include <float.h>
+#include <math.h>
+#include <inttypes.h>
 #include <string.h>
 
 #include "plain_rt.h"
@@ -262,4 +265,84 @@ ByteBuffer *pl_buffer_set(const ByteBuffer *b, int64_t i, int64_t value) {
     ByteBuffer *copy = pl_buffer_slice(b, 1, b->len);
     copy->data[i - 1] = (unsigned char)value;
     return copy;
+}
+
+/* The encoded format is host-independent. Validate before indexing/copying. */
+static int binary_field(const ByteBuffer *b, int64_t width, int64_t pos, const char *order, int floating) {
+    if (width != 4 && width != 8 && (floating || (width != 1 && width != 2)))
+        pl_fail_kind("buffer", "Unsupported binary field width.");
+    int little = strcmp(order, "little") == 0;
+    if (!little && strcmp(order, "big") != 0)
+        pl_fail_kind("buffer", "Binary byte order must be \"big\" or \"little\".");
+    if (pos < 1 || pos > b->len || width > b->len - pos + 1)
+        pl_fail_kind("buffer", "Binary field at position %" PRId64 " needs %" PRId64 " bytes.", pos, width);
+    return little;
+}
+
+static uint64_t binary_load(const ByteBuffer *b, int64_t width, int64_t pos, int little) {
+    uint64_t bits = 0;
+    for (int j = 0; j < width; j++)
+        bits = (bits << 8) | b->data[pos - 1 + (little ? width - 1 - j : j)];
+    return bits;
+}
+
+static ByteBuffer *binary_store(const ByteBuffer *b, int64_t width, int64_t pos, int little, uint64_t bits) {
+    ByteBuffer *copy = pl_buffer_slice(b, 1, b->len);
+    for (int j = 0; j < width; j++) {
+        copy->data[pos - 1 + (little ? j : width - 1 - j)] = (unsigned char)(bits & UINT64_C(255));
+        bits >>= 8;
+    }
+    return copy;
+}
+
+int64_t pl_buffer_read_int(const ByteBuffer *b, int64_t width, int64_t pos, const char *order) {
+    int little = binary_field(b, width, pos, order, 0);
+    uint64_t bits = binary_load(b, width, pos, little);
+    if (bits >> (width * 8 - 1)) {
+        if (width < 8) bits |= UINT64_MAX << (width * 8);
+        return -1 - (int64_t)(~bits);
+    }
+    return (int64_t)bits;
+}
+
+ByteBuffer *pl_buffer_write_int(const ByteBuffer *b, int64_t width, int64_t pos, const char *order, int64_t val) {
+    int little = binary_field(b, width, pos, order, 0);
+    if (width < 8) {
+        int64_t limit = INT64_C(1) << (width * 8 - 1);
+        if (val < -limit || val >= limit) pl_fail_kind("buffer", "Binary integer does not fit its width.");
+    }
+    return binary_store(b, width, pos, little, (uint64_t)val);
+}
+
+double pl_buffer_read_float(const ByteBuffer *b, int64_t width, int64_t pos, const char *order) {
+    int little = binary_field(b, width, pos, order, 1);
+    uint64_t bits = binary_load(b, width, pos, little);
+    double out;
+    if (width == 4) {
+        uint32_t narrow = (uint32_t)bits;
+        if ((narrow & UINT32_C(0x7f800000)) == UINT32_C(0x7f800000))
+            pl_fail_kind("buffer", "Binary decimal must be finite and fit its width.");
+        float value;
+        memcpy(&value, &narrow, sizeof value);
+        out = value;
+    } else {
+        if ((bits & UINT64_C(0x7ff0000000000000)) == UINT64_C(0x7ff0000000000000))
+            pl_fail_kind("buffer", "Binary decimal must be finite and fit its width.");
+        memcpy(&out, &bits, sizeof out);
+    }
+    return out;
+}
+
+ByteBuffer *pl_buffer_write_float(const ByteBuffer *b, int64_t width, int64_t pos, const char *order, double val) {
+    int little = binary_field(b, width, pos, order, 1);
+    if (!isfinite(val) || (width == 4 && fabs(val) > FLT_MAX))
+        pl_fail_kind("buffer", "Binary decimal must be finite and fit its width.");
+    uint64_t bits;
+    if (width == 4) {
+        float value = (float)val;
+        uint32_t narrow;
+        memcpy(&narrow, &value, sizeof narrow);
+        bits = narrow;
+    } else memcpy(&bits, &val, sizeof bits);
+    return binary_store(b, width, pos, little, bits);
 }

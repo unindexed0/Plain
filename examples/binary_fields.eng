@@ -1,0 +1,24 @@
+set data to a byte buffer of size 8.
+set big to binary integer 2 at 1 in data "big" with 258.
+set little to binary integer 2 at 1 in data "little" with 258.
+say byte 1 of big.
+say byte 2 of big.
+say byte 1 of little.
+say byte 2 of little.
+set decoded to binary integer 2 at 1 from little "little".
+say decoded.
+set encoded to binary decimal 4 at 2 in data "little" with -1.25.
+set decodedFloat to binary decimal 4 at 2 from encoded "little".
+say decodedFloat.
+set full to binary decimal 8 at 1 in data "big" with 1.5.
+set decodedFloat to binary decimal 8 at 1 from full "big".
+say decodedFloat.
+set negative to binary integer 8 at 1 in data "little" with (-9223372036854775807 minus 1).
+say binary integer 8 at 1 from negative "little".
+say byte 2 of data.
+say byte 4 of encoded.
+say byte 5 of encoded.
+say byte 1 of full.
+say byte 2 of full.
+try to set big to binary integer 1 at 1 in big "big" with 128, and if that fails, say the error kind.
+say binary integer 2 at 1 from big "big".

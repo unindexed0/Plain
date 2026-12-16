@@ -1768,6 +1768,19 @@ class Parser:
             return self.background_values(toks)
         res = []
         n = len(toks)
+        if (n >= 8 and is_word(toks[0], "binary") and is_word(toks[1], "integer", "decimal")
+                and is_word(toks[3], "at") and toks[6].kind == "WORD" and toks[7].kind == "STR"
+                and "\0" not in toks[7].value
+                and self.scope_of(toks[6].value) is not None):
+            read = n == 8 and toks[5].kind == "FROM"
+            write = n >= 10 and is_word(toks[5], "in") and is_word(toks[8], "with")
+            if read or write:
+                kind = "int" if is_word(toks[1], "integer") else "float"
+                name = "buffer_" + ("read_" if read else "write_") + kind
+                for width in self.expr_full(toks[2:3]):
+                    for i in self.expr_full(toks[4:5]):
+                        args = [self.make_var(toks[6].value), width, i, Text(toks[7].value)]
+                        res += [Builtin(name, args)] if read else [Builtin(name, args + [v]) for v in self.expr_full(toks[9:])]
         # Contextual phrases: byte, bytes and buffer remain ordinary names.
         if n >= 5 and all(is_word(t, w) for t, w in zip(toks, ("byte", "buffer", "of", "size"))):
             res += [Builtin("buffer_new", [size]) for size in self.expr_full(toks[4:])]

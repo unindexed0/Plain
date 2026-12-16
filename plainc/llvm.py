@@ -867,6 +867,10 @@ class Gen:
             arg = "ptr" if n in ("link_digest", "link_stage") else ""
             self.cdecls[name] = f"declare ptr @{name}({arg})"
             return self.call("ptr", name, f"ptr {a}" if arg else "")
+        if n in ("buffer_read_int", "buffer_read_float", "buffer_write_int", "buffer_write_float"):
+            name = "pl_" + n
+            self.cdecls[name] = f"declare {llt(t)} @{name}(" + ", ".join(llt(tp) for tp in ts) + ")"
+            return self.call(llt(t), name, ", ".join(f"{llt(tp)} {v}" for tp, v in zip(ts, vs)))
         if n in ("buffer_new", "buffer_get", "buffer_set", "buffer_slice"):
             actual = ", ".join(f"{llt(tp)} {v}" for tp, v in zip(ts, vs))
             return self.call(llt(t), "pl_" + n, actual)
