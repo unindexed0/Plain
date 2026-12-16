@@ -266,3 +266,12 @@ The local fixture in `examples/package_docs` has two versions and changes the me
 PLAIN_BIN="$PWD/compiler-rs/target/release/plain" PLAIN_DOCS_NATIVE=1 \
   python -m unittest discover -s tests -p test_package_docs.py
 ```
+
+## Checking a lock against advisories
+
+Run `plain audit FILE --advisories LOCAL.json` with a trusted local advisory snapshot
+(see SPEC 7.2.1). Audit is offline and read-only. See
+[the mock snapshot](../tests/fixtures/dependency_audit/advisories.json) and run
+`python3 tests/dependency_audit_cli.py /path/to/plain` from the repository root for a local
+registry rehearsal: the affected transitive package fails, an explicit `get` installs the
+fixed version, and the same snapshot then has no match. The mock IDs do not describe real issues.

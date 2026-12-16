@@ -27,6 +27,7 @@ Usage:
     engc.py get   --locked FILE       restore a clean cache from plain.lock on GNU/Linux
     engc.py docs PACKAGE X.Y.Z       print versioned package API documentation
     engc.py search WORD               find packages in the registry
+    engc.py audit FILE --advisories LOCAL.json [--json]   audit locked named packages offline
     engc.py publish FILE --name N --version V --url U
                                       the registry entry for a file you have put online
     engc.py queue --state DIR COMMAND  manage a local durable queue preview
@@ -118,6 +119,9 @@ def check_report(path, error=None):
 
 
 def main(argv):
+    if argv[:1] == ["audit"]:
+        from plainc.audit import cli
+        return cli(argv[1:])
     if argv[:1] == ["docs"]:
         from plainc.package_docs import main as docs
         return docs(argv[1:])

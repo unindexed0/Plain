@@ -895,3 +895,7 @@ known clients. Only opt into running examples when their code is trusted.
 Use `plain docs PACKAGE X.Y.Z` for pinned named packages with explicit prefix function or
 ordinary command exports. Document one caller sentence per `Example:` comment. Keep internal
 helpers unlisted and preserve the emitted lock with distributed examples.
+
+Use `plain audit FILE --advisories LOCAL.json` to check locked named dependencies
+against a trusted local advisory snapshot before explicitly choosing an update.
+An incomplete audit is not a clean result.

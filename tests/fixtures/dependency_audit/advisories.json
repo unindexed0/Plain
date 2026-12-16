@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "advisories": [
+    {
+      "id": "MOCK-0910-0001",
+      "package": "demo-route",
+      "affected_versions": ["1.0.0"],
+      "fixed_version": "1.0.1"
+    }
+  ]
+}

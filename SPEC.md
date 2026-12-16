@@ -962,6 +962,31 @@ For local maintenance, the [package compatibility report](registry/PACKAGE-COMPA
 compares standalone module call signatures and known callers using both
 edition-2026 compilers. It does not change language or package resolution.
 
+#### 7.2.1 Offline dependency advisories
+
+`plain audit FILE --advisories LOCAL.json [--json]` compares named package versions in the adjacent
+2026 `plain.lock` with an explicitly supplied local advisory snapshot. It follows authored imports
+through local files and digest-checked package files already in `plain-packages/`. Each matching
+advisory reports one shortest dependency path (first in source order on ties), the affected locked
+version, and the fixed version reported by the snapshot. It does not download anything, check whether
+the fix has been installed or is compatible, or change the lock. Run `plain get FILE` explicitly to
+refresh package selections when ready, and rerun audit.
+
+Schema 1 is a JSON object with integer `schema: 1` and an `advisories` array. Each row has exactly
+`id`, `package`, `affected_versions` (a nonempty array of distinct exact registry version strings), and
+`fixed_version` (an exact version not in that affected list). Advisory IDs are unique. IDs and package
+names start with an ASCII letter or digit and contain up to 128 ASCII letters, digits, hyphens and
+underscores. Versions have one to eight numeric components of one to nine digits each. Duplicate JSON
+keys, malformed inputs, unresolved imports, inconsistent locks and URL-only packages mean the audit is
+incomplete, not clean. A URL-only import has no version identity to compare against the snapshot.
+Inputs are limited to 4 MiB each, sources to 32 MiB total, and traversal to 4,096 sources and a
+64-step path (including the main file). Run from a stable, trusted local checkout. This command does
+not authenticate the snapshot or prove absence of vulnerabilities.
+
+Exit status: 0 no matches; 1 advisories matched; 2 audit could not complete. JSON output has
+`ok`, `status` (`clean`, `affected`, or `error`) and either `findings` or an error `message`.
+Each finding has `id`, `package`, `version`, `path`, and `fixed_version`.
+
 ## 8. Comparisons
 
 | Meaning | Forms |
@@ -2361,6 +2386,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain fmt FILE` | lays the program out the one standard way: two spaces for each level of the program's real structure, a long sentence's next lines one level deeper, comments with the sentence after them, no spaces at the ends of lines and no runs of empty lines. Words never change. If the Core IR would change, the file is left alone. `--check` only says whether `fmt` is needed (exit code 1) |
 | `plain get FILE` | downloads the packages the program uses and writes `plain.lock` (sections 7.1 and 7.2) |
 | `plain get --locked FILE` | restores a clean cache from the existing lock on GNU/Linux; never changes the lock |
+| `plain audit FILE --advisories LOCAL.json` | read-only audit against a local advisory snapshot (section 7.2.1) |
 | `plain docs PACKAGE X.Y.Z` | prints versioned explicitly exported definitions, comments and checked runnable examples (section 7.2) |
 | `plain search WORD`, `plain publish FILE …` | the package registry (section 7.2) |
 | `plain profile FILE`, `engc.py profile FILE` | run a Linux console program with cooperative CPU estimates (partial) |
