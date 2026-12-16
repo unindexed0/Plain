@@ -1,0 +1,12 @@
+to find the blocking of a number
+  wait 60 seconds.
+  give back the number + 1.
+that's all.
+set seed to 10.
+set blocker to blocking of seed, in the background.
+set divisor to 0.
+set queued to 42 divided by divisor, in the background.
+cancel pending queued.
+cancel pending queued.
+try to say the result of queued, and if that fails, say the error kind.
+try to say the result of queued, and if that fails, say the error kind.

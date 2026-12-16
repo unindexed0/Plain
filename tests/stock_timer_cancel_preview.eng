@@ -1,0 +1,22 @@
+to find delayed of a number
+  wait 60 seconds.
+  give back the number.
+that's all.
+set seed to 10.
+set firstjob to delayed of seed, in the background.
+repeat 1023 times
+  set filler to delayed of seed, in the background.
+that's all.
+set marker to 77, in the background.
+say the result of marker.
+cancel pending firstjob.
+cancel pending firstjob.
+try to say the result of firstjob, and if that fails, say the error kind.
+try to say the result of firstjob, and if that fails, say the error kind.
+set seed to 11.
+set secondjob to delayed of seed, in the background.
+set witness to 88, in the background.
+say the result of witness.
+cancel pending secondjob.
+cancel pending secondjob.
+try to say the result of secondjob, and if that fails, say the error kind.

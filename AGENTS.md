@@ -385,6 +385,8 @@ Use `cancel pending job.` only for work that might still be queued. Catch `cance
 not the cancellation. Running or finished work keeps its result, including errors. Repeating the
 request is safe. The eager interpreter has no queue. Keep cancellation outside rollback blocks.
 
+The separate [nested timer cancellation preview](NESTED-CANCEL-PREVIEW.md) is opt-in and native-only. Select propagation explicitly only for the supported private timer child; do not assume ordinary background work can interrupt a running call.
+
 ## Files, JSON, the network
 
 ```plain

@@ -12,6 +12,17 @@ use crate::pyfmt::basename;
 use crate::syntax::{EngError, Res};
 use crate::types::{float, ratio_t, text_t, Ty, Types};
 
+mod cancel_effect;
+
+#[derive(Clone, Copy)]
+enum NestedCancel { ParentOnly, Propagate }
+
+impl NestedCancel {
+    fn entry(self) -> &'static str {
+        match self { Self::ParentOnly => "pl_nested_timer_parent_only", Self::Propagate => "pl_nested_timer_propagate" }
+    }
+}
+
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
 pub const RUNTIME: [(&str, &str); 25] = [
@@ -125,6 +136,8 @@ struct Gen<'a> {
     cpu: bool,
     cpu_physical_probe: bool,
     scalar_resume_probe: bool,
+    nested_cancel: Option<NestedCancel>,
+    nested_cancel_name: Option<String>,
     timer_enabled: bool,
     timers: IndexMap<String, i64>,
     coverage: Option<(String, Vec<TracePoint>)>,
@@ -178,6 +191,8 @@ impl<'a> Gen<'a> {
             cpu: false,
             cpu_physical_probe: false,
             scalar_resume_probe: false,
+            nested_cancel: None,
+            nested_cancel_name: None,
             timer_enabled: cfg!(target_os = "linux") && !web && !is_bot(prog)
                 && std::env::var("PLAIN_EXPERIMENTAL_TIMER").as_deref() == Ok("1"),
             timers: IndexMap::new(),
@@ -634,6 +649,11 @@ impl<'a> Gen<'a> {
                     let p = self.t();
                     self.emit(format!("{} = getelementptr inbounds i64, ptr {}, i64 {}", p, env, k + 1));
                     self.emit(format!("store i64 {}, ptr {}", v, p));
+                }
+                if self.nested_cancel_name.as_ref() == Some(&name) {
+                    let entry = self.nested_cancel.expect("nested cancellation policy selected").entry();
+                    self.cdecls.insert(entry.into(), format!("declare ptr @{entry}(ptr, ptr)"));
+                    return Ok(self.call("ptr", entry, &format!("ptr @plain.{}.job, ptr {}", san(&name), env)));
                 }
                 if let Some(ms) = self.timers.get(&name) {
                     return Ok(self.call("ptr", "pl_job_start_timer", &format!(
@@ -2596,6 +2616,19 @@ impl<'a> Gen<'a> {
                 }
             }
         }
+        if self.nested_cancel.is_some() {
+            let candidates: Vec<_> = background_lambdas(&self.prog).into_iter().filter(|lam| {
+                matches!(&lam.k, Ex::Lambda { name,.. } if !self.timers.contains_key(name))
+                    && scalar_tail_shape::check(lam,self.types,&self.timers).is_some_and(|shape| shape.delay.is_some())
+            }).collect();
+            let candidate = match candidates.as_slice() {
+                [candidate] if self.prog.iter().filter(|s| matches!(&s.k,
+                    St::Assign { target,expr } if target.var().is_some_and(|v|v.scope=="global")
+                    && matches!(&expr.k, Ex::Background(lam) if std::rc::Rc::ptr_eq(lam,candidate)))).count()==1 => candidate,
+                _ => return Err(EngError::new("Private timer cancellation needs exactly one direct nested timer parent.",0,&self.file)),
+            };
+            if let Ex::Lambda { name,.. } = &candidate.k { self.nested_cancel_name=Some(name.clone()); }
+        }
         let mut fns = Vec::new();
         for s in self.prog.clone() {
             if let St::FuncDef(sig) = &s.k {
@@ -2787,12 +2820,37 @@ fn background_lambdas(prog: &[S]) -> Vec<E> {
 
 const SCALAR_PREVIEW_ENV: &str = "PLAIN_EXPERIMENTAL_SCALAR_STEPS";
 
+const NESTED_CANCEL_ENV: &str = "PLAIN_EXPERIMENTAL_NESTED_CANCEL";
+
+fn nested_cancel_mode(file: &str) -> Res<Option<NestedCancel>> {
+    match std::env::var(NESTED_CANCEL_ENV).as_deref() {
+        Ok("parent-only") => Ok(Some(NestedCancel::ParentOnly)),
+        Ok("propagate") => Ok(Some(NestedCancel::Propagate)),
+        Ok("0") | Err(std::env::VarError::NotPresent) => Ok(None),
+        _ => Err(EngError::new(format!("{NESTED_CANCEL_ENV} must be 0, parent-only, or propagate."),0,file)),
+    }
+}
+
+fn configure_nested_cancel(gen: &mut Gen<'_>, prog: &[S], file: &str) -> Res<()> {
+    gen.nested_cancel = nested_cancel_mode(file)?;
+    if gen.nested_cancel.is_some() {
+        if !(gen.scalar_resume_probe && gen.timer_enabled) {
+            return Err(EngError::new("Nested cancellation preview needs both scalar steps and timer previews.",0,file));
+        }
+        cancel_effect::check(prog,file)?;
+    }
+    Ok(())
+}
+
 fn scalar_preview(prog: &[S], file: &str, unsupported: bool) -> Res<bool> {
     let enabled = match std::env::var(SCALAR_PREVIEW_ENV).as_deref() {
         Ok("1") => true,
         Ok("0") | Err(std::env::VarError::NotPresent) => false,
         _ => return Err(EngError::new(format!("{SCALAR_PREVIEW_ENV} must be 0 or 1."), 0, file)),
     };
+    if nested_cancel_mode(file)?.is_some() && !enabled {
+        return Err(EngError::new("Nested cancellation preview needs both scalar steps and timer previews.",0,file));
+    }
     if enabled && (unsupported || !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog)) {
         return Err(EngError::new("Scalar steps preview requires an uninstrumented native Linux console build.", 0, file));
     }
@@ -2803,6 +2861,7 @@ pub fn emit(prog: &[S], types: &Types, file: &str) -> Res<String> {
     let mut gen = Gen::new(prog, types, file);
     let list_profile = std::env::var_os("PLAIN_LIST_PROFILE_LINE").is_some_and(|p| !p.is_empty());
     gen.scalar_resume_probe = scalar_preview(prog, file, list_profile)?;
+    configure_nested_cancel(&mut gen,prog,file)?;
     gen.module()
 }
 
@@ -3211,6 +3270,7 @@ pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profi
     }
     let list_profile = std::env::var_os("PLAIN_LIST_PROFILE_LINE").filter(|point| !point.is_empty());
     gen.scalar_resume_probe = scalar_preview(prog, file, !matches!(profile, None | Some("release")) || list_profile.is_some())?;
+    configure_nested_cancel(&mut gen,prog,file)?;
     if matches!(profile, Some("cpu" | "cpu-physical")) {
         if !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog) {
             return Err(EngError::new("CPU profiling requires a native Linux console program.", 0, file));
@@ -3390,6 +3450,50 @@ fn build_private_scalar(prog: &[S], types: &Types, file: &str, output: &Path, ti
     gen.timer_enabled = timer;
     // Do not involve the application-object cache in the private preview.
     build_native_mode(prog, &gen.module()?, output, false, None, None, NativeRuntime::ScalarSteps)
+}
+
+#[cfg(test)]
+fn build_private_nested_cancel(prog: &[S], types: &Types, file: &str, output: &Path, policy: NestedCancel) -> Res<String> {
+    if !cfg!(target_os="linux") || is_web(prog) || is_bot(prog) {
+        return Err(EngError::new("Private scalar steps are limited to Linux console builds.",0,file));
+    }
+    cancel_effect::check(prog,file)?;
+    let mut gen=Gen::new(prog,types,file);
+    gen.scalar_resume_probe=true;
+    gen.timer_enabled=true;
+    gen.nested_cancel=Some(policy);
+    let ir=gen.module()?;
+    build_native_mode(prog,&ir,output,false,None,None,NativeRuntime::ScalarSteps)?;
+    Ok(ir)
+}
+
+#[cfg(all(test,target_os="linux"))]
+#[test]
+#[ignore = "requires native Clang, LLD and Boehm GC"]
+fn authored_nested_cancel_acceptance() {
+    let dir=temp_dir("nested-cancel-acceptance");
+    for (file, src, policy, expected) in [
+        ("nested.eng",include_str!("../../tests/nested.eng"),NestedCancel::ParentOnly,"13\ncancelled\ncancelled\n14\ncancelled\n"),
+        ("full_capacity.eng",include_str!("../../tests/full_capacity.eng"),NestedCancel::Propagate,include_str!("../../tests/full_capacity.expected")),
+    ] {
+        let p=crate::compile_source(src,file).unwrap();
+        let binary=dir.join(file.replace(".eng",""));
+        let ir=build_private_nested_cancel(&p.prog,&p.types,file,&binary,policy).unwrap();
+        assert_eq!(ir.matches(&format!("call ptr @{}(",policy.entry())).count(),1);
+        assert_eq!(ir.matches("call i64 @pl_scalar_timer_tail(").count(),1);
+        let out=Command::new("timeout").args(["5s",binary.to_str().unwrap()])
+            .envs([("PLAIN_WORKERS","1"),("PLAIN_QUEUE_LIMIT","0")]).output().unwrap();
+        assert!(out.status.success(),"{:?}",out);
+        assert_eq!(out.stdout,expected.as_bytes());
+        assert!(out.stderr.is_empty(),"{:?}",out);
+    }
+    let file="rolled_back.eng";
+    let p=crate::compile_source(include_str!("../../tests/rolled_back.eng"),file).unwrap();
+    let binary=dir.join("not-built");
+    let e=build_private_nested_cancel(&p.prog,&p.types,file,&binary,NestedCancel::Propagate).unwrap_err();
+    assert!(e.message.contains("Cancellation effects could not be proven"));
+    assert!(!binary.exists());
+    let _=std::fs::remove_dir_all(dir);
 }
 
 fn build_native_mode(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>,

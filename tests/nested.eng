@@ -1,0 +1,21 @@
+to find delayed of a number
+  wait 60 seconds.
+  give back the number.
+that's all.
+to find parent of a number
+  set child to delayed of the number, in the background.
+  give back (the result of child) + the number.
+that's all.
+set seed to 12.
+set waiting to parent of seed, in the background.
+set witness to 13, in the background.
+say the result of witness.
+cancel pending waiting.
+cancel pending waiting.
+try to say the result of waiting, and if that fails, say the error kind.
+try to say the result of waiting, and if that fails, say the error kind.
+set alternate to delayed of seed, in the background.
+set second to 14, in the background.
+say the result of second.
+cancel pending alternate.
+try to say the result of alternate, and if that fails, say the error kind.

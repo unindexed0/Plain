@@ -925,10 +925,18 @@ typedef int64_t (*JobFn)(void *env);
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
 enum StepOutcome { READY, SUSPENDED };
 #endif
+enum NestedCancelPolicy {
+    NESTED_CANCEL_LEGACY,
+    NESTED_CANCEL_PARENT_ONLY,
+    NESTED_CANCEL_PROPAGATE
+};
+
 typedef struct BgJob {
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
     enum StepOutcome outcome;
     struct BgJob *owner, *pending_resume;
+    enum NestedCancelPolicy nested_cancel_policy;
+    int nested_cancel_requested;
     int is_nested_timer;
 #endif
     JobFn fn, before_wait;
@@ -997,7 +1005,16 @@ static void run_job(BgJob *j) {
     if (setjmp(t.jb) == 0) {
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
         j->outcome = READY;
-        int64_t v = j->fn(j->env);
+        int stop = 0;
+        if (j->nested_cancel_policy != NESTED_CANCEL_LEGACY) {
+            pthread_mutex_lock(&pool_mu);
+            if ((stop = j->nested_cancel_requested)) {
+                j->nested_cancel_requested = 0;
+                j->cancelled = 1;
+            }
+            pthread_mutex_unlock(&pool_mu);
+        }
+        int64_t v = stop ? 0 : j->fn(j->env);
         if (j->outcome == READY) j->value = v;
 #else
         j->value = j->fn(j->env);
@@ -1063,13 +1080,7 @@ static int pool_withdraw_pending(BgJob *j) {
 #if PL_TIMER_CLOCK
 static void resume_due(void);
 
-/* A reserved timer slot may still be evaluating its argument. Only
- * the parked list confers ownership to a canceller, under pool_mu. */
-static int timer_withdraw_pending(BgJob *j) {
-    if (pool_stopping || j->done || !j->before_wait || !timers) return 0;
-    /* An already elapsed wait succeeds, even if no worker published it yet. */
-    resume_due();
-    if (j->done) return 0;
+static int timer_unlink_locked(BgJob *j) {
     BgJob **slot = &timers;
     while (*slot && *slot != j) slot = &(*slot)->next;
     if (!*slot) return 0;
@@ -1080,14 +1091,54 @@ static int timer_withdraw_pending(BgJob *j) {
     if (slot == &timers) pthread_cond_broadcast(pool_work);
     return 1;
 }
+
+/* A reserved timer slot may still be evaluating its argument. Only
+ * the parked list confers ownership to a canceller, under pool_mu. */
+static int timer_withdraw_pending(BgJob *j) {
+    if (pool_stopping || j->done || !j->before_wait || !timers) return 0;
+    /* An already elapsed wait succeeds, even if no worker published it yet. */
+    resume_due();
+    if (j->done) return 0;
+    return timer_unlink_locked(j);
+}
+#endif
+
+#if defined(PLAIN_PRIVATE_SCALAR_STEPS) && PL_TIMER_CLOCK
+/* Under pool_mu. Expire due children before attempting parked withdrawal. */
+static int nested_cancel_parked_parent(BgJob *parent) {
+    if (!parent->nested_cancel_policy || parent->done || parent->queued || pool_stopping)
+        return 0;
+    resume_due();
+    if (parent->queued || parent->done) return 0;
+    BgJob *tracked = step_pending;
+    while (tracked && tracked != parent) tracked = tracked->pending_resume;
+    if (!tracked) return 0;
+    BgJob *child = ((ScalarFrame *)parent->env)->child;
+    if (!child->is_nested_timer || child->owner != parent || child->done) return 0;
+    if (parent->nested_cancel_policy == NESTED_CANCEL_PROPAGATE) {
+        if (!timer_unlink_locked(child)) return 0;
+        child->owner = NULL;
+        child->env = NULL;
+        child->cancelled = child->done = 1;
+    }
+    scalar_cancel(parent);
+    pthread_cond_broadcast(pool_done);
+    return 1;
+}
 #endif
 
 void pl_job_cancel(void *job, const char *what) {
     BgJob *j = job;
     if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
     pthread_mutex_lock(&pool_mu);
+#if defined(PLAIN_PRIVATE_SCALAR_STEPS) && PL_TIMER_CLOCK
+    if (nested_cancel_parked_parent(j)) {
+        pthread_mutex_unlock(&pool_mu);
+        return;
+    }
+#endif
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
-    if (j->fn == scalar_resume) {
+    if (j->nested_cancel_policy == NESTED_CANCEL_LEGACY && j->fn == scalar_resume) {
         pthread_mutex_unlock(&pool_mu);
         return;
     }
@@ -1097,12 +1148,21 @@ void pl_job_cancel(void *job, const char *what) {
     if (!withdrawn) withdrawn = timer_withdraw_pending(j);
 #endif
     if (withdrawn) {
+#ifdef PLAIN_PRIVATE_SCALAR_STEPS
+        if (j->fn == scalar_resume) scalar_untrack(j);
+#endif
         j->env = NULL;
         j->cancelled = j->done = 1;
         pthread_cond_broadcast(pool_done);
     }
+#ifdef PLAIN_PRIVATE_SCALAR_STEPS
+    else if (j->nested_cancel_policy != NESTED_CANCEL_LEGACY && !j->done && !j->cancelled && !pool_stopping) {
+        j->nested_cancel_requested = 1;
+    }
+#endif
     pthread_mutex_unlock(&pool_mu);
 }
+
 
 #if PL_TIMER_CLOCK
 static int earlier(struct timespec a, struct timespec b) {
@@ -1136,6 +1196,29 @@ static void resume_due(void) {
 }
 
 #endif
+
+#if defined(PLAIN_PRIVATE_SCALAR_STEPS) && PL_TIMER_CLOCK
+/* Worker has unwound, but no parent frame ownership or ready continuation
+ * has been published. Only this worker may interpret its provisional frame. */
+static int nested_cancel_unpublished(BgJob *parent) {
+    if (!parent->nested_cancel_requested || !parent->nested_cancel_policy || pool_stopping)
+        return 0;
+    ScalarFrame *frame = parent->env;
+    BgJob *child = frame->child;
+    if (!child->is_nested_timer || child->owner) return 0;
+    resume_due();
+    if (parent->nested_cancel_policy == NESTED_CANCEL_PROPAGATE && !child->done) {
+        if (!timer_unlink_locked(child)) return 0;
+        child->env = NULL;
+        child->cancelled = child->done = 1;
+    }
+    parent->env = NULL;
+    parent->nested_cancel_requested = 0;
+    parent->cancelled = parent->done = 1;
+    return 1;
+}
+#endif
+
 static void *pool_worker(void *unused) {
     (void)unused;
     for (;;) {
@@ -1180,7 +1263,10 @@ static void *pool_worker(void *unused) {
         scalar_current = NULL;
         if (j->outcome == SUSPENDED) {
             pthread_mutex_lock(&pool_mu);
-            scalar_publish(j);
+#if PL_TIMER_CLOCK
+            if (!nested_cancel_unpublished(j))
+#endif
+                scalar_publish(j);
             pthread_cond_broadcast(pool_done);
             pthread_mutex_unlock(&pool_mu);
             continue;
@@ -1213,6 +1299,9 @@ static void *pool_worker(void *unused) {
 #else
         pthread_mutex_lock(&pool_mu);
         j->env = NULL;
+#endif
+#ifdef PLAIN_PRIVATE_SCALAR_STEPS
+        j->nested_cancel_requested = 0;
 #endif
         j->done = 1;
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
@@ -1287,9 +1376,13 @@ static void pool_start(void) {
 
 /* Optional specialization for "wait literal milliseconds; return argument".
  * fn remains the full blocking implementation, including inline/debug paths. */
-void *pl_job_start_timer(JobFn fn, void *env, JobFn before_wait, int64_t ms) {
+static void *nested_admit(JobFn fn, void *env, JobFn before_wait, int64_t ms, enum NestedCancelPolicy policy) {
+    (void)policy;
     BgJob *j = GC_MALLOC(sizeof *j);
     j->fn = fn;
+#ifdef PLAIN_PRIVATE_SCALAR_STEPS
+    j->nested_cancel_policy = policy;
+#endif
     if (ms > 0 && ms <= INT32_MAX) {
         j->before_wait = before_wait;
         j->wait_ms = ms;
@@ -1328,6 +1421,14 @@ void *pl_job_start_timer(JobFn fn, void *env, JobFn before_wait, int64_t ms) {
     j->done = 1;  /* not shared until this function returns */
     return j;
 }
+
+void *pl_job_start_timer(JobFn fn, void *env, JobFn before_wait, int64_t ms) {
+    return nested_admit(fn, env, before_wait, ms, NESTED_CANCEL_LEGACY);
+}
+#ifdef PLAIN_PRIVATE_SCALAR_STEPS
+void *pl_nested_timer_parent_only(JobFn fn, void *env) { return nested_admit(fn, env, NULL, 0, NESTED_CANCEL_PARENT_ONLY); }
+void *pl_nested_timer_propagate(JobFn fn, void *env) { return nested_admit(fn, env, NULL, 0, NESTED_CANCEL_PROPAGATE); }
+#endif
 
 void *pl_job_start(JobFn fn, void *env) {
     return pl_job_start_timer(fn, env, NULL, 0);

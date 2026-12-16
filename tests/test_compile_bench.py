@@ -52,6 +52,7 @@ assert os.environ["BENCH_CONTROL"] == "keep"
 assert "PLAIN_EXPERIMENTAL_TIMER" not in os.environ
 assert "PLAIN_EXPERIMENTAL_HTTP_GET" not in os.environ
 assert "PLAIN_EXPERIMENTAL_SCALAR_STEPS" not in os.environ
+assert "PLAIN_EXPERIMENTAL_NESTED_CANCEL" not in os.environ
 assert "PLAIN_BENCH_MAIN_LTO_LINES" not in os.environ
 if sys.argv[1] == "--version":
     print("plain 0.3.0 (edition 2026) " + os.getcwd())
@@ -76,6 +77,7 @@ else:
             with patch.dict(os.environ, {"BENCH_CONTROL": "keep", "PLAIN_EXPERIMENTAL_TIMER": "1",
                                          "PLAIN_EXPERIMENTAL_HTTP_GET": "1",
                                          "PLAIN_EXPERIMENTAL_SCALAR_STEPS": "1",
+                                         "PLAIN_EXPERIMENTAL_NESTED_CANCEL": "propagate",
                                          "PLAIN_BENCH_MAIN_LTO_LINES": "1",
                                          "PLAIN_HOME": tmp, "PLAIN_LIST_PROFILE_LINE": "1",
                                          "PLAIN_OBJECT_CACHE": tmp}):

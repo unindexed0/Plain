@@ -193,6 +193,8 @@ def scalar_tail_shape(lam, types, timers):
 class Gen:
     def __init__(self, prog, funcs, types, file):
         self.scalar_resume_probe = False
+        self.nested_cancel_policy = "legacy"
+        self.nested_cancel_name = None
         self.profile_line = None
         self.cpu = False
         self.cpu_physical_probe = False
@@ -484,6 +486,10 @@ class Gen:
                 p = f.t()
                 f.emit(f"{p} = getelementptr inbounds i64, ptr {env}, i64 {k}")
                 f.emit(f"store i64 {v}, ptr {p}")
+            if lam.name == self.nested_cancel_name:
+                entry = "pl_nested_timer_" + self.nested_cancel_policy.replace("-", "_")
+                self.cdecls[entry] = f"declare ptr @{entry}(ptr, ptr)"
+                return self.call("ptr", entry, f"ptr @plain.{san(lam.name)}.job, ptr {env}")
             if lam.name in self.timers:
                 name = san(lam.name)
                 return self.call("ptr", "pl_job_start_timer",
@@ -1709,6 +1715,21 @@ class Gen:
                 ms = _timer_delay(lam, self.types)
                 if ms is not None:
                     self.timers[lam.name] = ms
+        if self.nested_cancel_policy != "legacy":
+            # Enroll exactly one direct top-level timer-aware scalar wrapper.
+            candidates = []
+            all_candidates = []
+            for lam in background_lambdas(self.prog):
+                shape = scalar_tail_shape(lam, self.types, self.timers) if lam.name not in self.timers else None
+                if shape and shape[-1] is not None:
+                    all_candidates.append(lam)
+            for s in self.prog:
+                if isinstance(s, Assign) and isinstance(s.target, Var) and s.target.scope == "global" \
+                        and isinstance(s.expr, Background) and s.expr.work in all_candidates:
+                    candidates.append(s.expr.work)
+            if len(candidates) != 1 or len(all_candidates) != 1:
+                raise EngError("Private timer cancellation needs exactly one direct nested timer parent.", 0, self.file)
+            self.nested_cancel_name = candidates[0].name
         fns = [self.function(s.sig) for s in self.prog if isinstance(s, FuncDef)]
         fns += [self.lambda_function(lam) for lam in lambdas_in(self.prog)]
         fns += [self.slot_function(lam) for lam in parallel_lambdas(self.prog)]
@@ -1817,6 +1838,7 @@ def walk_all(prog):
 def emit(prog, funcs, types, file=""):
     gen = Gen(prog, funcs, types, file)
     gen.scalar_resume_probe = scalar_preview(prog, file, unsupported=bool(os.environ.get("PLAIN_LIST_PROFILE_LINE")))
+    configure_nested_cancel(gen, prog, file)
     return gen.module()
 
 
@@ -1839,11 +1861,32 @@ _SCALAR_BUILD_ENV = "PLAIN_EXPERIMENTAL_SCALAR_STEPS"
 _SCALAR_RUNTIME_DEFINE = "-DPLAIN_PRIVATE_SCALAR_STEPS"
 
 
+_NESTED_CANCEL_ENV = "PLAIN_EXPERIMENTAL_NESTED_CANCEL"
+
+
+def nested_cancel_mode(file):
+    mode = os.environ.get(_NESTED_CANCEL_ENV, "0")
+    if mode not in ("0", "parent-only", "propagate"):
+        raise EngError(f"{_NESTED_CANCEL_ENV} must be 0, parent-only, or propagate.", 0, file)
+    return "legacy" if mode == "0" else mode
+
+
+def configure_nested_cancel(gen, prog, file):
+    gen.nested_cancel_policy = nested_cancel_mode(file)
+    if gen.nested_cancel_policy != "legacy":
+        if not (gen.scalar_resume_probe and gen.timer_enabled):
+            raise EngError("Nested cancellation preview needs both scalar steps and timer previews.", 0, file)
+        from .cancel_effect_preview import check as check_cancel_effects
+        check_cancel_effects(prog, file)
+
+
 def scalar_preview(prog, file, *, unsupported=False):
     value = os.environ.get(_SCALAR_BUILD_ENV, "0")
     if value not in ("0", "1"):
         raise EngError(f"{_SCALAR_BUILD_ENV} must be 0 or 1.", 0, file)
     enabled = value == "1"
+    if nested_cancel_mode(file) != "legacy" and not enabled:
+        raise EngError("Nested cancellation preview needs both scalar steps and timer previews.", 0, file)
     if enabled and (unsupported or not sys.platform.startswith("linux") or is_web(prog) or is_bot(prog)):
         raise EngError("Scalar steps preview requires an uninstrumented native Linux console build.", 0, file)
     return enabled
@@ -1991,6 +2034,7 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         target or profile not in (None, "release") or point))
     gen = Gen(prog, funcs, types, file)
     gen.scalar_resume_probe = scalar_steps
+    configure_nested_cancel(gen, prog, file)
     if profile == "debug" or cpu_profile or target:
         gen.timer_enabled = False
     if cpu_profile:
