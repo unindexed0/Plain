@@ -42,6 +42,7 @@ const USAGE: &str = "plain: compiler for Plain, a programming language written a
 Usage:
     plain migration-preview FILE [--rename TABLE OLD NEW]  inspect managed SQLite changes
     plain migration-rename FILE TABLE OLD NEW  apply one managed column rename
+    plain migrate-edition FILE --from 2026 --to 2027 [--write NEW_DIRECTORY]
     plain --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
     plain --version                 the version and the edition of the vocabulary
     plain update                    install the latest verified release
@@ -150,6 +151,18 @@ fn finish_incremental_build(program: &Program, out: &str, root: &std::path::Path
 
 fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
+    if all.first().is_some_and(|cmd| cmd == "migrate-edition") {
+        let driver = std::env::var_os("PLAIN_MIGRATE_DRIVER").map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../engc.py"));
+        let python = std::env::var_os("PLAIN_PYTHON").filter(|v| !v.is_empty()).unwrap_or_else(|| "python3".into());
+        let executable = std::env::current_exe().unwrap_or_else(|e| {
+            eprintln!("Edition migration needs the running compiler path: {e}"); exit(1)
+        });
+        match Command::new(python).arg(&driver).arg("_edition-migration").arg(executable).args(&all[1..]).status() {
+            Ok(status) => exit(status.code().unwrap_or(1)),
+            Err(e) => { eprintln!("Edition migration needs Python and the matching checkout's engc.py (PLAIN_MIGRATE_DRIVER): {e}"); exit(1); }
+        }
+    }
     if all.first().is_some_and(|cmd| cmd == "audit") { exit(audit::cli(&all[1..])); }
     if all.first().is_some_and(|cmd| cmd == "docs") {
         match package_docs::generate(&all[1..]) {

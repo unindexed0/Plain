@@ -2756,6 +2756,12 @@ They follow ordinary keyword capitalization rules. Quoted spellings are still te
 `set enabled to true. if enabled, say "On".` prints `On`. In 2026 the bare words are not literals
 and can still be used as names.
 
+The [edition migration command](EDITION-MIGRATION.md) previews supported local-source
+renames with `plain migrate-edition FILE --from 2026 --to 2027`. It performs no
+in-place writes: optional `--write NEW_DIRECTORY` creates a separately checked
+source tree. Unsupported or uncertain occurrences remain untouched and are
+reported for manual review.
+
 The snapshot of the edition is `editions/2026.json`; the `Editions` test checks the vocabulary against it.
 
 See [the compatibility matrix](COMPATIBILITY.md) for CLI, library and data guarantees, the frozen release test gate, and deprecation or migration decisions.

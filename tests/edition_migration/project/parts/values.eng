@@ -1,0 +1,3 @@
+# These two definitions live in an imported file.
+set true to 7.
+   set False to 11.

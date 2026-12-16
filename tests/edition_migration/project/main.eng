@@ -1,0 +1,6 @@
+Note: true and false names are kept here deliberately.
+use "parts/values.eng".
+
+# Preserve the comment's spelling true, false and __UTF8_NOTE__.
+say TRUE. say false.
+say "true false __UTF8_NOTE__".

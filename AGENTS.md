@@ -20,6 +20,8 @@ reports separate errors when fresh inference can verify they are unrelated. Add 
 same exact sentence ranges the LSP uses; see [type diagnostics](TYPE-ERRORS.md).
 
 Release numbers and vocabulary editions are independent; see [the version policy](VERSIONING.md).
+Preview an [edition migration](EDITION-MIGRATION.md) before exporting new source.
+Leave uncertain names, package versions and saved data unchanged.
 
 ## Local function modules
 

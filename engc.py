@@ -4,6 +4,7 @@
 Usage:
     engc.py migration-preview FILE [--rename TABLE OLD NEW] inspect managed SQLite changes
     engc.py migration-rename FILE TABLE OLD NEW  apply one managed column rename
+    engc.py migrate-edition FILE --from 2026 --to 2027 [--write NEW_DIRECTORY]
     engc.py --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
     engc.py profile FILE [ARGS...]   native Linux CPU estimates (partial, main thread only)
     engc.py profile --physical FILE [ARGS...]  preview native Linux CPU stacks
@@ -130,6 +131,12 @@ def check_report(path, error=None):
 
 
 def main(argv):
+    if argv[:1] == ["migrate-edition"]:
+        from plainc.edition_migration import main as migration
+        return migration(argv[1:])
+    if argv[:1] == ["_edition-migration"] and len(argv) >= 2:
+        from plainc.edition_migration import main as migration
+        return migration(argv[2:], [argv[1]])
     if argv[:1] == ["audit"]:
         from plainc.audit import cli
         return cli(argv[1:])
