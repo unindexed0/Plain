@@ -13,6 +13,7 @@ use crate::syntax::{EngError, Res};
 use crate::types::{float, ratio_t, text_t, Ty, Types};
 
 mod cancel_effect;
+mod wasi_regions;
 
 #[derive(Clone, Copy)]
 enum NestedCancel { ParentOnly, Propagate }
@@ -219,6 +220,7 @@ struct Gen<'a> {
     coverage: Option<(String, Vec<TracePoint>)>,
     coverage_preview: Option<CoveragePreview>,
     private_fixture: bool,
+    wasi_regions: bool,
 }
 
 impl<'a> Gen<'a> {
@@ -289,6 +291,7 @@ impl<'a> Gen<'a> {
             coverage: None,
             coverage_preview: None,
             private_fixture: false,
+            wasi_regions: false,
         };
         g.main_locals = g.private_globals();
         g
@@ -2092,11 +2095,17 @@ impl<'a> Gen<'a> {
                 self.write_target(target, r, &t)?;
             }
             St::Print(parts) => {
+                if self.wasi_regions {
+                    self.call("void", "pl_wasi_region_begin", "");
+                }
                 self.cover_full_statement(s, TraceArm::Print);
                 let mut vals = Vec::new();
                 for p in parts {
                     let pt = self.ty(p);
                     vals.push((pt, self.expr_s(p, false)?));
+                }
+                if self.wasi_regions {
+                    self.call("void", "pl_wasi_region_end", "");
                 }
                 for (t, v) in vals {
                     self.out_value("out", v, &t);
@@ -3588,11 +3597,17 @@ const PLATFORM_LIMITS: &[(&str, &str)] = &[
     ("call ptr @pl_run_output(", "run other programs"),
     ("; plain-link: ", "call C libraries"),
 ];
+const WASI_LIMITS: &[(&str, &str)] = &[
+    ("call i64 @pl_db_indexes(", "use a database"),
+    ("call i64 @pl_db_keep(", "use a database"),
+    ("call void @pl_db_keep_pair(", "use a database"),
+];
 const WASM_SOURCES: [&str; 11] = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c", "wasm/sjlj.c"];
 
 /// The LLVM IR made for Linux, adjusted for another platform, or an error if the program can't run there.
 fn platform_ir(ir: &str, target: &str) -> Res<String> {
-    for (call, what) in PLATFORM_LIMITS {
+    let extra = if target == "wasm" { WASI_LIMITS } else { &[] };
+    for (call, what) in PLATFORM_LIMITS.iter().chain(extra) {
         if ir.contains(call) {
             let name = if target == "windows" { "Windows" } else { "WebAssembly" };
             let hint = if target == "windows" && cfg!(windows) {
@@ -3690,13 +3705,43 @@ fn build_windows(ir: &str, output: &Path, debug: bool) -> Res<()> {
     r
 }
 
+// LLVM 19 switched from the bundled old helpers to the wasi-libc ABI.
+fn wasi_setjmp() -> Res<(String, Option<PathBuf>)> {
+    fn driver(option: &str) -> Option<String> {
+        let out = Command::new("clang").args(["--target=wasm32-wasi", "-L/usr/lib/wasm32-wasi", option])
+            .output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+    let hint = || EngError::new("To build for WebAssembly, use a Clang driver with a matching WASI SDK.", 0, "");
+    let version = driver("-dumpversion").ok_or_else(hint)?;
+    let major: u32 = version.split('.').next().and_then(|p| p.parse().ok()).ok_or_else(hint)?;
+    if major < 19 {
+        return Ok((version, None));
+    }
+    let archive = driver("-print-file-name=libsetjmp.a").ok_or_else(hint)?;
+    let archive = PathBuf::from(archive);
+    if !archive.is_file() {
+        return Err(EngError::new("WebAssembly builds with Clang 19 or later need wasi-libc's libsetjmp.a for this target.", 0, ""));
+    }
+    Ok((version, Some(archive)))
+}
+
 /// Build for another platform: "wasm" gives a WebAssembly (WASI) program, run with wasmtime, wasmer or node.
-fn build_for(ir: &str, target: &str, output: &Path) -> Res<()> {
+fn build_for(ir: &str, target: &str, output: &Path, regions: bool) -> Res<()> {
     let ir = platform_ir(ir, target)?;
     if target == "windows" {
         return build_windows(&ir, output, false);
     }
-    let parts: Vec<&str> = RUNTIME.iter().flat_map(|(n, s)| [*n, *s]).collect();
+    let (version, setjmp) = wasi_setjmp()?;
+    let mut parts: Vec<&str> = RUNTIME.iter().flat_map(|(n, s)| [*n, *s]).collect();
+    parts.push(&version);
+    let archive_path = setjmp.as_ref().map(|p| p.to_string_lossy());
+    if let Some(path) = &archive_path {
+        parts.push(path);
+    }
+    if regions {
+        parts.push("wasi-regions-v1");
+    }
     let cache = std::env::temp_dir().join(format!("plain-runtime-rs-{}-{}", target, hash(&parts)));
     for (name, src) in RUNTIME {
         let p = cache.join(name);
@@ -3707,7 +3752,7 @@ fn build_for(ir: &str, target: &str, output: &Path) -> Res<()> {
             std::fs::write(&p, src).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
         }
     }
-    let flags: Vec<String> = [
+    let mut flags: Vec<String> = [
         "--target=wasm32-wasi",
         "-nostdlibinc",
         "-isystem",
@@ -3721,6 +3766,9 @@ fn build_for(ir: &str, target: &str, output: &Path) -> Res<()> {
     .map(|s| s.to_string())
     .chain(["-I".to_string(), cache.join("wasm").to_string_lossy().to_string(), "-I".to_string(), cache.to_string_lossy().to_string()])
     .collect();
+    if regions {
+        flags.push("-DPLAIN_WASI_REGIONS".into());
+    }
     let mut objs = Vec::new();
     for name in WASM_SOURCES {
         let base = name.rsplit('/').next().unwrap();
@@ -3740,6 +3788,7 @@ fn build_for(ir: &str, target: &str, output: &Path) -> Res<()> {
         .arg("-Wno-override-module")
         .arg(&ll)
         .args(&objs)
+        .args(setjmp)
         .args(["-L/usr/lib/wasm32-wasi", "-lm", "-o"])
         .arg(output));
     let _ = std::fs::remove_dir_all(&dir);
@@ -3752,7 +3801,15 @@ pub fn build_target(prog: &[S], types: &Types, file: &str, output: &Path, target
     gen.http_probe = false;
     configure_deadline(&mut gen,prog,file,true)?;
     gen.timer_enabled = false;
-    build_for(&gen.module()?, target, output)
+    if target == "wasm" {
+        gen.wasi_regions = wasi_regions::enabled(prog, types, file)?;
+        if gen.wasi_regions {
+            for symbol in ["pl_wasi_region_begin", "pl_wasi_region_end"] {
+                gen.cdecls.insert(symbol.into(), format!("declare void @{symbol}()"));
+            }
+        }
+    }
+    build_for(&gen.module()?, target, output, gen.wasi_regions)
 }
 
 pub fn build(prog: &[S], types: &Types, file: &str, output: &Path) -> Res<()> {

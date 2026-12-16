@@ -1,0 +1,5 @@
+To find subtotal of a number, give back the sum of (the number, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 11).
+Set batch to 0.
+Repeat 20000 times:
+  Add 1 to batch.
+  Say subtotal of batch.

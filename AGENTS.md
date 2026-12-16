@@ -935,3 +935,8 @@ The stdio DAP reuses the reference sentence debugger in a subprocess.
 For debugger changes reproduce imported source stops, locals and caller
 frames with the DAP wire test; do not widen it to attach, evaluate or network
 transports. The editor's launch UI is a separate integration.
+
+For long-running WASI calculations, use the checked `PLAIN_WASI_MEMORY=regions`
+subset only for closed, whole-number scratch work. Do not treat it as general
+GC or as authority to use host files. See [WASI memory and host
+capabilities](WASI-MEMORY.md) for the exact supported subset and host setup.

@@ -293,6 +293,7 @@ class FunctionOwnership:
 
 
 class Gen:
+    wasi_regions = False
     _ownership = None
     _partition_names = None
 
@@ -1438,7 +1439,11 @@ class Gen:
                 f.emit(f"{r} = add i64 {cur}, {v}")
             self.write_target(s.target, r, t)
         elif isinstance(s, Print):
+            if self.wasi_regions:
+                self.call("void", "pl_wasi_region_begin")
             vals = [(self.T(p), self.expr(p, False)) for p in s.parts]
+            if self.wasi_regions:
+                self.call("void", "pl_wasi_region_end")
             for t, v in vals:
                 self.out_value("out", v, t)
             self.call("void", "pl_out_print")
@@ -2324,6 +2329,9 @@ PLATFORM_LIMITS = [("call i64 @pl_sock_", "use loopback sockets"), ("call ptr @p
                    ("call i64 @pl_py_call(", "call Python"),
                    ("call i64 @pl_run(", "run other programs"), ("call ptr @pl_run_output(", "run other programs"),
                    ("; plain-link: ", "call C libraries")]
+WASI_LIMITS = [("call i64 @pl_db_indexes(", "use a database"),
+               ("call i64 @pl_db_keep(", "use a database"),
+               ("call void @pl_db_keep_pair(", "use a database")]
 WASM_SOURCES = ["core.c", "text.c", "list.c", "map.c", "files.c", "json.c", "crypto.c", "pattern.c", "time.c", "jsonpath.c", "wasm/sjlj.c"]
 WASM_FLAGS = ["--target=wasm32-wasi", "-nostdlibinc", "-isystem", "/usr/include/wasm32-wasi",
               "-mllvm", "-wasm-enable-sjlj", "-mexception-handling"]
@@ -2331,7 +2339,7 @@ WASM_FLAGS = ["--target=wasm32-wasi", "-nostdlibinc", "-isystem", "/usr/include/
 
 def platform_ir(ir, target):
     """The LLVM IR made for Linux, adjusted for another platform, or an error if the program can't run there."""
-    for call, what in PLATFORM_LIMITS:
+    for call, what in PLATFORM_LIMITS + (WASI_LIMITS if target == "wasm" else []):
         if call in ir:
             name = {"wasm": "WebAssembly", "windows": "Windows"}[target]
             raise EngError(f"This program can't be built for {name}: it would {what}, and {name} programs can't. "
@@ -2358,19 +2366,40 @@ def windows_flags():
             os.path.join(gc, "include")], gc
 
 
-def build_for(ir, target, output):
+def wasi_setjmp():
+    """LLVM 19 switched from the bundled old helpers to the wasi-libc ABI."""
+    driver = ["clang", "--target=wasm32-wasi", "-L/usr/lib/wasm32-wasi"]
+    try:
+        version = subprocess.check_output([*driver, "-dumpversion"], text=True).strip()
+        major = int(version.split(".", 1)[0])
+        if major < 19:
+            return version, []
+        archive = subprocess.check_output([*driver, "-print-file-name=libsetjmp.a"], text=True).strip()
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        raise EngError("To build for WebAssembly, use a Clang driver with a matching WASI SDK.") from None
+    if not os.path.isfile(archive):
+        raise EngError("WebAssembly builds with Clang 19 or later need wasi-libc's libsetjmp.a for this target.")
+    return version, [archive]
+
+
+def build_for(ir, target, output, *, regions=False):
     """Build for another platform: "wasm" gives a WebAssembly (WASI) program, run with wasmtime, wasmer or node;
     "windows" gives a Windows program (cross-compiled with MinGW-w64)."""
     ir = platform_ir(ir, target)
     if target == "windows":
         return build_windows(ir, output)
-    h = hashlib.sha256()
+    version, setjmp = wasi_setjmp()
+    h = hashlib.sha256(version.encode() + b"\0" + b"\0".join(os.fsencode(p) for p in setjmp))
+    if regions:
+        h.update(b"wasi-regions-v1\0")
     for name in WASM_SOURCES + ["plain_rt.h", "plain_packet.h", "json.h", "unicode16.h", "unicode16_data.h", "wasm/gc.h", "wasm/pthread.h", "wasm/setjmp.h"]:
         with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
             h.update(name.encode() + f.read())
     cache = os.path.join(tempfile.gettempdir(), f"plain-runtime-{target}-{h.hexdigest()[:16]}")
     os.makedirs(cache, exist_ok=True)
     flags = WASM_FLAGS + ["-I", os.path.join(RUNTIME_DIR, "wasm"), "-I", RUNTIME_DIR, "-O2"]
+    if regions:
+        flags.append("-DPLAIN_WASI_REGIONS")
     objs = []
     for name in WASM_SOURCES:
         obj = os.path.join(cache, os.path.basename(name)[:-2] + ".o")
@@ -2383,7 +2412,7 @@ def build_for(ir, target, output):
         ll = os.path.join(d, "out.ll")
         with open(ll, "w", encoding="utf-8") as f:
             f.write(ir)
-        subprocess.run(["clang", *flags, "-Wno-override-module", ll, *objs, "-L/usr/lib/wasm32-wasi", "-lm",
+        subprocess.run(["clang", *flags, "-Wno-override-module", ll, *objs, *setjmp, "-L/usr/lib/wasm32-wasi", "-lm",
                         "-o", output], check=True)
 
 
@@ -2442,9 +2471,15 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         gen.cdecls["pl_profile_snapshot"] = "declare void @pl_profile_snapshot(i32)"
         gen.cdecls["pl_profile_add"] = "declare void @pl_profile_add(ptr, i64, ptr, i32)"
     configure_deadline(gen,prog,file,bool(target or profile not in (None,"release") or point))
+    if target == "wasm":
+        from .wasi_regions import enabled
+        gen.wasi_regions = enabled(prog, types, file)
+        if gen.wasi_regions:
+            for symbol in ("pl_wasi_region_begin", "pl_wasi_region_end"):
+                gen.cdecls[symbol] = f"declare void @{symbol}()"
     ir = gen.module()
     if target:
-        return build_for(ir, target, output)
+        return build_for(ir, target, output, regions=gen.wasi_regions)
     bot = is_bot(prog)
     with tempfile.TemporaryDirectory() as d:
         ll = os.path.join(d, "out.ll")

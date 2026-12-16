@@ -159,8 +159,59 @@ void pl_fail_again(void) { propagate(caught.payload, error_kind, "%s", last_erro
 /* "f applied to x" where f was never given a function */
 void pl_no_function(const char *what) { pl_fail_kind("function", "\"%s\" holds no function yet.", what); }
 
-void *pl_alloc(int64_t n) { return GC_MALLOC(n ? (size_t)n : 1); }   /* 64-bit on every platform, as the generated code calls it */
-char *pl_alloc_text(size_t n) { return GC_MALLOC_ATOMIC(n ? n : 1); }
+#if defined(__wasi__) && defined(PLAIN_WASI_REGIONS)
+#include <stddef.h>
+
+/* No scanning of the Wasm stack or compiler locals. The compiler proves that
+ * only the scalar result of this region survives; all allocation is private. */
+typedef union WasmBlock WasmBlock;
+union WasmBlock {
+    max_align_t alignment;
+    WasmBlock *next;
+};
+static WasmBlock *wasm_temporary;
+static int wasm_region;
+
+void pl_wasi_region_begin(void) {
+    if (wasm_region || wasm_temporary) abort();
+    wasm_region = 1;
+}
+
+void pl_wasi_region_end(void) {
+    if (!wasm_region) abort();
+    while (wasm_temporary) {
+        WasmBlock *block = wasm_temporary;
+        wasm_temporary = block->next;
+        free(block);
+    }
+    wasm_region = 0;
+}
+
+static void *wasm_region_alloc(size_t size, int clear) {
+    if (size > SIZE_MAX - sizeof(WasmBlock)) abort();
+    WasmBlock *block = malloc(sizeof *block + size);
+    if (!block) abort();
+    block->next = wasm_temporary;
+    wasm_temporary = block;
+    return clear ? memset(block + 1, 0, size) : block + 1;
+}
+#endif
+
+void *pl_alloc(int64_t n) {   /* 64-bit on every platform, as generated code calls it */
+#if defined(__wasi__) && defined(PLAIN_WASI_REGIONS)
+    if (wasm_region) {
+        if (n < 0 || (uint64_t)n > SIZE_MAX) abort();
+        return wasm_region_alloc(n ? (size_t)n : 1, 1);
+    }
+#endif
+    return GC_MALLOC(n ? (size_t)n : 1);
+}
+char *pl_alloc_text(size_t n) {
+#if defined(__wasi__) && defined(PLAIN_WASI_REGIONS)
+    if (wasm_region) return wasm_region_alloc(n ? n : 1, 0);
+#endif
+    return GC_MALLOC_ATOMIC(n ? n : 1);
+}
 const char *nz(const char *s) { return s ? s : ""; }
 
 char *pl_strdup(const char *s) {

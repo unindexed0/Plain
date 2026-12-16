@@ -1,5 +1,6 @@
 /* The helpers LLVM 18 calls for setjmp/longjmp in WebAssembly (the Emscripten ABI, with WebAssembly
  * exceptions carrying the longjmp). One thread, so plain globals are enough. */
+#if __clang_major__ < 19
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -46,3 +47,4 @@ void __wasm_longjmp(void *env, int val) {
     longjmp_args.val = val;
     __builtin_wasm_throw(1, &longjmp_args);
 }
+#endif

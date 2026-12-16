@@ -2445,9 +2445,9 @@ lookups are silent. `PLAIN_NO_UPDATE_CHECK=1` skips these lookups.
 
 ### 12.1 Other platforms
 
-`plain build program.eng --target wasm` makes `program.wasm`, a WebAssembly program for WASI. Run it with any WASI runtime (`wasmtime program.wasm`) or with Node.js 22: `node tools/run-wasm.mjs program.wasm`. It sees the current folder as its files. It needs `wasi-libc` (Debian/Ubuntu: `apt install wasi-libc`). The tests build examples this way with both compilers and check that they print exactly what the native programs print.
+`plain build program.eng --target wasm` makes `program.wasm`, a WebAssembly program for WASI. Run it with any WASI runtime (`wasmtime program.wasm`) or with Node.js 22: `node tools/run-wasm.mjs program.wasm`. It sees the current folder as its files. It needs `wasi-libc` (Debian/Ubuntu: `apt install wasi-libc`). The tests build examples this way with both compilers and check that they print exactly what the native programs print. For the default process-lifetime heap, optional checked regions, and capability limits, see [WASI memory and host capabilities](WASI-MEMORY.md).
 
-- `try` works (setjmp/longjmp become WebAssembly exceptions). Work `at the same time` and `in the background` is done one item after another, which gives the same results; there is no garbage collector, so memory is given back when the program ends.
+- `try` works (setjmp/longjmp become WebAssembly exceptions). Work `at the same time` and `in the background` is done one item after another, which gives the same results; there is no general garbage collector, so ordinary allocations are given back when the program ends.
 - A program that fetches pages, serves a site, answers messages, uses a database, calls Python or C libraries, or runs other programs is refused with the reason.
 
 On Windows x64, install the native `plain.exe` with `install.ps1` in PowerShell or `install.sh` in Git Bash. The installation bundles Zig and Boehm GC. `plain run program.eng` runs the compiled program and `plain build program.eng` keeps `program.exe`. Rerun the installer to update.
