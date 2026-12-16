@@ -5666,6 +5666,24 @@ impl<'a> Parser<'a> {
         let n = toks.len();
         let k: Vec<&str> = toks.iter().map(|t| t.kind.as_str()).collect();
         let w = |i: usize, words: &[&str]| -> bool { i < n && toks[i].is_word(words) };
+        if n > 4 && w(0, &["app"]) && w(1, &["serves"]) && toks[4].value == "owned" {
+            let help = "Write it like: the app serves \"/api/orders\" as owned \"orders\" keyed by \"code\" owned by \"courier\" editing \"status\".";
+            if !matches!(n, 14 | 16)
+                || [3,6,7,9,10,12].into_iter().zip(["as","keyed","by","owned","by","editing"]).any(|(i,v)| toks[i].value != v)
+                || [2,5,8,11,13].into_iter().any(|i| k[i] != "STR")
+                || (n == 16 && (toks[14].value != "for" || k[15] != "STR" || toks[15].value.is_empty()))
+            { return self.err(help); }
+            let [path, records, key, owner, edit] = [2,5,8,11,13].map(|i| toks[i].value.as_str());
+            let valid = |s: &str| s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_');
+            if !path.strip_prefix("/api/").is_some_and(|s| !s.is_empty() &&
+                    s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'))
+                || [records,key,owner,edit].into_iter().any(|s| !valid(s)) || key==owner || key==edit || owner==edit
+            { return self.err(help); }
+            let role = if n == 16 { toks[15].value.as_str() } else { "" };
+            return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_owned",
+                [path,records,key,owner,edit,role].into_iter().map(text).collect()))))));
+        }
         if w(0, &["app"]) && w(1, &["serves"]) {
             if !matches!(n, 5 | 7) || k[2] != "STR"
                 || toks[3].value != "as" || toks[4].value != "resource"
@@ -6642,6 +6660,59 @@ impl<'a> Parser<'a> {
     /// Replace screens, taps and the start of the app with the rules of a site.
     fn lower_app(&mut self, root: Vec<S>) -> Res<Vec<S>> {
         let fail = |msg: String, node: &S| -> EngError { EngError::new(msg, node.line, &node.file) };
+        let owned: Vec<_> = root.iter().filter_map(|s| {
+            let St::Eval(e) = &s.k else { return None };
+            Some((s, app_marker(e, "app_owned")?))
+        }).collect();
+        if owned.len() > 1 { return Err(fail("Declare at most one owned record collection per app.".into(), owned[1].0)); }
+        if let Some((marker, args)) = owned.first() {
+            let [_, name, key, owner, edit, role] = [0,1,2,3,4,5].map(|i| text_value(&args[i]));
+            let app = self.app.as_ref().unwrap();
+            if app.accounts.as_ref().is_none_or(|roles| !role.is_empty() && !roles.contains(&role))
+                || !app.keeps.contains_key(&name) || app.stored.contains_key(&name)
+            { return Err(fail("Owned records need accounts, a declared role if given, and a shared in-memory list.".into(), marker)); }
+            let named = |e: &E| matches!(&e.k, Ex::Var(v) if v.name == name && v.scope == "global");
+            let mut known = HashSet::new();
+            let mut first_kind: Option<String> = None;
+            for stmt in &root {
+                if Rc::ptr_eq(stmt, marker) || matches!(&stmt.k, St::Eval(e) if app_marker(e, "app_keeps").is_some()) { continue; }
+                if let St::AddTo { target, expr, .. } = &stmt.k {
+                    if named(target) {
+                        let bad = || fail("Initialize owned records with the same kind and every field as literal text.".into(), stmt);
+                        let Ex::New(kind,inits) = &expr.k else { return Err(bad()); };
+                        if first_kind.as_ref().is_some_and(|first| first != &kind.name)
+                            || [&key,&owner,&edit].iter().any(|name| !kind.fields.contains(name))
+                            || kind.fields.iter().any(|f| !f.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                                || !f.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c==b'_'))
+                            || kind.fields.iter().any(|f| !inits.iter().any(|(name,_)| name==f))
+                            || inits.iter().any(|(_,v)| !matches!(v.k, Ex::Text(_)))
+                        { return Err(bad()); }
+                        let value = |field: &str| inits.iter().find(|(f,_)| f==field).map(|(_,v)| text_value(v)).unwrap_or_default();
+                        let id = value(&key);
+                        if id.is_empty() || id.len()>64 || !id.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'_'||c==b'-')
+                            || !known.insert(id) || value(&owner).is_empty()
+                        { return Err(fail("Each owned record needs a unique address key and a nonempty owner.".into(), stmt)); }
+                        first_kind = Some(kind.name.clone());
+                        continue;
+                    }
+                }
+                for st in walk(&[stmt.clone()]) {
+                    for expr in stmt_exprs(&st) {
+                        let mut all = Vec::new();
+                        walk_expr(&expr, &mut all);
+                        if all.iter().any(&named) {
+                            return Err(fail("An owned list can only be accessed through its generated record routes.".into(), &st));
+                        }
+                        if &*st.file != "accounts.eng" && all.iter().any(|e| matches!(&e.k,
+                            Ex::Var(v) if matches!(v.name.strip_prefix(USER), Some("email" | "role"))))
+                        {
+                            return Err(fail("An app with owned records reserves the session identity for built-in accounts.".into(), &st));
+                        }
+                    }
+                }
+            }
+            if known.is_empty() { return Err(fail("Initialize at least one owned record before the app starts.".into(), marker)); }
+        }
         // the app keeps shards: one list every visitor shares, empty at first
         let mut kept_root: Vec<S> = Vec::new();
         let mut stored: Vec<(E, String, Kind, S)> = Vec::new();
@@ -6653,7 +6724,7 @@ impl<'a> Parser<'a> {
                     onlys.push(s.clone());
                     continue;
                 }
-                if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() {
+                if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_owned").is_some() {
                     apis.push(s.clone());
                     continue;
                 }
@@ -6683,7 +6754,7 @@ impl<'a> Parser<'a> {
                 if app_marker(e, "app_only").is_some() {
                     return Err(fail("Who can open a screen or tap a button is said once for the whole app, outside screens, taps and commands: only someone signed in can open the \"Today\" screen.".into(), &st));
                 }
-                if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() {
+                if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_owned").is_some() {
                     return Err(fail("An app API is declared outside screens, taps and commands.".into(), &st));
                 }
             }
@@ -7818,6 +7889,7 @@ impl<'a> Parser<'a> {
             let args = app_marker(cond, "web_is")?;
             Some((text_value(&args[0]), text_value(&args[1])))
         }).collect();
+        let authored_paths = paths.clone();
         let mut api_route = |method: &str, path: &str, body: Vec<S>, source: &S, rest: bool| -> Res<()> {
             let path_parts: Vec<&str> = path.trim_matches('/').split('/').collect();
             if paths.iter().any(|(m, known)| {
@@ -7840,6 +7912,37 @@ impl<'a> Parser<'a> {
         let mut links = String::new();
         for s in &apis {
             let St::Eval(e) = &s.k else { unreachable!() };
+            if let Some(args) = app_marker(e, "app_owned") {
+                let path = text_value(&args[0]);
+                let current = self.make_var(&text_value(&args[1]));
+                let declared = builtin("api_owned", vec![args[0].clone(), args[4].clone()]);
+                let data = builtin("owned_acl", vec![current.clone(), declared, args[2].clone(), args[3].clone(),
+                    args[4].clone(), self.app_var("email", "their email"), args[5].clone(), self.app_var("role", "their role")]);
+                let ui = format!("/owned{}", &path[4..]);
+                let conflicts = |a: &str, b: &str| {
+                    let a: Vec<&str> = a.trim_matches('/').split('/').collect();
+                    let b: Vec<&str> = b.trim_matches('/').split('/').collect();
+                    a.len() == b.len() && a.iter().zip(&b).all(|(a,b)| a==b || a.starts_with('{') && a.ends_with('}') || b.starts_with('{') && b.ends_with('}'))
+                };
+                for (base,verb) in [(path.as_str(),"PATCH"),(ui.as_str(),"POST")] {
+                    let leaf = format!("{base}/{{_owned_key}}");
+                    if authored_paths.iter().any(|(_,p)| conflicts(base,p) || conflicts(&leaf,p)) {
+                        return Err(fail("An owned record address conflicts with an existing route.".into(),s));
+                    }
+                    for (route,methods) in [(base,&["GET","*"][..]),(leaf.as_str(),&["GET",verb,"*"][..])] {
+                        for method in methods {
+                            let action = if *method == verb {
+                                St::Assign { target: current.clone(), expr: data.clone() }
+                            } else { St::Eval(data.clone()) };
+                            let mut ops = self.account_refresh(s);
+                            ops.push(at(action,s));
+                            api_route(method,route,ops,s,true)?;
+                        }
+                    }
+                }
+                links.push_str(&format!("<li>GET <a href=\"{path}\">{path}</a> (owned records)</li>"));
+                continue;
+            }
             if let Some(args) = app_marker(e, "app_rest") {
                 let path = text_value(&args[0]);
                 let role = text_value(&args[1]);

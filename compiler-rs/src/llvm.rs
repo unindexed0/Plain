@@ -25,7 +25,7 @@ impl NestedCancel {
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 28] = [
+pub const RUNTIME: [(&str, &str); 29] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
     ("wasm/sjlj.c", include_str!("../../runtime/wasm/sjlj.c")),
@@ -34,6 +34,7 @@ pub const RUNTIME: [(&str, &str); 28] = [
     ("wasm/setjmp.h", include_str!("../../runtime/wasm/setjmp.h")),
     ("web.c", include_str!("../../runtime/web.c")),
     ("rest_api.h", include_str!("../../runtime/rest_api.h")),
+    ("owned_records.h", include_str!("../../runtime/owned_records.h")),
     ("db.c", include_str!("../../runtime/db.c")),
     ("postgres.h", include_str!("../../runtime/postgres.h")),
     ("db_migrations.h", include_str!("../../runtime/db_migrations.h")),
@@ -1564,7 +1565,14 @@ impl<'a> Gen<'a> {
                 let v = self.conv(a, at.as_ref().unwrap(), &fl);
                 self.call("ptr", "pl_decimals", &format!("double {}, i64 {}", v, vs[1]))
             }
-            "api_resource" => a.clone(),
+            "api_resource" | "api_owned" => a.clone(),
+            "owned_acl" => {
+                self.cdecls.insert("pl_owned_acl".into(), "declare ptr @pl_owned_acl(ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr)".into());
+                let desc = self.desc(&ts[0]);
+                let actual = vs.iter().chain(std::iter::once(&desc))
+                    .map(|v| format!("ptr {v}")).collect::<Vec<_>>().join(", ");
+                self.call("ptr", "pl_owned_acl", &actual)
+            }
             "to_json" | "api_data" => {
                 let at = at.unwrap();
                 let s = self.to_slot(a, &at);

@@ -937,7 +937,10 @@ class Interpreter:
             if self.T(e.args[0]).name == "Ratio":
                 return ratio_decimals(a, args[1])
             return f"{float(a):.{min(max(args[1], 0), 20)}f}"
-        if n == "api_resource":
+        if n == "owned_acl":
+            from .owned_records import run
+            return run(self.ctx, *args, self.csrf())
+        if n in ("api_resource", "api_owned"):
             return a
         if n in ("to_json", "api_data"):
             return json_text(a, self.T(e.args[0]))
@@ -1625,7 +1628,7 @@ class Interpreter:
                 self.answer("POST")
 
             def __getattr__(self, name):
-                if name.startswith("do_") and self.path.partition("?")[0].strip("/") in rest_paths:
+                if name.startswith("do_") and any(path_match(p, self.path.partition("?")[0]) is not None for p in rest_paths):
                     return lambda: self.answer(name[3:])
                 raise AttributeError(name)
 

@@ -683,3 +683,11 @@ writes roll back both their added columns and version receipts.
 For PostgreSQL queries and app collections, use a PostgreSQL URI and numbered SQL
 parameters bound by `with`. Keep credentials in libpq configuration, not Plain
 source. PostgreSQL collections use ordered JSONB rows. See [POSTGRESQL.md](POSTGRESQL.md).
+
+### Owner-bound records
+
+To opt in, declare accounts, a shared in-memory list and a rule such as
+`the app serves "/api/orders" as owned "orders" keyed by "code" owned by "courier" editing "status" for "courier".`
+Seed flat text records with unique ASCII keys and owner emails at startup, then link to
+`/owned/orders`. Leave the protected list out of custom handlers, aliases and APIs.
+The generated card and JSON PATCH edit only the named text field and require CSRF.

@@ -1123,7 +1123,11 @@ class Gen:
             return self.call("ptr", "pl_ratio_decimals", f"ptr {a}, i64 {vs[1]}")
         if n == "decimals":
             return self.call("ptr", "pl_decimals", f"double {self.conv(a, at, FLOAT)}, i64 {vs[1]}")
-        if n == "api_resource":
+        if n == "owned_acl":
+            self.cdecls["pl_owned_acl"] = "declare ptr @pl_owned_acl(ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr)"
+            args = ", ".join(f"ptr {v}" for v in [*vs, self.desc(ts[0])])
+            return self.call("ptr", "pl_owned_acl", args)
+        if n in ("api_resource", "api_owned"):
             return a
         if n in ("to_json", "api_data"):
             return self.call("ptr", "pl_to_json", f"i64 {self.to_slot(a, at)}, ptr {self.desc(at)}")

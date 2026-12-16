@@ -132,6 +132,21 @@ def app_sentence(p, toks):
     from .parser import is_word, strip_commas, split_top
     app = p.app
     k = [t.kind for t in toks]
+    if len(toks) > 4 and [t.value for t in toks[:2]] == ["app", "serves"] and toks[4].value == "owned":
+        help_text = ('Write it like: the app serves "/api/orders" as owned "orders" keyed by "code" '
+                     'owned by "courier" editing "status".')
+        if (len(toks) not in (14, 16)
+                or [toks[i].value for i in (3,6,7,9,10,12)] != ["as","keyed","by","owned","by","editing"]
+                or any(k[i] != "STR" for i in (2,5,8,11,13))
+                or (len(toks) == 16 and (toks[14].value != "for" or k[15] != "STR" or not toks[15].value))):
+            p.err(help_text)
+        path, records, key, owner, edit = [toks[i].value for i in (2,5,8,11,13)]
+        if (not re.fullmatch(r"/api/[a-zA-Z0-9_-]+", path)
+                or any(not re.fullmatch(r"[a-z][a-z0-9_]*", x) for x in (records,key,owner,edit))
+                or len({key,owner,edit}) != 3):
+            p.err(help_text)
+        return p.at(Eval(Builtin("app_owned", [Text(x) for x in (path,records,key,owner,edit,
+                                                                  toks[15].value if len(toks)==16 else "")])))
     if len(toks) >= 2 and is_word(toks[0], "app") and is_word(toks[1], "serves"):
         if (len(toks) not in (5, 7) or k[2] != "STR" or
                 [t.value for t in toks[3:5]] != ["as", "resource"] or
@@ -966,12 +981,52 @@ def lower(root, p):
     def fail(msg, node):
         raise EngError(msg, node.line, node.file)
 
+    owned_declarations = [s for s in root if isinstance(s, Eval) and is_app_marker(s.expr, "app_owned")]
+    if len(owned_declarations) > 1:
+        fail("Declare at most one owned record collection per app.", owned_declarations[1])
+    if owned_declarations:
+        marker = owned_declarations[0]
+        _, name, key, owner, edit, role = [a.value for a in marker.expr.args]
+        if (app["accounts"] is None or (role and role not in app["accounts"])
+                or name not in app["keeps"] or name in app["stored"]):
+            fail("Owned records need accounts, a declared role if given, and a shared in-memory list.", marker)
+        from .core import New, AddTo
+        known, first_kind = set(), None
+        def named(v):
+            return isinstance(v, Var) and v.name == name and v.scope == "global"
+        for stmt in root:
+            if stmt is marker or isinstance(stmt, Eval) and is_app_marker(stmt.expr, "app_keeps"):
+                continue
+            if isinstance(stmt, AddTo) and named(stmt.target):
+                rec = stmt.expr
+                if (not isinstance(rec, New) or first_kind is not None and rec.kind.name != first_kind
+                        or not {key,owner,edit}.issubset(rec.kind.fields)
+                        or any(not re.fullmatch(r"[a-z][a-z0-9_]*", f) for f in rec.kind.fields)
+                        or {f for f,_ in rec.inits} != set(rec.kind.fields)
+                        or any(not isinstance(x, Text) for _,x in rec.inits)):
+                    fail("Initialize owned records with the same kind and every field as literal text.", stmt)
+                data = {f:x.value for f,x in rec.inits}
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", data[key]) or data[key] in known or not data[owner]:
+                    fail("Each owned record needs a unique address key and a nonempty owner.", stmt)
+                known.add(data[key])
+                first_kind = rec.kind.name
+                continue
+            for st in walk_stmts([stmt]):
+                for e in stmt_exprs(st):
+                    for x in walk_expr(e):
+                        if named(x):
+                            fail("An owned list can only be accessed through its generated record routes.", st)
+                        if st.file != "accounts.eng" and isinstance(x, Var) and x.name in (USER + "email", USER + "role"):
+                            fail("An app with owned records reserves the session identity for built-in accounts.", st)
+        if not known:
+            fail("Initialize at least one owned record before the app starts.", marker)
+
     # the app keeps shards: one list every visitor shares, empty at first
     kept_root, stored, onlys, apis = [], {}, [], []
     for s in root:
         if isinstance(s, Eval) and is_app_marker(s.expr, "app_only"):
             onlys.append(s)
-        elif isinstance(s, Eval) and (is_app_marker(s.expr, "app_api") or is_app_marker(s.expr, "app_rest")):
+        elif isinstance(s, Eval) and (is_app_marker(s.expr, "app_api") or is_app_marker(s.expr, "app_rest") or is_app_marker(s.expr, "app_owned")):
             apis.append(s)
         elif isinstance(s, Eval) and is_app_marker(s.expr, "app_keeps"):
             for v in s.expr.args:
@@ -1594,6 +1649,24 @@ def lower(root, p):
 
     links = []
     for s in apis:
+        if s.expr.name == "app_owned":
+            address, name, key, owner, edit, required_role = s.expr.args
+            current = p.make_var(name.value)
+            declared = Builtin("api_owned", [address, edit])
+            data = Builtin("owned_acl", [current, declared, key, owner, edit, email(), required_role, var("role", "their role")])
+            ui = "/owned" + address.value[4:]
+            for base, verb in ((address.value, "PATCH"), (ui, "POST")):
+                leaf = base + "/{_owned_key}"
+                for existing_method, existing in routes:
+                    if any(path_match(existing, probe) is not None or path_match(probe, existing) is not None
+                           for probe in (base, leaf)):
+                        fail("An owned record address conflicts with an existing route.", s)
+                for route, methods in ((base, ("GET", "*")), (leaf, ("GET", verb, "*"))):
+                    for method in methods:
+                        op = Assign(current, data) if method == verb else Eval(data)
+                        api_route(route, refresh(s) + [at(op, s)], s, method, rest=True)
+            links.append(f'<li>GET <a href="{address.value}">{address.value}</a> (owned records)</li>')
+            continue
         address, value = s.expr.args
         if s.expr.name == "app_rest":
             roles = [value.value] if value.value else []

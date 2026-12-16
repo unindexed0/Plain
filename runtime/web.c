@@ -2376,6 +2376,9 @@ static void chart(Buf *b, const char *kind, List *l) {
 }
 
 #include "rest_api.h"
+#undef nfields
+#include "owned_records.h"
+#define nfields (rq->nfields)
 
 char *pl_app_piece(const char *kind, List *l) {
     Buf b = {0};

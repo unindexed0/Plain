@@ -61,11 +61,35 @@ def openapi(prog, types):
             ops[method] = op
         return ops
 
+    def owned(paths, address, edit):
+        obj = {"type":"object", "additionalProperties":{"type":"string"}}
+        err = {"type":"object", "properties":{"error":{"type":"string"}}, "required":["error"]}
+        errors = {"400":"Only the editable text field may be written.", "403":"Forbidden.",
+                  "404":"Record not found.", "413":"JSON object too large.", "415":"Expected application/json."}
+        def operation(description, shape, codes):
+            return {"responses":{"200":response(description,shape), **{c:response(errors[c],err) for c in codes}},
+                    "x-plain-access":"record-owner"}
+        key = {"name":"id","in":"path","required":True,"schema":{"type":"string"}}
+        token = {"name":"X-Plain-CSRF","in":"header","required":True,"schema":{"type":"string"}}
+        view = operation("Your record.",obj,("403","404"))
+        view["parameters"]=[key]
+        change = operation("The updated record.",obj,("400","403","404","413","415"))
+        change["parameters"]=[key,token]
+        change["requestBody"]={"required":True,"content":{media:{"schema":{"type":"object",
+            "properties":{edit:{"type":"string"}},"required":[edit],"additionalProperties":False}}}}
+        paths[address]={"get":operation("Your records.",{"type":"array","items":obj},("403",))}
+        paths[address+"/{id}"]={"get":view,"patch":change}
+
     paths = {}
     for st in walk_stmts(prog):
         for expr in stmt_exprs(st):
             for e in walk_expr(expr):
                 if not isinstance(e, Builtin):
+                    continue
+                if e.name == "api_owned":
+                    address, edit = e.args
+                    if address.value not in paths:
+                        owned(paths, address.value, edit.value)
                     continue
                 if e.name == "api_resource":
                     address, access = e.args

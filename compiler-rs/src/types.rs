@@ -2253,7 +2253,13 @@ impl Checker {
                 )?;
                 Ok(if n == "to_int" { int() } else { float() })
             }
-            "api_resource" => Ok(text_t()),
+            "api_resource" | "api_owned" => Ok(text_t()),
+            "owned_acl" => {
+                for t in &ts[1..] {
+                    self.eq(t,&text_t(),m("An owned record route uses text configuration."))?;
+                }
+                Ok(a0)
+            }
             "to_text" | "to_json" | "api_data" => {
                 self.rounded(a0)?;
                 Ok(text_t())

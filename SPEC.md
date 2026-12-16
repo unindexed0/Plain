@@ -1481,6 +1481,37 @@ OpenAPI describes the methods, media types, headers and documented responses. Us
 not parameters or wildcards. Typed request fields, database-backed collections and generated IDs are
 not provided by this resource declaration.
 
+#### Owner-bound records
+
+A signed-in account can see and update its own records across the list, card, form and API. For example:
+
+```text
+the app has accounts with the roles "admin" and "courier".
+the app keeps orders.
+the app serves "/api/orders" as owned "orders" keyed by "code" owned by "courier" editing "status" for "courier".
+an order has a code, a courier and a status.
+add a new order with code "A1", courier "ana@example.com" and status "ready" to the orders.
+```
+
+This bounded form protects one shared in-memory list of flat text records. Seed at least one record with
+all fields as literal texts at startup. Use lowercase field names, a distinct immutable key and owner field,
+one editable text field, and nonempty owners matching the normalized account email. Keys are unique and
+use 1-64 ASCII letters, digits, underscores or dashes. At most 4096 records are served. Optional
+`for "courier"` further requires the current account role. Signing in is always required.
+
+- Lists live at `/owned/orders` (HTML) and `/api/orders` (JSON). A record card and its JSON use
+  the same address followed by the key. The app trusts only the session's current account and the
+  requested path key; another account's record is omitted from lists and returns 404 on direct access.
+- The card's form and the JSON PATCH both update only the named UTF-8 text field (up to 4096 bytes),
+  never its key or owner. Forms need the session's CSRF token in the request body; PATCH requires
+  `X-Plain-CSRF` in the header and exactly the editable property in an application/json object.
+  Failed requests leave the record unchanged. No generated create, replace, delete, role override,
+  database-backed ownership or tenant support.
+- Keep the protected list out of the application's ordinary screens, commands, APIs and aliases;
+  only startup seeding and the generated routes may use it. The compiler reserves their email and role
+  for built-in accounts on apps that opt in. Link to the generated list by its literal URL.
+  Ordinary accounts, legacy screens and session resources are unchanged in apps without this policy.
+
 An app's browser supplies its IANA time zone in the `plain_tz` cookie. In a request,
 `their time zone` is that zone as text, or `"UTC"` when the cookie is missing or its zone is unavailable.
 A screen that uses the value reloads once after the browser first supplies a different zone. With scripts or

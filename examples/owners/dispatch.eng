@@ -1,0 +1,11 @@
+the app has accounts with the roles "admin" and "courier".
+the app keeps orders.
+the app serves "/api/orders" as owned "orders" keyed by "code" owned by "courier" editing "status" for "courier".
+an order has a code, a courier and a status.
+add a new order with code "a1", courier "a@example.com" and status "ready" to the orders.
+add a new order with code "b1", courier "b@example.com" and status "queued" to the orders.
+on the "Home" screen
+  show a heading "Dispatch".
+  show a link "My orders" to "/owned/orders".
+  show a link "Sign in" to the "Sign in" screen.
+that's all.

@@ -75,6 +75,31 @@ fn resource(access: &str) -> Value {
     Value::Object(ops)
 }
 
+fn owned(paths: &mut Map<String,Value>, address: &str, edit: &str) {
+    let obj = json!({"type":"object","additionalProperties":{"type":"string"}});
+    let err = json!({"type":"object","properties":{"error":{"type":"string"}},"required":["error"]});
+    let operation = |description: &str, shape: Value, codes: &[&str]| {
+        let mut responses = Map::new();
+        responses.insert("200".into(),response(description,shape));
+        for &c in codes {
+            let text = match c {"400"=>"Only the editable text field may be written.","403"=>"Forbidden.",
+                "404"=>"Record not found.","413"=>"JSON object too large.",_=>"Expected application/json."};
+            responses.insert(c.into(),response(text,err.clone()));
+        }
+        json!({"responses":responses,"x-plain-access":"record-owner"})
+    };
+    let key = json!({"name":"id","in":"path","required":true,"schema":{"type":"string"}});
+    let token = json!({"name":"X-Plain-CSRF","in":"header","required":true,"schema":{"type":"string"}});
+    let mut view = operation("Your record.",obj.clone(), &["403","404"]);
+    view["parameters"]=json!([key.clone()]);
+    let mut change=operation("The updated record.",obj.clone(), &["400","403","404","413","415"]);
+    change["parameters"]=json!([key,token]);
+    change["requestBody"]=json!({"required":true,"content":{"application/json":{"schema":{"type":"object",
+        "properties":{(edit):{"type":"string"}},"required":[edit],"additionalProperties":false}}}});
+    paths.insert(address.into(),json!({"get":operation("Your records.",json!({"type":"array","items":obj}), &["403"])}));
+    paths.insert(format!("{address}/{{id}}"),json!({"get":view,"patch":change}));
+}
+
 pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
     let mut components = Map::new();
     let mut paths = Map::new();
@@ -84,6 +109,11 @@ pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
             walk_expr(&expr, &mut all);
             for e in all {
                 let Ex::Builtin(name, args) = &e.k else { continue };
+                if name=="api_owned" {
+                    let (Ex::Text(path),Ex::Text(edit)) = (&args[0].k,&args[1].k) else { unreachable!() };
+                    if !paths.contains_key(path) { owned(&mut paths,path,edit); }
+                    continue;
+                }
                 if name=="api_resource" {
                     let (Ex::Text(path),Ex::Text(access)) = (&args[0].k,&args[1].k) else { unreachable!() };
                     if !paths.contains_key(path) { paths.insert(path.clone(),resource(access)); }
