@@ -59,3 +59,19 @@ PLAIN_BIN="$PWD/compiler-rs/target/release/plain" python3 -m unittest discover -
 With the language server attached, try `say "A". sya "B".`. Only the
 misspelled word is underlined. A continued sentence highlights its physical
 source line, not the beginning of the sentence. LSP positions use UTF-16.
+
+## Find All References
+
+Open one project folder in a clean profile with the Plain extension and matching
+`plain lsp` enabled. Place the cursor on a checked reference or its declaration
+and choose **Find All References** (Shift+F12). Plain compares resolved authored
+symbols rather than text. Unsaved changes to existing files are used, comments
+and strings do not count, and closing a buffer removes its unsaved changes.
+Deleted files are not included, even if their buffers remain open.
+
+The server uses the single workspace root supplied by the editor as
+`rootUri`. It checks a fresh workspace snapshot on each request. It skips
+hidden directories, dependency caches, symbolic links, and files that do not
+check. The preview limits a workspace to 256 sources and 512 directories,
+and indexes source files at most 1 MiB each. It does not index new unsaved
+files without an on-disk entry, dynamic calls, or package cache files.

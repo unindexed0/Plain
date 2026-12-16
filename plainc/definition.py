@@ -150,3 +150,63 @@ def definition(src, file, cursor, links, documents=None):
                  "targetRange": extent, "targetSelectionRange": selection}]
     except (EngError, OSError, UnicodeError, RecursionError, IndexError):
         return None
+
+
+def references(root, file, cursor, documents, include_declaration):
+    """Rebuild a bounded checked snapshot per request; never return stale disk results."""
+    root = Path(root)
+    file = os.path.abspath(file)
+    if not root.is_dir() or root.resolve() != root or not Path(file).is_relative_to(root):
+        return []
+    paths = []
+    for visited, (folder, dirs, files) in enumerate(os.walk(root), 1):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ("target", "plain-packages", "node_modules"))
+        if visited > 512 or len(paths) > 256:
+            return []
+        paths.extend(Path(folder) / n for n in sorted(files) if n.endswith(".eng"))
+    if len(paths) > 256:
+        return []
+    uses, declarations, selected = [], {}, set()
+    for path in paths:
+        try:
+            if path.resolve() != path or path.stat().st_size > 1024 * 1024:
+                continue
+            entry = str(path)
+            src = documents[entry] if entry in documents else path.read_text(encoding="utf-8")
+            if len(src.encode("utf-8")) > 1024 * 1024:
+                continue
+            prog, funcs = parse_program(src, entry, _navigation=True, _navigation_docs=documents)
+            sources = funcs.modules.navigation_sources
+            types = check(prog, funcs)
+            statements = list(walk_stmts(prog))
+            for s in statements:
+                if getattr(s, "file", "") != entry:
+                    continue
+                for e in (e for top in stmt_exprs(s) for e in walk_expr(top)):
+                    origin = getattr(e, "navigation", None)
+                    target = destination(e, statements, types.kinds) if origin else None
+                    if not target or not target[1] or target[0] not in sources:
+                        continue
+                    dest, line, role, name = target
+                    bounds = locate(sources[dest], dest, line, role, name)
+                    if not bounds:
+                        continue
+                    identity = (os.path.abspath(dest), bounds[1], role)
+                    if not Path(identity[0]).is_relative_to(root):
+                        continue
+                    declarations[identity] = sources[dest]
+                    uses.append((identity, entry, src, origin))
+                    if entry == file and position(src, origin[0]) <= cursor < position(src, origin[1]):
+                        selected.add(identity)
+        except (EngError, OSError, UnicodeError, RecursionError, IndexError):
+            continue
+    selected |= {key for key, src in declarations.items() if key[0] == file
+                 and position(src, key[1][0]) <= cursor < position(src, key[1][1])}
+    if len(selected) != 1:
+        return []
+    key = selected.pop()
+    hits = {(path, span): src for identity, path, src, span in uses if identity == key}
+    if include_declaration:
+        hits[(key[0], key[1])] = declarations[key]
+    return [{"uri": Path(path).as_uri(), "range": as_range(hits[path, span], span)}
+            for path, span in sorted(hits)]

@@ -198,3 +198,76 @@ pub(crate) fn definition(
     Some(json!([{"originSelectionRange": range(src, origin)?, "targetUri": target_uri,
                  "targetRange": range(target_src, extent)?, "targetSelectionRange": selection}]))
 }
+
+pub(crate) fn references(
+    root: &str, file: &str, cursor: Point, docs: std::rc::Rc<indexmap::IndexMap<String, String>>,
+    include: bool,
+) -> Option<Value> {
+    use std::{collections::{BTreeMap, BTreeSet}, path::Path};
+    let root = Path::new(root);
+    if !Path::new(file).starts_with(root) || root.canonicalize().ok()?.as_path() != root { return None; }
+    let mut queue = vec![root.to_path_buf()];
+    let mut paths = Vec::new();
+    let mut visited = 0;
+    while let Some(dir) = queue.pop() {
+        visited += 1;
+        if visited > 512 { return None; }
+        for item in std::fs::read_dir(dir).ok()?.flatten() {
+            let path = item.path();
+            let ty = item.file_type().ok()?;
+            if ty.is_dir() && !item.file_name().to_string_lossy().starts_with('.')
+                && !["target", "plain-packages", "node_modules"].contains(&item.file_name().to_string_lossy().as_ref())
+            { queue.push(path); }
+            else if ty.is_file() && path.extension().is_some_and(|e| e == "eng") {
+                paths.push(path);
+                if paths.len() > 256 { return None; }
+            }
+        }
+    }
+    paths.sort();
+    type Key = (String, (u32,u32), (u32,u32), &'static str);
+    let mut declarations = BTreeMap::new();
+    let mut uses = Vec::new();
+    let mut selected = BTreeSet::<Key>::new();
+    for path in paths {
+        let Some(entry) = path.to_str() else { continue };
+        if path.metadata().ok()?.len() > 1024 * 1024 { continue; }
+        let src = docs.get(entry).cloned().or_else(|| std::fs::read_to_string(&path).ok());
+        let Some(src) = src.filter(|s| s.len() <= 1024 * 1024) else { continue; };
+        let Ok((mut prog, funcs)) = parser::parse_references(&src, entry, &mut Lexicon::load(), docs.clone()) else { continue; };
+        let Ok(types) = types::check(&mut prog, &funcs) else { continue; };
+        let sources = funcs.modules.navigation_sources.as_ref()?;
+        let statements = walk(&prog);
+        for s in statements.iter().filter(|s| s.file == entry) {
+            let mut all = Vec::new();
+            for top in stmt_exprs(s) { walk_expr(&top, &mut all); }
+            for e in all {
+                let Some(Navigation::Reference(origin)) = e.navigation.as_deref() else { continue; };
+                let Some((dest,line,role,name)) = target(&e,&statements,&types) else { continue; };
+                if line == 0 || !Path::new(&parser::abspath(&dest)).starts_with(root) { continue; }
+                let Some(dest_src) = sources.get(&dest) else { continue; };
+                let Some((_, selection)) = locate(dest_src,&dest,line,role,&name) else { continue; };
+                let key = (parser::abspath(&dest),selection.start,selection.end,role);
+                let Some((start,end)) = position(&src,origin.start).zip(position(&src,origin.end)) else { continue; };
+                if entry == file && start <= cursor && cursor < end { selected.insert(key.clone()); }
+                declarations.insert(key.clone(), (position(dest_src,selection.start)?, position(dest_src,selection.end)?));
+                uses.push((key, entry.to_string(),start,end));
+            }
+        }
+    }
+    for (key,(start,end)) in &declarations {
+        if key.0 == file && *start <= cursor && cursor < *end { selected.insert(key.clone()); }
+    }
+    if selected.len() != 1 { return Some(json!([])); }
+    let key = selected.pop_first()?;
+    let mut hits = BTreeSet::new();
+    for (identity,path,start,end) in uses {
+        if identity == key { hits.insert((path,start,end)); }
+    }
+    if include {
+        let (start,end) = declarations[&key];
+        hits.insert((key.0,start,end));
+    }
+    Some(Value::Array(hits.into_iter().map(|(path,start,end)| json!({"uri":uri(&path), "range":{
+        "start":{"line":start.0,"character":start.1},"end":{"line":end.0,"character":end.1}}})).collect()))
+}

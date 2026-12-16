@@ -2397,7 +2397,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain test [FILE or DIRECTORY]`, `engc.py test [FILE or DIRECTORY]` | run app or function tests and report each result (section 12.3) |
 | `plain debug FILE [ARGS...]`, `engc.py debug FILE [ARGS...]` | step through a program sentence by sentence (section 12.4) |
 | `plain mcp` | a Model Context Protocol server (stdio) for AI agents, with the tools `plain_check`, `plain_explain`, `plain_run` (with input, arguments and a time limit) and `plain_guide` |
-| `plain lsp` | a Language Server Protocol server for editors: problems as you type, completion, hover, and [Go to Definition](editors/vscode/README.md#go-to-definition) |
+| `plain lsp` | a Language Server Protocol server for editors: problems as you type, completion, hover, and [Go to Definition](editors/vscode/README.md#go-to-definition) and [Find All References](editors/vscode/README.md#find-all-references) |
 | `tools/playground.py` | the language's site with a playground: the server checks and compiles to WebAssembly, the program runs in the browser in a worker with no network and no files (`site/README.md`) |
 | `editors/vscode` | the VS Code extension: highlighting from a TextMate grammar made from `lexicon.json` by `tools/make_grammar.py` (a test checks it is up to date), and the language server for problems, hover and completion (the program's own names, commands, functions and kinds, then the language's phrases) |
 

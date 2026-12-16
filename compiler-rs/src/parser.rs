@@ -4827,7 +4827,9 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
             }
             body.to_string()
         } else {
-            std::fs::read_to_string(&path)
+            let overlay = modules.navigation_docs.as_ref().and_then(|docs| docs.get(&abspath(&path)));
+            overlay.filter(|_| std::path::Path::new(&path).is_file()).map(|s| Ok(s.clone()))
+                .unwrap_or_else(|| std::fs::read_to_string(&path))
                 .map_err(|_| EngError::new(format!("I can't find the file \"{}\".", target), s.line, &s.file))?
         };
         out.extend(load_sentences(&used, &path, seen, lx, main, None, false, modules, authored_through.map(|_| u32::MAX), None)?);
@@ -4890,35 +4892,39 @@ fn opens_group(text: &str) -> bool {
 }
 
 pub fn parse_program(src: &str, file: &str, lx: &mut Lexicon, strict: bool) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, strict, None, None, false, false)
+    read_program(src, file, lx, false, strict, None, None, false, false, None)
 }
 
 pub fn parse_test_program(src: &str, file: &str, lx: &mut Lexicon, target: &str, replacement: &str) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, false, None, Some((target, replacement)), false, false)
+    read_program(src, file, lx, false, false, None, Some((target, replacement)), false, false, None)
 }
 
 /// The sentences read into a tree, with an app's screens and taps kept as they are written (for fmt) instead of
 /// turned into the rules of a site.
 pub fn parse_as_written(src: &str, file: &str, lx: &mut Lexicon) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, true, false, None, None, false, false)
+    read_program(src, file, lx, true, false, None, None, false, false, None)
 }
 
 pub(crate) fn parse_program_with_authored_ifs(
     src: &str, file: &str, lx: &mut Lexicon, strict: bool, last_line: u32,
 ) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, strict, Some(last_line), None, false, false)
+    read_program(src, file, lx, false, strict, Some(last_line), None, false, false, None)
 }
 
 pub(crate) fn parse_recorded_program(src: &str, file: &str, lx: &mut Lexicon) -> Res<(Vec<S>, Funcs)> {
-    read_program(src, file, lx, false, false, None, None, true, false)
+    read_program(src, file, lx, false, false, None, None, true, false, None)
 }
 
 pub(crate) fn parse_navigation(src: &str, file: &str, lx: &mut Lexicon) -> Res<(Vec<S>, Funcs)> {
     let lines = src.bytes().filter(|&b| b == b'\n').count().saturating_add(1);
-    read_program(src, file, lx, false, false, Some(lines as u32), None, false, true)
+    read_program(src, file, lx, false, false, Some(lines as u32), None, false, true, None)
 }
 
-fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, strict: bool, authored_through: Option<u32>, test_mock: Option<(&str, &str)>, record_recipes: bool, navigation: bool) -> Res<(Vec<S>, Funcs)> {
+pub(crate) fn parse_references(src: &str, file: &str, lx: &mut Lexicon, docs: std::rc::Rc<IndexMap<String,String>>) -> Res<(Vec<S>, Funcs)> {
+    read_program(src, file, lx, false, false, Some(u32::MAX), None, false, true, Some(docs))
+}
+
+fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, strict: bool, authored_through: Option<u32>, test_mock: Option<(&str, &str)>, record_recipes: bool, navigation: bool, navigation_docs: Option<std::rc::Rc<IndexMap<String,String>>>) -> Res<(Vec<S>, Funcs)> {
     // Field words are derived from this program, not an earlier check.
     lx.protected.clear();
     let mut seen = HashSet::new();
@@ -4928,6 +4934,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
     let mut modules = Modules::default();
     modules.recipe_sources = record_recipes.then(IndexMap::new);
     modules.navigation_sources = navigation.then(IndexMap::new);
+    modules.navigation_docs = navigation_docs;
     let mut replaced = false;
     let mock = test_mock.map(|(name, body)| (name, body, &mut replaced));
     let sentences = load_sentences(src, file, &mut seen, lx, file, None, false, &mut modules, authored_through, mock)?;

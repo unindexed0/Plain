@@ -2819,8 +2819,12 @@ def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, au
                     raise EngError("Mock replacement modules cannot import dependencies.", row.line, path)
         else:
             try:
-                with open(path, encoding="utf-8") as f:
-                    used = f.read()
+                overlay = getattr(modules, "navigation_docs", None)
+                if overlay is not None and key in overlay and os.path.isfile(path):
+                    used = overlay[key]
+                else:
+                    with open(path, encoding="utf-8") as f:
+                        used = f.read()
             except OSError:
                 raise EngError(f'I can\'t find the file "{target}".', s.line, s.file)
         limit = used.count("\n") + 1 if authored_through is not None else None
@@ -2844,7 +2848,7 @@ def opens_group(text):
     return "," not in outside and ":" not in outside
 
 
-def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None, test_mock=None, _record_sources=False, _navigation=False):
+def parse_program(src, file="", lx=None, as_written=False, strict=False, *, authored_through=None, test_mock=None, _record_sources=False, _navigation=False, _navigation_docs=None):
     """The sentences read into a tree. as_written keeps an app's screens and taps as they are written (for fmt)
     instead of turning them into the rules of a site."""
     lx = lx or Lexicon()
@@ -2856,6 +2860,7 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False, *, auth
     modules.record_sources = _record_sources
     if _navigation:
         modules.navigation_sources = {}
+        modules.navigation_docs = _navigation_docs
     mock = [*test_mock, False] if test_mock is not None else None
     sentences = load_sentences(src, file, {os.path.abspath(file)} if file else set(), lx, modules=modules,
                                authored_through=authored_through, mock=mock)

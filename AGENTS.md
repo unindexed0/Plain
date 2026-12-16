@@ -914,3 +914,7 @@ Use `plain lsp` and a client's Go to Definition on a checked name, named field
 or command reference. Follow the resolved source link, not a text search for
 the same words in another module. Save imports before navigating. See the
 [editor reproduction](editors/vscode/README.md#go-to-definition).
+
+Use Plain LSP [Find All References](editors/vscode/README.md#find-all-references)
+for checked usage locations in one project, not a text search of comments or
+quoted values. Deleted files are never indexed.

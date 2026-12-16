@@ -58,6 +58,7 @@ class Server:
         self.out = out
         self.docs = {}
         self.definition_links = False
+        self.reference_root = None
 
     def compile(self, uri, *, all_type_errors=False):
         import engc
@@ -211,9 +212,11 @@ class Server:
         method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
         result = None
         if method == "initialize":
+            root = params.get("rootUri")
+            self.reference_root = os.path.abspath(path_of(root)) if isinstance(root, str) and root.startswith("file:///") else None
             client = params.get("capabilities", {}).get("textDocument", {}).get("definition", {})
             self.definition_links = client.get("linkSupport") is True
-            result = {"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": 1, "codeActionProvider": True, "hoverProvider": True, "definitionProvider": True, "completionProvider": {}},
+            result = {"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": 1, "codeActionProvider": True, "hoverProvider": True, "definitionProvider": True, "referencesProvider": True, "completionProvider": {}},
                       "serverInfo": {"name": "plain"}}
         elif method in ("textDocument/didOpen", "textDocument/didChange"):
             doc = params["textDocument"]
@@ -236,6 +239,13 @@ class Server:
             uri = params["textDocument"]["uri"]
             if uri in self.docs:
                 result = {"isIncomplete": False, "items": self.complete(uri, params.get("position"))}
+        elif method == "textDocument/references":
+            from .definition import references
+            uri = params["textDocument"]["uri"]
+            pos = params["position"]
+            docs = {os.path.abspath(path_of(u)): src for u, src in self.docs.items() if u.startswith("file:///")}
+            result = references(self.reference_root, path_of(uri), (pos["line"], pos["character"]), docs,
+                                params.get("context", {}).get("includeDeclaration", False)) if self.reference_root and uri in self.docs else []
         elif method == "textDocument/definition":
             from .definition import definition
             uri = params["textDocument"]["uri"]

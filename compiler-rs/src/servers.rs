@@ -516,14 +516,16 @@ pub fn lsp() {
     let mut out = std::io::stdout();
     let mut ed = Editor { docs: indexmap::IndexMap::new(), phrases: phrases() };
     let mut definition_links = false;
+    let mut reference_root = None;
     while let Some(msg) = read_message(&mut inp) {
         let method = msg["method"].as_str().unwrap_or("").to_string();
         let params = &msg["params"];
         let mut result = Value::Null;
         match method.as_str() {
             "initialize" => {
+                reference_root = params["rootUri"].as_str().filter(|u| u.starts_with("file:///")).map(path_of);
                 definition_links = params["capabilities"]["textDocument"]["definition"]["linkSupport"].as_bool() == Some(true);
-                result = json!({"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": 1, "codeActionProvider": true, "hoverProvider": true, "definitionProvider": true, "completionProvider": {}},
+                result = json!({"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": 1, "codeActionProvider": true, "hoverProvider": true, "definitionProvider": true, "referencesProvider": true, "completionProvider": {}},
                                 "serverInfo": {"name": "plain"}});
             }
             "textDocument/didOpen" | "textDocument/didChange" => {
@@ -555,6 +557,20 @@ pub fn lsp() {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
                 if ed.docs.contains_key(uri) {
                     result = json!({"isIncomplete": false, "items": ed.complete(uri, &params["position"])});
+                }
+            }
+            "textDocument/references" => {
+                let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
+                let p = &params["position"];
+                result = json!([]);
+                if let (Some(root), Some(line), Some(col)) = (&reference_root, p["line"].as_u64(), p["character"].as_u64()) {
+                    if ed.docs.contains_key(uri) {
+                        let docs = ed.docs.iter().filter(|(u,_)| u.starts_with("file:///"))
+                            .map(|(u,s)| (crate::parser::abspath(&path_of(u)), s.clone())).collect();
+                        result = crate::definition::references(root, &crate::parser::abspath(&path_of(uri)),
+                            (line as usize,col as usize), std::rc::Rc::new(docs), params["context"]["includeDeclaration"].as_bool() == Some(true))
+                            .unwrap_or_else(|| json!([]));
+                    }
                 }
             }
             "textDocument/definition" => {
