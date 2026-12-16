@@ -2019,6 +2019,15 @@ both web runtimes run the same bounded decoder in a separate process with a time
 - Functions take operator-controlled filesystem paths, not an app visitor's upload URL.
   Do not use untrusted request fields as filesystem paths.
 
+#### PDF table documents
+
+The [local PDF adapter](extras/pdf/README.md) uses the existing Python
+function interface with ReportLab and Pillow. It embeds a user-supplied
+TrueType font, accepts an optional PNG, wraps content within columns and
+paginates tables with repeated headers. It returns the local PDF filename.
+See the [Dispatch invoice](examples/apps/dispatch-invoice.eng) for a complete
+example, including the argument order and SQLite snapshot.
+
 ## 10. Errors
 
 A program with a compile error does not run. A runtime error stops the program with exit code 1 unless it is caught. Messages are in English, with the file and the line, and are the same for `engc.py run`, for a program built by `engc.py build` and for one built by `plain`.

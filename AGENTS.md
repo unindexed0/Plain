@@ -843,3 +843,7 @@ For XML, YAML or TOML, use the optional [structural format library](standard-for
 For bounded image files, see the optional Pillow-backed functions and strict upload
 validation in the specification and `examples/optional/images/image-processing.eng`. Do not pass
 visitor-supplied filesystem paths to the Python image functions.
+
+For offline PDF tables, use the [local PDF adapter](extras/pdf/README.md).
+Supply a trusted TrueType font with glyphs for all text. Verify pagination,
+embedded Unicode fonts and copied text with an independent PDF reader.

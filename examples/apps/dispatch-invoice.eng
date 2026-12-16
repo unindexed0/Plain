@@ -1,0 +1,18 @@
+Note: Offline invoice export from the Dispatch SQLite database in the current folder.
+Note: Arguments: destination PDF, trusted TTF font, optional PNG (empty text skips the image).
+
+a shipment has a reference (text), a customer (text), a zone (text) and parcels (number).
+set writeInvoice to the Python function "plain_pdf.write_table" taking text, a list of texts, a list of texts, a list of shipments, text, text and text and giving back text.
+set snapshot to "".
+if the file "dispatch.db" exists
+  run the query "SELECT reference, customer, zone, parcels FROM deliveries ORDER BY reference LIMIT 10001" on "dispatch.db" and remember the rows as snapshot.
+otherwise
+  fail with "Dispatch database not found in the current directory." as "file".
+that's all.
+set shipments to snapshot as a list of shipments.
+set labels to "Delivery", "Customer", "Zone" and "Parcels".
+set keys to "reference", "customer", "zone" and "parcels".
+set destination to item 1 of the arguments.
+set font to item 2 of the arguments.
+set logo to item 3 of the arguments.
+say writeInvoice applied to "Dispatch invoice" and labels and keys and shipments and destination and font and logo.
