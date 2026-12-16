@@ -89,6 +89,31 @@ class LiteralFour(unittest.TestCase):
                           'expect the screen to match snapshot "home".'):
                 self.assertFalse(runner.literal_pair(extra + "\n" + SOURCE, cases, (), None))
 
+    def test_production_gate_rejects_effects_anywhere_in_action(self):
+        _, cases = runner.split_tests(runner.split_sentences(SOURCE, "nav.eng"))
+
+        def gate(src):
+            return runner.literal_pair(src, cases, (), None, setting="4")
+
+        self.assertTrue(gate(SOURCE))
+        effects = (
+            'say the contents of the file "state.txt".',
+            'write "changed" to the file "state.txt".',
+            'write "changed" to the file "/tmp/state.txt".',
+            'write "changed" to the file "../state.txt".',
+            'write "changed" to the file "alias.txt".',
+            'do the work.',
+            'set rows to database rows.',
+            'if yes',
+            'otherwise',
+        )
+        allowed = '  go to the "Other" screen.'
+        self.assertEqual(SOURCE.count(allowed), 1)
+        for line in effects:
+            for branch in (f"  {line}\n{allowed}", f"{allowed}\n  {line}"):
+                with self.subTest(line=line, branch=branch):
+                    self.assertFalse(gate(SOURCE.replace(allowed, branch)))
+
     def test_native_cli_order_matrix(self):
         binary = os.getenv("PLAIN_LITERAL_FOUR_NATIVE_BINARY")
         if not binary:

@@ -850,6 +850,28 @@ mod literal_worker_tests {
         }
     }
 
+    #[test]
+    fn literal_gate_rejects_effects_before_and_after_allowed_action() {
+        let allowed = "  go to the \"Other\" screen.";
+        let action = format!("when someone taps \"Next\"\n{allowed}\nthat's all.\n");
+        assert!(literal_source(&action));
+        for line in [
+            "say the contents of the file \"state.txt\".",
+            "write \"changed\" to the file \"state.txt\".",
+            "write \"changed\" to the file \"/tmp/state.txt\".",
+            "write \"changed\" to the file \"../state.txt\".",
+            "write \"changed\" to the file \"alias.txt\".",
+            "do the work.",
+            "set rows to database rows.",
+            "if yes",
+            "otherwise",
+        ] {
+            for branch in [format!("  {line}\n{allowed}"), format!("{allowed}\n  {line}")] {
+                assert!(!literal_source(&action.replace(allowed, &branch)), "{line}");
+            }
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn literal_four_has_real_simultaneous_loopback_and_separate_workdirs() {
