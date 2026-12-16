@@ -263,6 +263,7 @@ class Interpreter:
         self.bot = None
         self.debugger = None      # engc.py debug: called before every sentence
         self.calls = []           # the commands and functions running: (header, line called from, name)
+        self.debug_sites = None   # DAP opts into tracking source and storage of named caller frames
         self.parents = {k.name: k.parent for k in types.kinds.by_name.values()} if types.kinds else {}
         CURRENCY.clear()
         CURRENCY.update(getattr(types, "currencies", {}))
@@ -1204,6 +1205,8 @@ class Interpreter:
         self.frames.append(frame)
         saved = self.line, self.file
         self.calls.append((sig.display, self.line, sig.name))
+        if self.debug_sites is not None:
+            self.debug_sites.append((self.file, frame))
         try:
             self.run_block(sig.body)
             value = frame.get("result")
@@ -1212,6 +1215,8 @@ class Interpreter:
         finally:
             self.frames.pop()
             self.calls.pop()
+            if self.debug_sites is not None:
+                self.debug_sites.pop()
             self.line, self.file = saved
         if sig.returns:
             t = self.types.ret_type(sig)
@@ -1315,9 +1320,17 @@ class Interpreter:
     def run_block(self, body):
         for s in body:
             self.line, self.file = getattr(s, "line", self.line), getattr(s, "file", self.file)
-            if self.debugger is not None:
-                self.debugger.at(s, len(self.calls))
-            self.stmt(s)
+            if self.debugger is None:
+                self.stmt(s)
+                continue
+            self.debugger.at(s, len(self.calls))
+            try:
+                self.stmt(s)
+            except EngError as error:
+                capture = getattr(self.debugger, "record_error", None)
+                if capture is not None:
+                    capture(error)
+                raise
 
     def loop_body(self, body):
         try:

@@ -32,6 +32,7 @@ Usage:
                                       the registry entry for a file you have put online
     engc.py queue --state DIR COMMAND  manage a local durable queue preview
     engc.py debug FILE [ARGS...]      run sentence by sentence: breakpoints, stepping, names
+    engc.py dap                       local stdio Debug Adapter Protocol
     engc.py mcp                       serve the tools to AI agents (Model Context Protocol, stdio)
     engc.py lsp                       serve editors (Language Server Protocol, stdio)
 
@@ -138,6 +139,12 @@ def main(argv):
     if argv[:1] == ["queue"]:
         from plainc.durable_queue_preview import main as queue
         return queue(argv[1:])
+    if argv == ["dap"]:
+        import subprocess
+        return subprocess.run([sys.executable, os.path.abspath(__file__), "_dap-worker"]).returncode
+    if argv == ["_dap-worker"]:
+        from plainc.dap import worker
+        return worker()
     as_json = "--json" in argv
     argv = [a for a in argv if a != "--json"]
     lx = None

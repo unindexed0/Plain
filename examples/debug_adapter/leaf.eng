@@ -1,0 +1,5 @@
+to find the bumped of a number
+  set subtotal to the number + 3.
+  set doubled to subtotal times 2.
+  give back doubled.
+that's all.

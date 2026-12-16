@@ -1,0 +1,5 @@
+use "leaf.eng".
+to find the wrapped of a number
+  set adjusted to the bumped of the number.
+  give back adjusted + 1.
+that's all.

@@ -2405,6 +2405,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain deploy FILE user@host` | builds, installs and checks a site on a systemd server (section 12.2) |
 | `plain test [FILE or DIRECTORY]`, `engc.py test [FILE or DIRECTORY]` | run app or function tests and report each result (section 12.3) |
 | `plain debug FILE [ARGS...]`, `engc.py debug FILE [ARGS...]` | step through a program sentence by sentence (section 12.4) |
+| `plain dap`, `engc.py dap` | start the local stdio Debug Adapter Protocol (section 12.4) |
 | `plain mcp` | a Model Context Protocol server (stdio) for AI agents, with the tools `plain_check`, `plain_explain`, `plain_run` (with input, arguments and a time limit) and `plain_guide` |
 | `plain lsp` | a Language Server Protocol server for editors: problems as you type, completion, hover, and [Go to Definition](editors/vscode/README.md#go-to-definition) and [Find All References](editors/vscode/README.md#find-all-references) and [confirmed automatic imports](editors/vscode/AUTO-IMPORTS.md) and [Rename Symbol](editors/vscode/README.md#rename-a-project-local-function) |
 | `tools/playground.py` | the language's site with a playground: the server checks and compiles to WebAssembly, the program runs in the browser in a worker with no network and no files (`site/README.md`) |
@@ -2767,6 +2768,38 @@ The optional Linux incremental compilation preview is documented in
 [INCREMENTAL-PREVIEW.md](INCREMENTAL-PREVIEW.md). It does not change Plain syntax,
 ordinary frontend behavior, or the default language edition. Its closed subset
 cached build and ordinary clean build must agree on output and diagnostics.
+#### Debug Adapter Protocol
+
+The wire format follows the [Debug Adapter Protocol](https://microsoft.github.io/debug-adapter-protocol/overview.html).
+
+Start `python3 engc.py dap` or `plain dap` as a local stdio adapter. Both launch
+the reference sentence debugger in a subprocess. The Rust launcher uses the
+reference driver from a source checkout; for a standalone binary set
+`PLAIN_DAP_DRIVER` to the matching checkout's `engc.py`, and optionally set
+`PLAIN_PYTHON` to its Python executable. The native `plain debug FILE` prompt
+is unchanged; the DAP run itself is interpreted.
+
+With a DAP client send `initialize`, then `launch` with a local `.eng` path in
+`program`. Optional properties are `args` (strings), `cwd` and `stopOnEntry`.
+Without `cwd` the program runs in its file's directory. After the
+`initialized` event, set source breakpoints and send `configurationDone`.
+Positions are one-based and source paths are filesystem paths, including
+imports. Use continue, step in, next and step out in thread 1. A stack frame
+exposes read-only locals and globals; aggregate values are summaries and a
+variable or frame reference lasts only for the current stop. Uncaught errors
+can stop with their authored stack; continue then finishes with the error exit
+code. `say` output is a DAP output event, not a line on the protocol stream.
+
+This adapter is for command-line programs: it does not attach to a process,
+listen on a socket, evaluate expressions, mutate variables, forward terminal
+input or provide a sandbox. Launch only an authorized local program. A clean
+client can exercise the adapter against `examples/debug_adapter/main.eng`:
+place a breakpoint at line 3 of `leaf.eng`, inspect `subtotal` (9) and the
+caller in `outer.eng`, then continue to output 19. The CLI wire test is
+`python3 -m unittest discover tests -p test_dap.py`; set `PLAIN_RUST` to the
+built binary to require both launchers.
+
+
 ### Offline route schematics
 
     show a routemap "D-101", 51.52, -0.15, opening the "Delivery" screen for north.

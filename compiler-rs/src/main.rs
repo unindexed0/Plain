@@ -61,6 +61,7 @@ Usage:
     plain test  FILE --statement-coverage-preview  report authored screenless RETURN, PRINT, variable and field SET, collection REMOVE, FAIL, counted REPEAT, collection FOR EACH, numeric FOR RANGE, explicit UNTIL, direct WHILE, direct file reads/writes/appends/copies/deletes, list and scalar numeric ADD, scalar DOUBLE/HALVE, loop BREAK/CONTINUE, list SORT/REVERSE, block TRY, command calls, timed WAIT, and CANCEL PENDING (Linux)
     plain queue --state DIR COMMAND  manage a local durable queue preview
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
+    plain dap                       local stdio Debug Adapter Protocol
     plain check FILE [--strict] [--all-type-errors] [--json]       only check the program, build nothing
     plain ir    FILE                print the LLVM IR
     plain core  FILE                print the Core IR
@@ -254,6 +255,30 @@ fn main() {
         Some("mcp") => {
             servers::mcp();
             exit(0)
+        }
+        Some("dap") => {
+            if args.len() != 1 || as_json {
+                eprintln!("Write: plain dap");
+                exit(2);
+            }
+            let driver = std::env::var_os("PLAIN_DAP_DRIVER").map(std::path::PathBuf::from)
+                .or_else(|| {
+                    let near = std::env::current_exe().ok()?.parent()?.join("engc.py");
+                    near.is_file().then_some(near)
+                })
+                .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../engc.py"));
+            if !driver.is_file() {
+                eprintln!("The reference DAP driver was not found. Set PLAIN_DAP_DRIVER to its engc.py.");
+                exit(1);
+            }
+            let python = std::env::var_os("PLAIN_PYTHON").filter(|v| !v.is_empty()).unwrap_or_else(|| "python3".into());
+            match Command::new(python).arg(driver).arg("dap").status() {
+                Ok(status) => exit(status.code().unwrap_or(1)),
+                Err(error) => {
+                    eprintln!("I couldn't start the reference DAP driver: {error}");
+                    exit(1);
+                }
+            }
         }
         Some("lsp") => {
             servers::lsp();
