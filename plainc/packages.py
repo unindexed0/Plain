@@ -9,6 +9,7 @@ from collections import deque
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -133,10 +134,26 @@ def locked_address(root, main, target, line, file):
     return entry["url"]
 
 
+def reader_token(url, release=None):
+    scope = os.environ.get("PLAIN_REGISTRY_READ_SCOPE", "")
+    # Deliberately accept only the registry's literal root index address, no URL aliases.
+    if scope != os.environ.get("PLAIN_REGISTRY") or not re.fullmatch(
+            r"(https://[A-Za-z0-9.-]+|http://(?:127\.0\.0\.1|localhost))(?::[0-9]{1,5})?/index\.json", scope):
+        return None
+    expected = scope
+    if release:
+        name, version = release
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or not re.fullmatch(r"[0-9.]+", version):
+            return None
+        expected = scope[:-len("index.json")] + f"packages/{name}/{version}/{name}.eng"
+    token = os.environ.get("PLAIN_REGISTRY_READ_TOKEN", "")
+    return token if url == expected and re.fullmatch(r"[A-Za-z0-9_-]{43}", token) else None
+
+
 def read_index(fetch):
     address = registry()
     try:
-        data = json.loads(fetch(address).decode("utf-8"))
+        data = json.loads((download(address, reader_token(address)) if fetch is download else fetch(address)).decode("utf-8"))
     except (OSError, ValueError) as e:
         raise EngError(f"I couldn't read the package registry at {address}: {e}.")
     return data.get("packages", {}) if isinstance(data, dict) else {}
@@ -187,12 +204,13 @@ class Solver:
         if len(data) > MAX_FILE or self.total > MAX_BYTES:
             raise EngError(LIMIT)
 
-    def check_source(self, url, line, file):
+    def check_source(self, url, line, file, release=None):
         if url not in self.blobs:
             if len(self.blobs) >= MAX_SOURCES:
                 raise EngError(LIMIT)
             try:
-                data = self.fetch(url)
+                token = reader_token(url, release) if release is not None else None
+                data = download(url, token) if token is not None and self.fetch is download else self.fetch(url)
             except OSError:
                 raise EngError(f'I couldn\'t download "{url}".', line, file) from None
             self.account(data)
@@ -258,7 +276,7 @@ class Solver:
                     if not isinstance(address, str) or not is_address(address):
                         raise EngError(f'The registry entry for package "{name}" {version} has an invalid address.', line, file)
                     check_address(address, line, file)
-                    digest, _ = self.check_source(address, line, file)
+                    digest, _ = self.check_source(address, line, file, (name, version))
                     if digest != expected:
                         raise EngError(f'The file of the package "{name}" {version} is not the one the registry lists.',
                                        line, file)
@@ -357,7 +375,21 @@ def get(main, fetch, lx):
     return len(files)
 
 
-def download(url):
+def download(url, token=None):
     import urllib.request
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "plain-get"}), timeout=30) as r:
-        return r.read(MAX_FILE + 1)
+    request = urllib.request.Request(url, headers={"User-Agent": "plain-get"})
+    if token is None:
+        with urllib.request.urlopen(request, timeout=30) as r:
+            return r.read(MAX_FILE + 1)
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    request.add_header("Authorization", "Bearer " + token)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(request, timeout=30) as r:
+            return r.read(MAX_FILE + 1)
+    except (OSError, ValueError, UnicodeError):
+        raise OSError("Authenticated registry request failed") from None

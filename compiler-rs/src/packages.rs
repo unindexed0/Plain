@@ -200,7 +200,7 @@ pub fn locked_address(root: &str, main: &str, target: &str, line: u32, file: &st
 
 fn read_index() -> Res<serde_json::Value> {
     let address = registry()?;
-    let data = download(&address).map_err(|e| EngError::new(format!("I couldn't read the package registry at {}: {}.", address, e), 0, ""))?;
+    let data = download_scoped(&address, reader_token(&address, None)).map_err(|e| EngError::new(format!("I couldn't read the package registry at {}: {}.", address, e), 0, ""))?;
     let v: serde_json::Value = serde_json::from_slice(&data)
         .map_err(|e| EngError::new(format!("I couldn't read the package registry at {}: {}.", address, e), 0, ""))?;
     Ok(v["packages"].clone())
@@ -261,9 +261,59 @@ pub fn open_package(root: &str, main: &str, url: &str, line: u32, file: &str) ->
     Ok((path, String::from_utf8_lossy(&data).to_string()))
 }
 
+fn reader_token(url: &str, release: Option<(&str, &str)>) -> Option<String> {
+    let scope = std::env::var("PLAIN_REGISTRY_READ_SCOPE").ok()?;
+    if std::env::var("PLAIN_REGISTRY").ok()? != scope { return None; }
+    let origin = scope.strip_suffix("/index.json")?;
+    let (scheme, authority) = origin.split_once("://")?;
+    let host = if let Some((name, port)) = authority.split_once(':') {
+        if port.is_empty() || port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()) { return None; }
+        name
+    } else { authority };
+    if !((scheme == "https" && !host.is_empty() && host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)))
+        || (scheme == "http" && matches!(host, "localhost" | "127.0.0.1"))) { return None; }
+    if let Some((name, version)) = release {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            || version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            || url != format!("{origin}/packages/{name}/{version}/{name}.eng") { return None; }
+    } else if url != scope { return None; }
+    std::env::var("PLAIN_REGISTRY_READ_TOKEN").ok()
+        .filter(|t| t.len() == 43 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
+}
+
+fn authenticated_download(url: &str, token: &str) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    const ERROR: &str = "Authenticated registry request failed";
+    // Stdin keeps the secret out of process arguments; disable user config, proxies, URL
+    // globbing and redirects on authenticated requests. Never report curl's raw stderr.
+    let mut child = Command::new("curl")
+        .args(["-q", "-fsSg", "--noproxy", "*", "--max-time", "30", "--max-filesize", "8388608", "-A", "plain-get",
+            "--write-out", "%{http_code}", "--config", "-", "--url", url])
+        .env_remove("PLAIN_REGISTRY_READ_TOKEN")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().map_err(|_| ERROR.to_string())?;
+    let sent = writeln!(child.stdin.take().expect("piped curl stdin"), "header = \"Authorization: Bearer {token}\"");
+    let mut out = child.wait_with_output().map_err(|_| ERROR.to_string())?;
+    let n = out.stdout.len();
+    if sent.is_err() || !out.status.success() || n < 3 || out.stdout[n - 3] != b'2' {
+        return Err(ERROR.to_string());
+    }
+    out.stdout.truncate(n - 3);
+    Ok(out.stdout)
+}
+
+fn download_scoped(url: &str, token: Option<String>) -> Result<Vec<u8>, String> {
+    match token {
+        Some(token) => authenticated_download(url, &token),
+        None => download(url),
+    }
+}
+
 fn download(url: &str) -> Result<Vec<u8>, String> {
     let out = std::process::Command::new("curl")
         .args(["-fsSL", "--max-time", "30", "--max-filesize", "8388608", "-A", "plain-get", "--", url])
+        .env_remove("PLAIN_REGISTRY_READ_TOKEN")
         .output()
         .map_err(|e| format!("curl is needed to download packages ({})", e))?;
     if !out.status.success() {
@@ -304,12 +354,13 @@ impl Solver<'_> {
         Ok(())
     }
 
-    fn check_source(&mut self, url: &str, line: u32, file: &str) -> Res<()> {
+    fn check_source(&mut self, url: &str, line: u32, file: &str, release: Option<(&str, &str)>) -> Res<()> {
         if !self.blobs.contains_key(url) {
             if self.blobs.len() >= MAX_SOURCES {
                 return Err(EngError::new(LIMIT.to_string(), 0, ""));
             }
-            let data = download(url).map_err(|_| EngError::new(format!("I couldn't download \"{url}\"."), line, file))?;
+            let token = release.and_then(|item| reader_token(url, Some(item)));
+            let data = download_scoped(url, token).map_err(|_| EngError::new(format!("I couldn't download \"{url}\"."), line, file))?;
             self.account(data.len())?;
             self.blobs.insert(url.to_string(), (sha256(&data), data));
         }
@@ -326,7 +377,7 @@ impl Solver<'_> {
         }
         let mut local = Vec::new();
         let data = if remote {
-            self.check_source(place, line, file)?;
+            self.check_source(place, line, file, None)?;
             &self.blobs[place].1
         } else {
             fs::File::open(place)
@@ -383,7 +434,7 @@ impl Solver<'_> {
                     }
                     let expected = row["sha256"].as_str().unwrap_or("").to_string();
                     check_address(&address, line, &file)?;
-                    self.check_source(&address, line, &file)?;
+                    self.check_source(&address, line, &file, Some((name, version)))?;
                     if self.blobs[&address].0 != expected {
                         return Err(EngError::new(format!("The file of the package \"{name}\" {version} is not the one the registry lists."), line, &file));
                     }

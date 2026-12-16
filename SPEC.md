@@ -924,6 +924,12 @@ use the package "colours".
   A regular `get` resolves afresh; use `get --locked` to restore the exact versions and digests
   already recorded. Compiling always reads only the lock, not the registry.
 - `plain search WORD` lists the packages whose name or description has the word, with their newest version.
+- With the [local ownership registry](registry/README.md#organization-private-packages-local-registry),
+  an organization read grant permits searching and ordinary `plain get` for that organization's private
+  releases. Set `PLAIN_REGISTRY_READ_SCOPE` to the exact configured `PLAIN_REGISTRY` index URL
+  and provide `PLAIN_REGISTRY_READ_TOKEN` in the environment. Reader credentials never confer publish
+  rights, follow redirects or appear in `plain.lock`; lockfiles and installed sources may contain
+  private package metadata and content. Compilation continues to use local files only.
 - The default registry is the folder `registry/` of the language's repository, with the starter packages `stats`, `geometry`, `validate`, `csv`, `calendar` and `collections` (`registry/README.md`).
 - `python3 tools/registry_catalog.py NEW_DIRECTORY` builds a portable
   [static starter-package catalog](registry/README.md#static-catalog). Its

@@ -879,3 +879,7 @@ Reserve and assign existing names through the local operator instead of claiming
 Package versions are solved across the reachable import graph before installing.
 Test compatible prefixes, both conflict chains, rejected candidates and unchanged
 lock and cache on failure with a loopback registry; compare both CLI lock files.
+
+For [organization-private packages](registry/README.md#organization-private-packages-local-registry),
+use the exact registry scope and an independently issued read-only credential. Never put credentials in
+URLs, source, lockfiles or logs. Keep private packages' lockfiles and cached source private.

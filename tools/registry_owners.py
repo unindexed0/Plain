@@ -31,6 +31,12 @@ CREATE TABLE release(package TEXT NOT NULL REFERENCES package(name), version TEX
 CREATE TABLE audit(seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL,
                    action TEXT NOT NULL, package TEXT, subject TEXT, verdict TEXT NOT NULL);
 """
+PRIVATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS private_package(package TEXT PRIMARY KEY REFERENCES package(name),
+                                          organization TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS organization_reader(organization TEXT NOT NULL, member TEXT NOT NULL,
+                  digest TEXT UNIQUE NOT NULL, PRIMARY KEY(organization,member));
+"""
 NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}\Z")
 VERSION = re.compile(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){0,7}\Z")
 
@@ -74,7 +80,7 @@ def bootstrap(path, operator, proof):
     os.close(fd)
     try:
         with sqlite3.connect(path) as db:
-            db.executescript(SCHEMA)
+            db.executescript(SCHEMA + PRIVATE_SCHEMA)
             token = secret()
             db.execute("INSERT INTO publisher VALUES (?,?,?,1)", (operator, proof, digest(token)))
             audit(db, operator, "bootstrap", None, operator, "allowed")
@@ -153,10 +159,34 @@ def operate(db, actor, admin, args):
                       (args.publisher, args.name)).rowcount != 1:
             raise Refused("Only an unassigned legacy package may be assigned.")
         return None
+    if op in ("grant-reader", "revoke-reader"):
+        admin_only(admin)
+        org, member = name_ok(args.organization), name_ok(args.member)
+        if op == "revoke-reader":
+            if not db.execute("DELETE FROM organization_reader WHERE organization=? AND member=?",
+                              (org, member)).rowcount:
+                raise Refused("No such organization reader.")
+            return None
+        if db.execute("SELECT 1 FROM organization_reader WHERE organization=? AND member=?", (org, member)).fetchone():
+            raise Refused("The member already has read access.")
+        token = secret()
+        db.execute("INSERT INTO organization_reader VALUES(?,?,?)", (org, member, digest(token)))
+        return token
     if op == "claim":
         name_ok(args.name)
         if db.execute("SELECT 1 FROM package WHERE name=?", (args.name,)).fetchone():
             raise Refused("That package name is reserved or already owned.")
+        if args.organization:
+            admin_only(admin)
+            name_ok(args.organization)
+            name_ok(args.publisher)
+            if not db.execute("SELECT 1 FROM publisher WHERE id=?", (args.publisher,)).fetchone():
+                raise Refused("The designated publisher is not verified.")
+            db.execute("INSERT INTO package(name,owner) VALUES(?,?)", (args.name, args.publisher))
+            db.execute("INSERT INTO private_package VALUES(?,?)", (args.name, args.organization))
+            return None
+        if args.publisher:
+            raise Refused("A designated publisher requires a private organization.")
         db.execute("INSERT INTO package(name,owner) VALUES(?,?)", (args.name, actor))
         return None
     if op == "audit":
@@ -213,14 +243,29 @@ def serve(path, port):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     class ReadOnlyRegistry(BaseHTTPRequestHandler):
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Vary", "Authorization")
+            super().end_headers()
+
         def do_GET(self):
             etag = None
+            # Treat invalid or unrecognized read credentials as anonymous.
+            headers = self.headers.get_all("Authorization", [])
+            match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", headers[0]) if len(headers) == 1 else None
+            reader = digest(match[1]) if match else ""
             with closing(open_existing(path)) as db:
                 db.execute("BEGIN")  # One read snapshot across names and versions.
+                visible = """SELECT p.name,p.description FROM package p LEFT JOIN private_package pp
+                                  ON pp.package=p.name WHERE pp.organization IS NULL OR EXISTS (
+                                  SELECT 1 FROM organization_reader r WHERE r.organization=pp.organization
+                                  AND r.digest=?)"""
                 if self.path == "/index.json":
                     packages = {name: {"description": description, "versions": {}}
-                                for name, description in db.execute("SELECT name,description FROM package ORDER BY name")}
+                                for name, description in db.execute(visible + " ORDER BY p.name", (reader,))}
                     for name, version, sha, url in db.execute("SELECT package,version,sha256,url FROM release ORDER BY package,version"):
+                        if name not in packages:
+                            continue
                         url = url or f"http://127.0.0.1:{self.server.server_port}/packages/{name}/{version}/{name}.eng"
                         packages[name]["versions"][version] = {"url": url, "sha256": sha}
                     data = json.dumps({"packages": packages}, indent=2).encode()
@@ -230,8 +275,9 @@ def serve(path, port):
                     if not m or m[1] != m[3]:
                         self.send_error(404)
                         return
-                    result = db.execute("SELECT body,sha256 FROM release WHERE package=? AND version=? AND body IS NOT NULL",
-                                        (m[1], m[2])).fetchone()
+                    result = db.execute("SELECT body,sha256 FROM release WHERE package=? AND version=? AND body IS NOT NULL "
+                                        "AND package IN (SELECT name FROM (" + visible + "))",
+                                        (m[1], m[2], reader)).fetchone()
                     if not result:
                         self.send_error(404)
                         return
@@ -247,6 +293,7 @@ def serve(path, port):
 
     with open_existing(path) as db:
         db.execute("SELECT 1 FROM package LIMIT 1")
+        db.executescript(PRIVATE_SCHEMA)
     with ThreadingHTTPServer(("127.0.0.1", port), ReadOnlyRegistry) as http:
         print(f"http://127.0.0.1:{http.server_port}/index.json", flush=True)
         http.serve_forever()
@@ -267,9 +314,16 @@ def main():
         cmd.add_argument("name")
         if action in ("assign-legacy", "invite", "revoke"):
             cmd.add_argument("publisher")
+        if action == "claim":
+            cmd.add_argument("--organization")
+            cmd.add_argument("--publisher")
         if action == "publish":
             cmd.add_argument("version")
             cmd.add_argument("file", type=Path)
+    for action in ("grant-reader", "revoke-reader"):
+        cmd = commands.add_parser(action)
+        cmd.add_argument("organization")
+        cmd.add_argument("member")
     commands.add_parser("audit")
     cmd = commands.add_parser("serve")
     cmd.add_argument("--port", type=int, default=0)
@@ -283,14 +337,19 @@ def main():
             return 0
         with open_existing(args.db) as db:
             db.execute("BEGIN IMMEDIATE")  # Ownership check, immutable insert and audit share one transaction.
+            for ddl in PRIVATE_SCHEMA.split(";"):
+                if ddl.strip():
+                    db.execute(ddl)
             actor, admin = authenticate(db, os.environ.get("PLAIN_REGISTRY_TOKEN", ""))
             try:
                 value = operate(db, actor, admin, args)
             except Refused as err:
-                audit(db, actor, args.action, getattr(args, "name", None), getattr(args, "publisher", None), "refused")
+                audit(db, actor, args.action, getattr(args, "name", getattr(args, "organization", None)),
+                      getattr(args, "publisher", getattr(args, "member", None)), "refused")
                 print(err, file=sys.stderr)
                 return 2
-            audit(db, actor, args.action, getattr(args, "name", None), getattr(args, "publisher", None), "allowed")
+            audit(db, actor, args.action, getattr(args, "name", getattr(args, "organization", None)),
+                      getattr(args, "publisher", getattr(args, "member", None)), "allowed")
         if value is not None:
             print(json.dumps(value) if isinstance(value, list) else value)
         return 0

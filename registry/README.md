@@ -146,3 +146,43 @@ The write transaction covers the permission check and the one immutable insert;
 only one writer can commit a given name and version. The loopback download
 reports the stored SHA-256 as its ETag. An identical retry is refused just
 like a different upload for that version; the previous bytes remain readable.
+
+### Organization-private packages (local registry)
+
+Use the same ownership registry. The local operator first verifies the intended publisher as above.
+With the operator's publisher credential in `PLAIN_REGISTRY_TOKEN`, run
+`claim suite --organization alpine --publisher alice`, then
+`grant-reader alpine member` (both through `tools/registry_owners.py --db REGISTRY_DB`).
+The claim must be new: converting previously public releases to private would not make old copies private.
+The grant prints a fresh **read-only** bearer once; capture it in a private environment without shell tracing
+or logging, and pass it to the approved member out of band. The server stores only its digest.
+Publish as Alice with her separate publisher credential, for example `publish suite 1.0.0 ./suite.eng`.
+Publishers and accepted collaborators retain their publish rights, but need a separate reader grant to
+discover and download private packages. An organization grant covers current and future private packages
+of that organization, not packages in other organizations.
+
+For the member, configure the two URLs to the exact address printed by `serve`, and inject the reader
+credential privately as `PLAIN_REGISTRY_READ_TOKEN`:
+
+```sh
+export PLAIN_REGISTRY='http://127.0.0.1:8765/index.json'
+export PLAIN_REGISTRY_READ_SCOPE="$PLAIN_REGISTRY"
+plain search suite
+plain get main.eng
+plain check main.eng
+```
+
+`main.eng` can say `use the package "suite" version "1.0".` and call an exported function as usual.
+Another user sees no search result and gets the ordinary missing-package error. The server returns 404
+for a direct private download without the matching organization grant. The operator can use
+`revoke-reader alpine member` (same DB) to prevent future discovery and downloads.
+
+The credential is sent only to the configured exact index and its canonical named release URLs:
+no direct-address imports, alternate registry addresses, proxies or redirects on authenticated requests.
+The supported scope syntax is a literal DNS/IPv4 HTTPS origin or HTTP loopback (`127.0.0.1` or
+`localhost`), optional explicit port, and the root `/index.json` path. The included server listens
+only on IPv4 loopback; it is not a production identity provider, remote publisher or TLS terminator.
+`plain get --locked` does not send reader credentials; use ordinary `plain get` for private downloads.
+The ordinary lock contains URL, version and digest, not the credential. The lock can reveal package
+names, and the cache contains installed source; protect both and don't commit private artifacts.
+Revocation cannot revoke existing copies. Keep tokens out of URLs, shell tracing, source and logs.
