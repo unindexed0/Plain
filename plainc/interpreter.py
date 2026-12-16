@@ -1473,12 +1473,15 @@ class Interpreter:
         con = self.kept_open(file)
         try:
             con.execute("BEGIN IMMEDIATE")
-            have = [c[1] for c in con.execute(f"PRAGMA table_info({q(table)})").fetchall()]
+            # SQLite folds ASCII letters in identifiers, but not Unicode.
+            lower_ascii = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+            have = {c[1].translate(lower_ascii) for c in con.execute(f"PRAGMA table_info({q(table)})")}
             for x in items[pre:pre + news]:
                 for k, _ in values(x):
-                    if k not in have:
+                    key = k.translate(lower_ascii)
+                    if key not in have:
                         con.execute(f"ALTER TABLE {q(table)} ADD COLUMN {q(k)}")
-                        have.append(k)
+                        have.add(key)
             out = rows[:pre]
             for i in range(both):                    # changed in place
                 r = rows[pre + i]
