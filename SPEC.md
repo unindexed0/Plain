@@ -1985,6 +1985,8 @@ say median applied to (3.0, 1.0 and 7.0).
 - `the C function "name" [from "library"] taking TYPES and giving back TYPE` gives a function value (6.5), called with `applied to`. The library is written without `lib` and the extension: `"m"` is linked as `-lm`; without `from` the function comes from the C standard library.
 - A C function takes and gives back only whole numbers (`long long`), decimals (`double`), text (`const char *`) and yes/no (`int`). Text it gives back is copied; `NULL` becomes empty text.
 - `the Python function "module.name" taking TYPES and giving back TYPE` calls a Python function in a process of its own (`python3`, or the program in `PLAIN_PYTHON`). Values go as JSON, so any type works: lists, tables, your kinds, money. The name is looked up from the longest module: `os.path.join`, `str.upper`, `len`.
+- On Linux, the reserved [archive worker](ARCHIVES.md) offers typed ZIP/TAR creation, name listing and
+  bounded extraction, and single-file GZIP compression/decompression. It does not change ordinary Python calls.
 - A Python error is a runtime error of kind `python`: `The Python function "math.sqrt" failed: ValueError: math domain error`.
 - The answer is checked against the declared type: `The Python function "math.floor" gave back 2, which is not text.` is also of kind `python`. A thing may lack fields (they become zero), but a wrong type does not pass.
 - What the function prints with `print` goes to stderr and does not get in the way of the answer.

@@ -834,3 +834,5 @@ Use `binary integer 2 at 1 from packet "big"` to read a signed binary
 field. Replace a buffer using `set packet to binary integer 2 at 1 in packet "big" with 258.`
 Use `binary decimal` for 4- or 8-byte IEEE 754 fields. Positions start at
 one; checked bounds failures have error kind `buffer`.
+
+For [archive work](ARCHIVES.md), use the reserved worker rather than unbounded extraction. Keep the authored destination new, the output limit explicit, and both native and reference tests.

@@ -1212,7 +1212,15 @@ class Interpreter:
             return (got or b"").decode("utf-8", "replace") if rt == "Text" else (got != 0) if rt == "Bool" else got
         data = "[" + ", ".join(json_text(v, t) for v, t in zip(args, ft.args[1:])) + "]"
         self.out.flush()
-        p = subprocess.run([os.environ.get("PLAIN_PYTHON") or "python3", "-c", PY_RUNNER, node.symbol],
+        archive = node.symbol.startswith("_plain_std_archive.")
+        if archive:
+            runner_path = os.path.join(os.path.dirname(__file__), "..", "runtime", "archive_std.py")
+            with open(runner_path, encoding="utf-8") as archive_source:
+                runner = archive_source.read()
+        else:
+            runner = PY_RUNNER
+        argv = [os.environ.get("PLAIN_PYTHON") or "python3"] + (["-I"] if archive else [])
+        p = subprocess.run([*argv, "-c", runner, node.symbol],
                            input=data.encode("utf-8"), capture_output=True)
         err = p.stderr.decode("utf-8", "replace")
         if p.returncode != 0:

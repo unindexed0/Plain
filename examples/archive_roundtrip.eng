@@ -1,0 +1,17 @@
+set zip pack to the Python function "_plain_std_archive.zip_create" taking a text, a list of texts and a text and giving back a list of texts.
+set zip names to the Python function "_plain_std_archive.zip_names" taking a text and giving back a list of texts.
+set zip unpack to the Python function "_plain_std_archive.zip_extract" taking a text, a text and a number and giving back a list of texts.
+set tar pack to the Python function "_plain_std_archive.tar_create" taking a text, a list of texts and a text and giving back a list of texts.
+set tar names to the Python function "_plain_std_archive.tar_names" taking a text and giving back a list of texts.
+set tar unpack to the Python function "_plain_std_archive.tar_extract" taking a text, a text and a number and giving back a list of texts.
+set gzip pack to the Python function "_plain_std_archive.gzip_compress" taking a text and a text and giving back a number.
+set gzip unpack to the Python function "_plain_std_archive.gzip_decompress" taking a text, a text and a number and giving back a number.
+set files to ("note.txt" and "nested/tape.bin").
+say zip pack applied to "input" and files and "files.zip".
+say tar pack applied to "input" and files and "files.tar".
+say zip names applied to "files.zip".
+say tar names applied to "files.tar".
+say zip unpack applied to "files.zip" and "zip-out" and 65546.
+say tar unpack applied to "files.tar" and "tar-out" and 65546.
+say gzip pack applied to "input/nested/tape.bin" and "one.gz".
+say gzip unpack applied to "one.gz" and "gunzip.bin" and 65536.
