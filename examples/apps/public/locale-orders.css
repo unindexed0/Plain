@@ -1,0 +1,7 @@
+:root { --plain-catalog: "/locale-orders.json"; }
+main h2:nth-of-type(-n+3) { --plain-message: orders; --plain-format: count; }
+main h2:nth-of-type(4) { --plain-format: number; }
+main h2:nth-of-type(5), main h2:nth-of-type(7) { --plain-format: date; }
+main h2:nth-of-type(6) { --plain-message: help; }
+button[formaction="/tap/save"] { --plain-message: save; }
+#plain-language { width: auto; max-width: 100%; margin: var(--space-2) auto; }

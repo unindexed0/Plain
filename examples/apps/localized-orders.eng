@@ -1,0 +1,23 @@
+the app is called "Orders".
+the app uses the style "locale-orders.css".
+serve the files in the folder "public".
+
+when someone opens the app
+  set their tally to 0.
+that's all.
+
+on the "Home" screen
+  show a heading "Saved " and then their tally.
+  show a title "1".
+  show a title "2".
+  show a title "5".
+  show a title "12345.5".
+  show a title "2026-12-16".
+  show a title "Orders help".
+  show a title "2026-02-30".
+  show a button "Save order" sending "save".
+that's all.
+
+when someone taps "save"
+  set their tally to their tally + 1.
+that's all.

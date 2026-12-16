@@ -1157,12 +1157,43 @@ The app as a whole (at the top level, anywhere in the program):
 | `a badge saying "Healthy" is green, "Rebalancing" is amber and "Degraded" is red.` | the color of a badge showing each of these words (any color an accent can be); other words get a gray one |
 | `the app uses the full width.` | on a computer the screens fill the width beside the sidebar, for wide tables and dashboards (else up to 1040 pixels) |
 
+### Browser localization of app text
+
+An app can opt into a browser translation catalog through its own stylesheet (served with
+`the app uses the style "look.css".`). Set `:root { --plain-catalog: "/messages.json"; }`;
+the URL must be a same-origin absolute path to a served JSON file, without a query or redirect.
+The catalog has `en` and `ru` objects, each keyed by message name. English is the initial and
+fallback language; the visitor can choose Russian or English in the language control. The
+choice is kept per browser and catalog path. Apps without a catalog do not show the control.
+
+Set `--plain-message: save` on the element whose single direct text node should be replaced,
+such as `button[formaction="/tap/save"]`. The catalog value is a string; a missing value
+falls back to English, then to the text returned by the Plain program. Translations are text,
+not markup, and never change a button's action. Apply these properties to leaf text targets,
+not containers. Targets can be headings, paragraphs, inline text, chart captions, links
+or buttons inside the main screen, or links in the navigation bar.
+
+For a nonnegative integer source value, `--plain-format: count` and a message name select a
+plural object. Its keys are the locale plural categories (for example, Russian `one`,
+`few`, `many`, `other`); `{count}` inserts a formatted number. A missing category
+tries `other`, then tries the English object with the English category. For
+`--plain-format: number` the source is a plain decimal; for `--plain-format: date` the
+source is a calendar date written as `YYYY-MM-DD`, formatted in UTC without changing the
+day. These formats use the browser's locale data for en-US or ru-RU. Invalid values and
+unavailable catalogs leave the authored text intact. Without JavaScript the app keeps
+its authored text and actions; the catalog does not translate compiler messages or change
+the values sent by forms.
+
+See `examples/apps/localized-orders.eng`, its stylesheet and catalog in
+`examples/apps/public`.
+
 Screens and taps:
 
 - `on the "Dashboard" screen … that's all.` is a screen. Its address is its name in lowercase with every run of other characters made `-`: `/dashboard`, `/add-workout`. Two screens can't have one name or one address. `/` goes to the first screen written.
 - Inside a screen, the sentences run from the top each time it is shown, so the screen always shows the values as they are now. Sentences that show nothing (`set`, `if`, `for every`, …) work as anywhere else.
 - `when someone opens the app … that's all.` runs once for each visitor, before their first screen: the place to give `their …` values to start with.
 - `when someone taps "Save Workout" … that's all.` runs when the button is pressed (also `presses`, `clicks`). First the boxes and choices of the screen the button is on are read into their names; then the sentences run; then the next screen is shown: the one named by `go to the "X" screen`, or else the same screen again.
+- `show a button "Save Workout" sending "save".` displays the first text and uses the second to find `when someone taps "save".` The action keeps its address when the display text changes. The display text may also be worked out from values on the screen.
 - `show a popup "…"` in a tap (or in `when someone opens the app`) shows the text on the next screen, once.
 - `ask "Delete every shard?" first.` as the first sentence of a tap asks the question before the tap is sent: a dialog with the question, Cancel and the button's words; only the second sends it. The question may be made of values (`ask "Delete " and then the number of items in their shards and then " shards?" first.`); it is worked out when the screen is shown.
 - `their …` is the memory of each visitor (9.7): their own workouts, their own goal. `remember everything in "app.json".` keeps it between runs.

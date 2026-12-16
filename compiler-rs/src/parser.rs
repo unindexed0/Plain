@@ -6781,6 +6781,13 @@ impl<'a> Parser<'a> {
                 Ok(show(self, "link", vec![words, address]))
             }
             "button" => {
+                let n = rest.len();
+                if n >= 3 && rest[n - 2].is_word(&["sending"]) && rest[n - 1].kind == "STR" {
+                    let words = self.text_of(&rest[..n - 2], "the words of the button")?;
+                    return Ok(self.at(St::Eval(builtin("app_show", vec![
+                        text("button"), text(&rest[n - 1].value), text(&sign), words,
+                    ]))));
+                }
                 if rest.len() != 1 || rest[0].kind != "STR" {
                     return self.err("Write it like: show a button \"Save Workout\".");
                 }
@@ -7489,11 +7496,11 @@ impl<'a> Parser<'a> {
                                     on.push(sc);
                                 }
                             }
-                            let mut parts = vec![text(&label), text(&format!("/tap/{}", app_slug(&label)))];
+                            let mut parts = vec![args.get(2).cloned().unwrap_or_else(|| text(&label)), text(&format!("/tap/{}", app_slug(&label)))];
                             if ctx.inline_parent.contains_key(screen) {
                                 parts[1] = row_join(vec![parts[1].clone(), text("/r"), route_key(p, ctx, screen, &ctx.records[screen].0)]);
                             }
-                            parts.extend(args[1..].iter().cloned()); // and its icon
+                            parts.extend(args.get(1).cloned()); // and its icon
                             if let Some(q) = ctx.asks.get(&label) {
                                 // the question asked before the tap: worked out when the screen is made
                                 while parts.len() < 3 {

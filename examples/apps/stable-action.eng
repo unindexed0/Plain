@@ -1,0 +1,20 @@
+the app is called "Orders".
+
+when someone opens the app
+  set their wording to "Save order".
+  set their tally to 0.
+that's all.
+
+on the "Home" screen
+  show a heading "Saved " and then their tally.
+  show a button their wording sending "save".
+  show a button "Change language" sending "change language".
+that's all.
+
+when someone taps "save"
+  set their tally to their tally + 1.
+that's all.
+
+when someone taps "change language"
+  set their wording to "Guardar pedido".
+that's all.

@@ -15,7 +15,7 @@ const noop = () => {};
 const events = {};
 const element = () => ({
   addEventListener: noop, appendChild: x => x, dataset: {}, style: {},
-  setAttribute: noop, removeAttribute: noop, querySelectorAll: () => []
+  setAttribute: noop, removeAttribute: noop, querySelector: () => null, querySelectorAll: () => []
 });
 let active, returned = false;
 const close = element();
@@ -31,6 +31,7 @@ const wrong = {
 const main = {querySelector: s => s === "[aria-invalid=true]" ? wrong : null};
 const location = {href: "https://plain.test/", protocol: "https:"};
 const history = {pushState: noop, replaceState: noop};
+const getComputedStyle = () => ({getPropertyValue: () => ""});
 const document = {
   ...element(), createElement: element, cookie: "", head: element(), body: element(),
   getElementById: id => id === "said" ? element() : null, adoptNode: x => x,

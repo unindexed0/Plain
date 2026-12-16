@@ -973,6 +973,9 @@ def app_piece(p, toks):
             return show("link", words, screen_ref(p, rest[to + 1:]))
         return show("link", words, text_of(p, rest[to + 1:], "the address"))
     if w == "button":
+        if len(rest) >= 3 and rest[-1].kind == "STR" and is_word(rest[-2], "sending"):
+            words = text_of(p, rest[:-2], "the words of the button")
+            return p.at(Eval(Builtin("app_show", [Text("button"), Text(rest[-1].value), Text(sign), words])))
         if len(rest) != 1 or rest[0].kind != "STR":
             p.err('Write it like: show a button "Save Workout".')
         return show("button", Text(rest[0].value))
@@ -1628,7 +1631,7 @@ def lower(root, p):
                     for sc in screens_of(screen):
                         if sc not in buttons[label]:
                             buttons[label].append(sc)
-                    parts = [Text(label), Text("/tap/" + slug(label))] + list(args[1:])     # and its icon
+                    parts = [args[2] if len(args) == 3 else Text(label), Text("/tap/" + slug(label))] + list(args[1:2])     # and its icon
                     if label in asks:                     # the question asked before the tap: when the screen is made
                         parts = parts[:3] + [Text("")] * (3 - len(parts)) + [asks[label]]
                     boxes = {n: f for sc in screens_of(screen) for n, f in checked.get(sc, {}).items()}

@@ -14,6 +14,92 @@
       }
     }
   }
+  // Localization is opt-in through the authored stylesheet. The catalog and HTML fallbacks are application data.
+  var localize = (function () {
+    var path = getComputedStyle(document.documentElement).getPropertyValue("--plain-catalog").trim();
+    if (!/^"\/[a-zA-Z0-9/_-]+\.json"$/.test(path) && !/^'\/[a-zA-Z0-9/_-]+\.json'$/.test(path)) return function () {};
+    path = path.slice(1, -1);
+    if (path.startsWith("//")) return function () {};
+    var messages, locale = "en", nodes = new WeakMap();
+    var own = function (o, k) {
+      return o && typeof o == "object" && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined;
+    };
+    var localeMap = {en: "en-US", ru: "ru-RU"};
+    var formatDate = function (value, code) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+      var date = new Date(value + "T00:00:00Z");
+      if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== value) return null;
+      return new Intl.DateTimeFormat(code, {timeZone: "UTC", dateStyle: "medium"}).format(date);
+    };
+    var render = function () {
+      if (!messages) return;
+      document.documentElement.lang = locale;
+      var code = localeMap[locale];
+      document.querySelectorAll("main :is(h1,h2,p,strong,span,b,small,figcaption,button,a),nav.bar a").forEach(function (el) {
+        var style = getComputedStyle(el);
+        var key = style.getPropertyValue("--plain-message").trim();
+        var kind = style.getPropertyValue("--plain-format").trim();
+        if (!/^[a-z][a-z0-9_-]*$/.test(key) && !["number", "date"].includes(kind)) return;
+        var leaf = nodes.get(el);
+        if (!leaf) {
+          var text = Array.from(el.childNodes).filter(function (n) { return n.nodeType === 3 && n.data.trim(); });
+          if (text.length !== 1) return;
+          leaf = {node: text[0], raw: text[0].data};
+          nodes.set(el, leaf);
+        }
+        var value = leaf.raw.trim(), replacement = null;
+        if (kind === "date") replacement = formatDate(value, code);
+        else if (kind === "number" || kind === "count") {
+          if (/^-?\d+(?:\.\d+)?$/.test(value) && Number.isFinite(Number(value))) {
+            var n = Number(value);
+            if (kind === "number") replacement = new Intl.NumberFormat(code).format(n);
+            else if (Number.isSafeInteger(n) && n >= 0) {
+              for (var language of [locale, "en"]) {
+                var entry = own(own(messages, language), key);
+                var category = new Intl.PluralRules(localeMap[language]).select(n);
+                var form = own(entry, category);
+                if (typeof form !== "string") form = own(entry, "other");
+                if (typeof form === "string") {
+                  replacement = form.replaceAll("{count}", new Intl.NumberFormat(localeMap[language]).format(n));
+                  break;
+                }
+              }
+            }
+          }
+        } else {
+          var translated = own(own(messages, locale), key);
+          if (typeof translated !== "string") translated = own(own(messages, "en"), key);
+          if (typeof translated === "string") replacement = translated;
+        }
+        leaf.node.data = replacement === null ? leaf.raw : replacement;
+      });
+    };
+    fetch(path, {credentials: "same-origin", redirect: "error"}).then(function (r) {
+      if (!r.ok) throw Error("Catalog unavailable");
+      return r.json();
+    }).then(function (data) {
+      if (![own(data, "en"), own(data, "ru")].every(function (v) { return v && typeof v == "object" && !Array.isArray(v); })) return;
+      messages = data;
+      try { if (localStorage.getItem("plain-locale:" + path) === "ru") locale = "ru"; } catch (_) {}
+      var chooser = document.createElement("select");
+      chooser.setAttribute("aria-label", "Language");
+      chooser.id = "plain-language";
+      for (var item of [["en", "English"], ["ru", "\u0420\u0443\u0441\u0441\u043a\u0438\u0439"]]) {
+        var option = new Option(item[1], item[0]);
+        option.lang = item[0];
+        chooser.add(option);
+      }
+      chooser.value = locale;
+      chooser.addEventListener("change", function () {
+        locale = chooser.value === "ru" ? "ru" : "en";
+        try { localStorage.setItem("plain-locale:" + path, locale); } catch (_) {}
+        render();
+      });
+      document.body.insertBefore(chooser, document.querySelector("main"));
+      render();
+    }).catch(function () {});
+    return render;
+  })();
   var outside = function (d, e) {
     var r = d.getBoundingClientRect();
     return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
@@ -778,6 +864,7 @@
       start();
       setupReorder();
       mountComponents();
+      localize();
       var wrong = main.querySelector("[aria-invalid=true]");
       if (wrong) {
         if (!wrong.closest("dialog")) wrong.focus();
