@@ -963,7 +963,7 @@ class Interpreter:
         if n in ("to_json", "api_data"):
             return json_text(a, self.T(e.args[0]))
         if n == "api_schema":
-            return self.types.api_schema
+            return self.types.api_versions[args[0]] if args else self.types.api_schema
         if n == "setting":
             return os.environ.get(a, "")
         if n == "email":

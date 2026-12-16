@@ -6,7 +6,7 @@ project if any program context could constrain a provider's result.
 from dataclasses import dataclass
 
 from . import types as ty
-from .api import openapi
+from .api import api_schemas
 from .core import BoolLit, Call, FuncDef, Num, Print, Return, Text
 from .errors import EngError
 
@@ -149,7 +149,7 @@ class ClosedChecks:
             FuncDef(sig) for sig in c.instances]
         result = ty.Types(c)
         result.settings = []
-        result.api_schema = openapi(prog, result)
+        result.api_schema, result.api_versions = api_schemas(prog, result)
         self.results = staged
         return result
 

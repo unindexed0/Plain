@@ -6,7 +6,19 @@ from .core import Builtin, stmt_exprs, walk_expr, walk_stmts
 from .errors import EngError
 
 
-def openapi(prog, types):
+def api_schemas(prog, types):
+    versions = dict.fromkeys(
+        e.args[0].value
+        for st in walk_stmts(prog) for expr in stmt_exprs(st) for e in walk_expr(expr)
+        if isinstance(e, Builtin) and e.name == "api_schema" and e.args)
+    return openapi(prog, types), {v: openapi(prog, types, v) for v in versions}
+
+def openapi(prog, types, version=None):
+    prefix = f"/api/{version}"
+
+    def included(path):
+        return version is None or path == prefix or path.startswith(prefix + "/")
+
     components = {}
     media = "application/json"
 
@@ -111,7 +123,7 @@ def openapi(prog, types):
                     continue
                 if e.name in ("api_owned","api_workspace"):
                     address, edit = e.args
-                    if address.value not in paths:
+                    if included(address.value) and address.value not in paths:
                         owned(paths, address.value, edit.value, e.name == "api_workspace")
                     continue
                 if e.name == "api_typed":
@@ -121,12 +133,14 @@ def openapi(prog, types):
                     continue
                 if e.name == "api_resource":
                     address, access = e.args
-                    if address.value not in paths:
+                    if included(address.value) and address.value not in paths:
                         paths[address.value] = resource(access.value)
                     continue
                 if e.name != "api_data":
                     continue
                 value, path = e.args
+                if not included(path.value):
+                    continue
                 t = types.of(value)
                 while t.name == "Maybe":
                     t = t.args[0]
@@ -142,6 +156,8 @@ def openapi(prog, types):
                 paths[path.value] = {"get": {"responses": responses}}
     for address, op in checked.items():
         paths.setdefault(address, {})["post"] = op
-    return json.dumps({"openapi": "3.1.0", "info": {"title": "Plain app API", "version": "1"},
+    if version is not None:
+        paths = {path: op for path, op in paths.items() if included(path)}
+    return json.dumps({"openapi": "3.1.0", "info": {"title": "Plain app API", "version": version or "1"},
                        "paths": paths, "components": {"schemas": components}},
                       ensure_ascii=False, separators=(",", ":"))

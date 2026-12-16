@@ -1604,7 +1604,13 @@ impl<'a> Gen<'a> {
                 let d = self.desc(&at);
                 self.call("ptr", "pl_to_json", &format!("i64 {}, ptr {}", s, d))
             }
-            "api_schema" => self.string(&self.types.api_schema.clone()),
+            "api_schema" => {
+                let doc = if let Some(arg) = args.first() {
+                    let Ex::Text(version) = &arg.k else { unreachable!() };
+                    &self.types.api_versions[version]
+                } else { &self.types.api_schema };
+                self.string(&doc.clone())
+            },
             "fetch_with" => self.call("ptr", "pl_fetch_with", &format!("ptr {}, i64 {}, i64 {}", a, vs[1], vs[2])),
             "setting" => self.call("ptr", "pl_env", &format!("ptr {}", a)),
             "email" => {

@@ -5731,6 +5731,18 @@ impl<'a> Parser<'a> {
             args.push(text(if n==13 {&toks[12].value} else {""}));
             return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_typed",args))))));
         }
+        if w(0, &["app"]) && w(1, &["documents"]) {
+            if n != 5 || !w(2, &["api"]) || !w(3, &["version"]) || k[4] != "STR"
+                || !toks[4].value.strip_prefix('v').is_some_and(|number| {
+                    matches!(number.as_bytes().first(), Some(b'1'..=b'9'))
+                        && number.bytes().all(|c| c.is_ascii_digit())
+                })
+            {
+                return self.err("Write it like: the app documents API version \"v1\".");
+            }
+            let marker = builtin("app_api_version", vec![text(&toks[4].value)]);
+            return Ok(Some(Node::Stmt(self.at(St::Eval(marker)))));
+        }
         if w(0, &["app"]) && w(1, &["serves"]) {
             if !matches!(n, 5 | 7) || k[2] != "STR"
                 || toks[3].value != "as" || toks[4].value != "resource"
@@ -6797,8 +6809,17 @@ impl<'a> Parser<'a> {
         let mut stored: Vec<(E, String, Kind, S)> = Vec::new();
         let mut onlys: Vec<S> = Vec::new();
         let mut apis = Vec::new();
+        let mut versions: Vec<(String, S)> = Vec::new();
         for s in root {
             if let St::Eval(e) = &s.k {
+                if let Some(args) = app_marker(e, "app_api_version") {
+                    let version = text_value(&args[0]);
+                    if versions.iter().any(|(known, _)| known == &version) {
+                        return Err(fail(format!("The app already documents API version \"{version}\"."), &s));
+                    }
+                    versions.push((version, s.clone()));
+                    continue;
+                }
                 if app_marker(e, "app_only").is_some() {
                     onlys.push(s.clone());
                     continue;
@@ -6833,7 +6854,7 @@ impl<'a> Parser<'a> {
                 if app_marker(e, "app_only").is_some() {
                     return Err(fail("Who can open a screen or tap a button is said once for the whole app, outside screens, taps and commands: only someone signed in can open the \"Today\" screen.".into(), &st));
                 }
-                if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_owned").is_some() || app_marker(e, "app_typed").is_some() {
+                if ["app_api", "app_rest", "app_owned", "app_api_version", "app_typed"].iter().any(|name| app_marker(e, name).is_some()) {
                     return Err(fail("An app API is declared outside screens, taps and commands.".into(), &st));
                 }
             }
@@ -7963,6 +7984,18 @@ impl<'a> Parser<'a> {
         out.extend(made);
         out.push(home);
         let mut out = self.keep_stored(out, &stored)?;
+        for (version, source) in &versions {
+            let prefix = format!("/api/{version}");
+            let child = format!("{prefix}/");
+            if !apis.iter().any(|s| {
+                let St::Eval(e) = &s.k else { unreachable!() };
+                let args = ["app_api", "app_rest", "app_owned", "app_typed"].iter().find_map(|name| app_marker(e, name)).unwrap();
+                let path = text_value(&args[0]);
+                path == prefix || path.starts_with(&child)
+            }) {
+                return Err(fail(format!("The app has no endpoints for API version \"{version}\"."), source));
+            }
+        }
         if apis.is_empty() {
             return Ok(out);
         }
@@ -8161,6 +8194,11 @@ impl<'a> Parser<'a> {
         let source = &apis[0];
         api_route("GET", "/api", vec![reply(text(&docs), source)], source, false)?;
         api_route("GET", "/openapi.json", vec![reply(piece("api json", vec![builtin("api_schema", vec![])]), source)], source, false)?;
+        for (version, source) in &versions {
+            api_route("GET", &format!("/api/{version}/openapi.json"),
+                vec![reply(piece("api json", vec![builtin("api_schema", vec![text(version)])]), source)],
+                source, false)?;
+        }
         Ok(out)
     }
 

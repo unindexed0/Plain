@@ -1,0 +1,18 @@
+The app is called "Versioned orders".
+
+An order has a reference and parcels (number).
+A receipt has a reference and parcels (number).
+A shipment has an order number and a package count (number).
+
+Set saved to a new order with reference "ORD-42" and parcels 3.
+Set legacy to a new receipt with reference (the reference of saved) and parcels (the parcels of saved).
+Set modern to a new shipment with order number (the reference of saved) and package count (the parcels of saved).
+
+On the "Home" screen
+  show a heading "Versioned orders".
+That's all.
+
+The app documents API version "v1".
+The app documents API version "v2".
+The app answers "/api/v1/order" with legacy as json.
+The app answers "/api/v2/order" with modern as json.

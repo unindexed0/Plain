@@ -37,6 +37,13 @@ Use the documented [SQLite backup and restore](SQLITE-BACKUP.md) tool for truste
 snapshots. Do not copy a live SQLite file directly or restore over the source. Verify a
 separate copy, compare migration versions and restart a test app against that copy.
 
+## Versioned app APIs
+
+Use explicit paths such as `/api/v1/order` and `/api/v2/order` and expose different named values
+for different wire formats. Declare `the app documents API version "v1".` (once per version)
+for a version-specific document at `/api/v1/openapi.json`. Keep older paths and schemas intact
+when changing a newer version. This does not change REST methods or account checks.
+
 ## How to work
 
 1. Write the program.

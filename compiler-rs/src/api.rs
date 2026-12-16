@@ -196,7 +196,33 @@ fn typed_operation(access:&str,encoded:&str)->Value{
             {"type":"object","properties":properties,"required":required,"additionalProperties":false}}}}})
 }
 
-pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
+pub fn api_schemas(prog: &[S], types: &Types) -> Res<(String, std::collections::BTreeMap<String, String>)> {
+    let mut versions = std::collections::BTreeMap::new();
+    for st in walk(prog) {
+        for expr in stmt_exprs(&st) {
+            let mut all = Vec::new();
+            walk_expr(&expr, &mut all);
+            for e in all {
+                if let Ex::Builtin(name, args) = &e.k {
+                    if name == "api_schema" {
+                        if let Some(arg) = args.first() {
+                            let Ex::Text(version) = &arg.k else { unreachable!() };
+                            if !versions.contains_key(version) {
+                                versions.insert(version.clone(), openapi(prog, types, Some(version))?);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok((openapi(prog, types, None)?, versions))
+}
+
+fn openapi(prog: &[S], types: &Types, version: Option<&str>) -> Res<String> {
+    let prefix = format!("/api/{}", version.unwrap_or(""));
+    let child = format!("{prefix}/");
+    let included = |path: &str| version.is_none() || path == prefix || path.starts_with(&child);
     let mut components = Map::new();
     let mut paths = Map::new();
     let mut checked = Map::new();
@@ -208,7 +234,7 @@ pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
                 let Ex::Builtin(name, args) = &e.k else { continue };
                 if matches!(name.as_str(),"api_owned"|"api_workspace") {
                     let (Ex::Text(path),Ex::Text(edit)) = (&args[0].k,&args[1].k) else { unreachable!() };
-                    if !paths.contains_key(path) { owned(&mut paths,path,edit,name=="api_workspace"); }
+                    if included(path) && !paths.contains_key(path) { owned(&mut paths,path,edit,name=="api_workspace"); }
                     continue;
                 }
                 if name=="api_typed" {
@@ -218,13 +244,14 @@ pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
                 }
                 if name=="api_resource" {
                     let (Ex::Text(path),Ex::Text(access)) = (&args[0].k,&args[1].k) else { unreachable!() };
-                    if !paths.contains_key(path) { paths.insert(path.clone(),resource(access)); }
+                    if included(path) && !paths.contains_key(path) { paths.insert(path.clone(),resource(access)); }
                     continue;
                 }
                 if name != "api_data" {
                     continue;
                 }
                 let Ex::Text(path) = &args[1].k else { unreachable!() };
+                if !included(path) { continue; }
                 let value_type = types.of(&args[0]);
                 let mut t = &value_type;
                 while t.name() == "Maybe" {
@@ -249,6 +276,7 @@ pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
         }
     }
     for (path,op) in checked { paths.entry(path).or_insert_with(||json!({}))["post"]=op; }
-    Ok(json!({"openapi": "3.1.0", "info": {"title": "Plain app API", "version": "1"},
+    if version.is_some() { paths.retain(|path, _| included(path)); }
+    Ok(json!({"openapi": "3.1.0", "info": {"title": "Plain app API", "version": version.unwrap_or("1")},
               "paths": paths, "components": {"schemas": components}}).to_string())
 }

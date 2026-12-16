@@ -1,0 +1,8 @@
+GET /api/v1/order
+{"reference":"ORD-42","parcels":3}
+
+GET /api/v2/order
+{"order_number":"ORD-42","package_count":3}
+
+GET /api/v1/openapi.json documents only /api/v1/order and the receipt schema.
+GET /api/v2/openapi.json documents only /api/v2/order and the shipment schema.

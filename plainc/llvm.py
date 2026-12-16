@@ -1173,7 +1173,7 @@ class Gen:
         if n in ("to_json", "api_data"):
             return self.call("ptr", "pl_to_json", f"i64 {self.to_slot(a, at)}, ptr {self.desc(at)}")
         if n == "api_schema":
-            return self.string(self.types.api_schema)
+            return self.string(self.types.api_versions[e.args[0].value] if e.args else self.types.api_schema)
         if n == "fetch_with":
             return self.call("ptr", "pl_fetch_with", f"ptr {a}, i64 {vs[1]}, i64 {vs[2]}")
         if n == "setting":

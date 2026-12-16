@@ -3357,6 +3357,7 @@ fn walk_no_funcs(body: &[S]) -> Vec<S> {
 pub struct Types {
     c: Checker,
     pub api_schema: String,
+    pub api_versions: std::collections::BTreeMap<String, String>,
     pub settings: Vec<String>,
 }
 
@@ -3679,8 +3680,8 @@ fn check_with_recipes(prog: &mut Vec<S>, funcs: &Funcs, replay: Option<RecipeRep
     }
     check_graph_copies(prog, &c)?;
     check_snapshots(prog)?;
-    let mut types = Types { c, api_schema: String::new(), settings };
-    types.api_schema = crate::api::openapi(prog, &types)?;
+    let mut types = Types { c, api_schema: String::new(), api_versions: Default::default(), settings };
+    (types.api_schema, types.api_versions) = crate::api::api_schemas(prog, &types)?;
     Ok(types)
 }
 
@@ -3890,8 +3891,8 @@ impl ClosedCheck {
         for i in &c.instances {
             prog.push(Rc::new(Stmt { line: 0, file: String::new(), authored_if: None, k: St::FuncDef(i.clone()) }));
         }
-        let mut t = Types { c, api_schema: String::new(), settings: Vec::new() };
-        t.api_schema = crate::api::openapi(prog, &t)?;
+        let mut t = Types { c, api_schema: String::new(), api_versions: Default::default(), settings: Vec::new() };
+        (t.api_schema, t.api_versions) = crate::api::api_schemas(prog, &t)?;
         self.results = staged;
         Ok(Some(t))
     }

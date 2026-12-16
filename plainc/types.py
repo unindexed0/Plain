@@ -2003,10 +2003,10 @@ def check(prog, funcs, *, _checker=Checker):
         check_buffers(prog)
     check_graph_copies(prog, c)
     check_snapshots(prog)
-    from .api import openapi
+    from .api import api_schemas
     types = Types(c)
     types.settings = names
-    types.api_schema = openapi(prog, types)
+    types.api_schema, types.api_versions = api_schemas(prog, types)
     return types
 
 

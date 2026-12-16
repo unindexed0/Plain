@@ -1450,6 +1450,29 @@ the app answers "/api/preferences" with their preferences as json.
 - `/api` lists the endpoints. `/openapi.json` provides an OpenAPI 3.1 document with schemas derived from the
   program's types, including the fields of its kinds. `plain explain` lists each generated GET rule.
 
+#### Explicit API versions
+
+```text
+the app documents API version "v1".
+the app documents API version "v2".
+the app answers "/api/v1/order" with the first order as json.
+the app answers "/api/v2/order" with the second order as json.
+```
+
+Each declared version has its own OpenAPI 3.1 document at `/api/vN/openapi.json`.
+The version name consists of lowercase `v` and a positive decimal number with no leading zero.
+The document includes only generated endpoints at `/api/vN` or below it, and only their
+response schema components. `/api/v10` is not under `/api/v1`. Each version declaration must
+be at app level, unique, and have at least one matching endpoint. A conflict with an
+existing rule is a compile error. Without a version declaration these documentation routes
+are not added, and `/api` and `/openapi.json` keep their existing aggregate behavior.
+
+Choose distinct named values for the wire formats, projecting them from the same app data
+as needed. Plain does not redirect, negotiate versions or convert one version's data to
+the other. A session resource under a version prefix retains its independent path, methods
+and access checks; the version declaration does not add authorization or expose stored data.
+See `examples/apps/versioned-orders.eng`.
+
 #### Session JSON resources
 
 Declare each resource once at the top level of an app:

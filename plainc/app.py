@@ -165,6 +165,11 @@ def app_sentence(p, toks):
             p.err('Write it like: the app checks "/api/order/{id}" with path "order path" query "order query" and body "order body".')
         args = [Text(toks[i].value) for i in (2, 5, 7, 10)]
         return p.at(Eval(Builtin("app_typed", args + [Text(toks[12].value if len(toks) == 13 else "")])))
+    if len(toks) >= 2 and is_word(toks[0], "app") and is_word(toks[1], "documents"):
+        if (len(toks) != 5 or not is_word(toks[2], "api") or not is_word(toks[3], "version")
+                or k[4] != "STR" or not re.fullmatch(r"v[1-9][0-9]*", toks[4].value)):
+            p.err('Write it like: the app documents API version "v1".')
+        return p.at(Eval(Builtin("app_api_version", [Text(toks[4].value)])))
     if len(toks) >= 2 and is_word(toks[0], "app") and is_word(toks[1], "serves"):
         if (len(toks) not in (5, 7) or k[2] != "STR" or
                 [t.value for t in toks[3:5]] != ["as", "resource"] or
@@ -1054,8 +1059,14 @@ def lower(root, p):
 
     # the app keeps shards: one list every visitor shares, empty at first
     kept_root, stored, onlys, apis = [], {}, [], []
+    versions = {}
     for s in root:
-        if isinstance(s, Eval) and is_app_marker(s.expr, "app_only"):
+        if isinstance(s, Eval) and is_app_marker(s.expr, "app_api_version"):
+            version = s.expr.args[0].value
+            if version in versions:
+                fail(f'The app already documents API version "{version}".', s)
+            versions[version] = s
+        elif isinstance(s, Eval) and is_app_marker(s.expr, "app_only"):
             onlys.append(s)
         elif isinstance(s, Eval) and (is_app_marker(s.expr, "app_api") or is_app_marker(s.expr, "app_rest") or is_app_marker(s.expr, "app_owned") or is_app_marker(s.expr, "app_typed")):
             apis.append(s)
@@ -1098,7 +1109,8 @@ def lower(root, p):
         return out
 
     for st in walk_stmts(root):
-        if isinstance(st, Eval) and (is_app_marker(st.expr, "app_api") or is_app_marker(st.expr, "app_rest") or is_app_marker(st.expr, "app_typed") or is_app_marker(st.expr, "app_owned")):
+        if isinstance(st, Eval) and any(is_app_marker(st.expr, marker)
+                                        for marker in ("app_api", "app_rest", "app_owned", "app_api_version", "app_typed")):
             fail("An app API is declared outside screens, taps and commands.", st)
         if isinstance(st, Eval) and is_app_marker(st.expr, "app_keeps"):
             fail('What the app keeps is said once for the whole app, outside screens, taps and commands: '
@@ -1667,6 +1679,10 @@ def lower(root, p):
     if any(box[0] == "file box" for boxes in inputs.values() for box in boxes):
         rest.append(at(Eval(Builtin("enable_uploads", [])), homes[0]))
     out = keep_stored(rest + made + [home])
+    for version, src in versions.items():
+        prefix = f"/api/{version}"
+        if not any(s.expr.args[0].value == prefix or s.expr.args[0].value.startswith(prefix + "/") for s in apis):
+            fail(f'The app has no endpoints for API version "{version}".', src)
     if not apis:
         return out
 
@@ -1790,4 +1806,7 @@ def lower(root, p):
         "".join(links) + '</ul><p><a href="/openapi.json">OpenAPI document</a></p></html>'
     api_route("/api", [at(Reply([Text(docs)]), apis[0])], apis[0])
     api_route("/openapi.json", [at(Reply([piece("api json", [Builtin("api_schema", [])])]), apis[0])], apis[0])
+    for version, src in versions.items():
+        api_route(f"/api/{version}/openapi.json",
+                  [at(Reply([piece("api json", [Builtin("api_schema", [Text(version)])])]), src)], src)
     return out
