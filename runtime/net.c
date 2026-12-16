@@ -69,6 +69,47 @@ typedef struct {
     struct curl_slist *headers;
 } HttpTransfer;
 
+static void release_request(HttpTransfer *transfer) {
+    curl_easy_cleanup(transfer->easy);
+    curl_slist_free_all(transfer->headers);
+    *transfer = (HttpTransfer){0};
+}
+
+/* Validated inputs, fresh easy handle. The caller owns partial state on failure. */
+static int stage_request(HttpTransfer *transfer, HttpResponse *response, const char *url,
+                         const char *body, const char *type, long timeout,
+                         const char *name, const char *value) {
+    CURL *c = transfer->easy;
+    Buf header = {0};
+    struct curl_slist *h = NULL;
+    if (curl_easy_setopt(c, CURLOPT_URL, url) != CURLE_OK) return 0;
+    if (curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, name ? 0L : 1L) != CURLE_OK) return 0;
+    if (curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data) != CURLE_OK) return 0;
+    if (curl_easy_setopt(c, CURLOPT_WRITEDATA, &response->body) != CURLE_OK) return 0;
+    if (curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout) != CURLE_OK) return 0;
+    if (curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L) != CURLE_OK) return 0;
+    if (body) {
+        buf_puts(&header, "Content-Type: ");
+        buf_puts(&header, type);
+        transfer->headers = h = curl_slist_append(NULL, header.p);
+        if (!h) return 0;
+        if (curl_easy_setopt(c, CURLOPT_POSTFIELDS, body) != CURLE_OK) return 0;
+        if (curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)strlen(body)) != CURLE_OK) return 0;
+    }
+    if (name) {
+        header.n = 0;
+        if (header.p) header.p[0] = 0;
+        buf_puts(&header, name);
+        buf_puts(&header, *value ? ": " : ";");
+        buf_puts(&header, value);
+        struct curl_slist *extended = curl_slist_append(h, header.p);
+        if (!extended) return 0;
+        transfer->headers = h = extended;
+    }
+    if (h && curl_easy_setopt(c, CURLOPT_HTTPHEADER, h) != CURLE_OK) return 0;
+    return 1;
+}
+
 static HttpTransfer prepare_request(HttpResponse *response, const char *url, const char *body,
                                     const char *type, long timeout, const char *name, const char *value) {
     pthread_once(&curl_once, net_start);
@@ -80,59 +121,24 @@ static HttpTransfer prepare_request(HttpResponse *response, const char *url, con
             if (*p < 32 || *p > 126) pl_fail_kind("network", "A request header value must use printable ASCII.");
         }
     }
-    Buf header = {0};
     CURL *c = curl_easy_init();
     if (!c) {
         if (name) pl_fail_kind("network", "I couldn't finish the request with a custom header.");
         pl_fail_kind("network", "I couldn't reach %s.", url);
     }
-    struct curl_slist *h = NULL;
-    curl_easy_setopt(c, CURLOPT_URL, url);
-    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, name ? 0L : 1L);
-    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data);
-    curl_easy_setopt(c, CURLOPT_WRITEDATA, &response->body);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, timeout);
-    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    if (body) {
-        buf_puts(&header, "Content-Type: ");
-        buf_puts(&header, type);
-        h = curl_slist_append(NULL, header.p);
-        if (!h) {
-            curl_easy_cleanup(c);
-            if (name) pl_fail_kind("network", "I couldn't finish the request with a custom header.");
-            pl_fail_kind("network", "I couldn't prepare the request to %s.", url);
-        }
-        curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
-        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)strlen(body));
+    HttpTransfer transfer = {c, NULL};
+    if (!stage_request(&transfer, response, url, body, type, timeout, name, value)) {
+        release_request(&transfer);
+        if (name) pl_fail_kind("network", "I couldn't finish the request with a custom header.");
+        pl_fail_kind("network", "I couldn't prepare the request to %s.", url);
     }
-    if (name) {
-        header.n = 0;
-        if (header.p) header.p[0] = 0;
-        buf_puts(&header, name);
-        buf_puts(&header, *value ? ": " : ";");
-        buf_puts(&header, value);
-        struct curl_slist *extended = curl_slist_append(h, header.p);
-        if (!extended) {
-            curl_slist_free_all(h);
-            curl_easy_cleanup(c);
-            pl_fail_kind("network", "I couldn't finish the request with a custom header.");
-        }
-        h = extended;
-    }
-    if (h) curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
-    return (HttpTransfer){c, h};
+    return transfer;
 }
 
 static void capture_response(HttpResponse *response, CURL *easy, CURLcode result) {
     response->rc = result;
     response->status = 0;
     curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &response->status);
-}
-
-static void release_request(HttpTransfer *transfer) {
-    curl_easy_cleanup(transfer->easy);
-    curl_slist_free_all(transfer->headers);
-    *transfer = (HttpTransfer){0};
 }
 
 static char *request(const char *url, const char *body, const char *type, long timeout, int attempts,

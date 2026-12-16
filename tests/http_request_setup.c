@@ -41,11 +41,34 @@ static void expect_setup_error(int allocation, const char *custom, const char *e
     assert(additions == allocation && lists == allocation - 1 && handles == 1);
 }
 
+static int options, reject;
+
+static CURLcode reject_option(CURL *easy, int option, ...) {
+    (void)easy;
+    (void)option;
+    return ++options == reject ? (CURLcode)1 : CURLE_OK;
+}
+
+static void expect_option_error(int post, int index) {
+    reject = index;
+    fail_at = options = additions = lists = handles = 0;
+    if (setjmp(*(jmp_buf *)pl_try_push()) == 0) {
+        if (post) pl_post_header("{}", "http://127.0.0.1/", 1, 1, 2, "Accept", "test");
+        else pl_fetch_with("http://127.0.0.1/", 1, 2);
+        abort();
+    }
+    assert(!strcmp(pl_error_kind(), "network"));
+    assert(!strcmp(pl_error_text(), post ? "I couldn't finish the request with a custom header."
+                                         : "I couldn't prepare the request to http://127.0.0.1/."));
+    assert(options == index && handles == 1 && lists == (post && index > 6));
+}
+
 int main(int argc, char **argv) {
     pl_init(argc, argv);
     pthread_once(&curl_once, net_start);
     if (!have_curl) return 77;
-    if (argc == 3) {
+    if (argc == 4) {
+        assert(!strcmp(pl_post_header("{}", argv[3], 1, 2, 1, "X-Probe", "test"), "posted"));
         assert(!strcmp(pl_fetch_with(argv[1], 2, 2), "fresh"));
         if (setjmp(*(jmp_buf *)pl_try_push()) == 0) {
             pl_fetch_with(argv[2], 2, 2);
@@ -66,4 +89,8 @@ int main(int argc, char **argv) {
     expect_setup_error(1, NULL, "I couldn't prepare the request to http://127.0.0.1/.");
     expect_setup_error(1, "Accept", "I couldn't finish the request with a custom header.");
     expect_setup_error(2, "Accept", "I couldn't finish the request with a custom header.");
+
+    pl_curl.easy_setopt = reject_option;
+    for (int i = 1; i <= 6; ++i) expect_option_error(0, i);
+    for (int i = 1; i <= 9; ++i) expect_option_error(1, i);
 }

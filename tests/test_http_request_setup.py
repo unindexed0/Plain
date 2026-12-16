@@ -32,13 +32,20 @@ class HttpRequestSetup(unittest.TestCase):
             self.skipTest("libcurl unavailable")
         result.check_returncode()
 
-    def test_header_allocation_failure(self):
+    def test_header_and_option_failures(self):
         self.run_fixture()
 
     def test_retry_discards_old_body_but_does_not_retry_404(self):
         paths = []
 
         class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                paths.append((self.path, self.headers["Content-Type"], self.headers["X-Probe"], body))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"posted")
+
             def do_GET(self):
                 paths.append(self.path)
                 if self.path == "/recover":
@@ -58,9 +65,10 @@ class HttpRequestSetup(unittest.TestCase):
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                self.run_fixture(base + "/recover", base + "/missing")
+                self.run_fixture(base + "/recover", base + "/missing", base + "/submit")
             finally:
                 server.shutdown()
                 thread.join(timeout=2)
             self.assertFalse(thread.is_alive())
-            self.assertEqual(paths, ["/recover", "/recover", "/missing"])
+            self.assertEqual(paths, [("/submit", "application/json", "test", b"{}"),
+                                     "/recover", "/recover", "/missing"])
