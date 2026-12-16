@@ -1907,6 +1907,12 @@ def app_piece(kind, parts, csrf="", nonce="", visitor_zone=False):
         typ += f' aria-describedby="m-{e(name)}"' + (' aria-invalid="true"' if problem else "")
         return (f'<label>{e(label)}<input name="{e(name)}"{typ} value="{e(value)}"></label>'
                 f'<small class="problem" id="m-{e(name)}" aria-live="polite">{e(problem)}</small>')
+    if kind == "keyedpicker":
+        key, selected, label, event, *options = parts
+        return (f'<div data-keyed-picker="{e(key)}" data-picker-event="{e(event)}"><label>{e(label)} {e(key)}<select>'
+                + "".join(f'<option{" selected" if selected == v else ""} value="{e(v)}">{e(v)}</option>' for v in options)
+                + '</select></label><button type="button" data-picker-save>Save choice</button>'
+                  '<output aria-live="polite"></output></div>')
     if kind == "choice":
         label, name, value, opts = parts[0], parts[1], parts[2], parts[3:]
         return (f'<label>{e(label)}<select name="{e(name)}">'

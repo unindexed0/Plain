@@ -2278,27 +2278,43 @@ static const char APP_JS[] =
     "call(form);\n});\n};\ndocument.addEventListener(\"click\", function (e) {\nvar a = e.target.closest && e.target.clos"
     "est(\"a[href]\");\nif (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) "
     "return;\nif (a.target || a.hasAttribute(\"download\") || !screen(a.href)) return;\nif (a.pathname == location.path"
-    "name && a.search == location.search && a.hash) return;\ne.preventDefault();\ngo(a.href, \"push\");\n});\nvar pressed"
-    " = null;\ndocument.addEventListener(\"click\", function (e) {\npressed = e.target.closest && e.target.closest(\"but"
-    "ton[type=submit]\");\n}, true);\ndocument.addEventListener(\"submit\", function (e) {\nvar form = e.target, button ="
-    " e.submitter || pressed;\nvar url = (button && button.getAttribute(\"formaction\")) || form.getAttribute(\"action\""
-    ");\nif (e.defaultPrevented || form.method != \"post\" || !url) return;\ne.preventDefault();\nfor (var box of form.q"
-    "uerySelectorAll(\"input[data-file-limit]\")) {\nvar file = box.files[0], allowed = box.accept.split(\",\");\nbox.set"
-    "CustomValidity(!file ? \"\" : file.size > +box.dataset.fileLimit ? \"The uploaded file is too large.\" :\nallowed.s"
-    "ome(function (ext) { return file.name.toLowerCase().endsWith(ext); }) ? \"\" :\n\"The uploaded file is not one of "
-    "the allowed kinds.\");\nif (!box.reportValidity()) return;\n}\ngo(new URL(url, location.href).href, \"push\", form, "
-    "button);\n});\ndocument.addEventListener(\"change\", function (e) {\nif (e.target.matches(\"input[data-file-limit]\")"
-    ") e.target.setCustomValidity(\"\");\n});\nwindow.addEventListener(\"popstate\", function () {\ngo(location.href, \"pop"
-    "\");\n});\nif (!window.EventSource || !document.body.dataset.live) return;\nvar behind = false, typed = false;\nvar"
-    " busy = function () {\nvar a = document.activeElement;\nreturn typed || document.body.hasAttribute(\"aria-busy\") "
-    "|| document.querySelector(\"dialog[open]\") ||\n(a && a.closest && a.closest(\"main\") && /^(INPUT|TEXTAREA|SELECT)"
-    "$/.test(a.tagName));\n};\nvar catchUp = function () {\nif (!behind || busy()) return;\nbehind = false;\ngo(location"
-    ".href, \"live\");\n};\ndocument.addEventListener(\"input\", function (e) {\nif (e.target.closest && e.target.closest("
-    "\"main form\") && e.target.type != \"search\") typed = true;\n});\ndocument.addEventListener(\"submit\", function () {"
-    " typed = false; }, true);\ndocument.addEventListener(\"focusout\", function () { setTimeout(catchUp, 0); });\ndocu"
-    "ment.addEventListener(\"close\", function () { setTimeout(catchUp, 0); }, true);\nnew EventSource(\"/events\").addE"
-    "ventListener(\"message\", function (e) {\nif (e.data == document.body.dataset.live) return;\nbehind = true;\ncatchU"
-    "p();\n});\n})();";
+    "name && a.search == location.search && a.hash) return;\ne.preventDefault();\ngo(a.href, \"push\");\n});\nfunction pi"
+    "ckerDraft(picker, select) {\nvar original = select.querySelector(\"option[selected]\") || select.options[0];\nvar "
+    "committed = picker.dataset.pickerCommitted ?? original.value;\npicker.toggleAttribute(\"data-picker-dirty\", sele"
+    "ct.value != committed);\n}\ndocument.addEventListener(\"change\", function (event) {\nvar picker = event.target.clo"
+    "sest && event.target.closest(\"[data-keyed-picker]\");\nif (picker && event.target.matches(\"select\")) pickerDraft"
+    "(picker, event.target);\n});\ndocument.addEventListener(\"click\", function (event) {\nvar button = event.target.cl"
+    "osest && event.target.closest(\"button[data-picker-save]\");\nif (!button || button.getAttribute(\"aria-disabled\")"
+    " == \"true\") return;\nvar picker = button.closest(\"[data-keyed-picker]\");\nif (!picker || !/^[a-z][a-z0-9-]{0,47}"
+    "$/.test(picker.dataset.pickerEvent || \"\")) return;\nvar select = picker.querySelector(\"select\"), out = picker.q"
+    "uerySelector(\"output\");\nvar form = picker.closest(\"form\"), token = form && form.querySelector('input[name=\"_cs"
+    "rf\"]');\nif (!token || !select || !out) return;\nbutton.setAttribute(\"aria-disabled\", \"true\");\nvar selected = se"
+    "lect.value;\nvar data = new URLSearchParams({key: picker.dataset.keyedPicker, value: selected});\nfetch(\"/__plai"
+    "n_picker/\" + picker.dataset.pickerEvent, {method: \"POST\", credentials: \"same-origin\", redirect: \"error\",\nheade"
+    "rs: {\"X-Plain-CSRF\": token.value}, body: data}).then(function (reply) {\nif (reply.ok) {\npicker.dataset.pickerC"
+    "ommitted = selected;\npickerDraft(picker, select);\n}\nout.textContent = reply.ok ? \"Choice saved.\" : \"Choice not"
+    " saved.\";\n}).catch(function () {\nout.textContent = \"Choice not saved.\";\n}).finally(function () {\nbutton.remove"
+    "Attribute(\"aria-disabled\");\n});\n});\nvar pressed = null;\ndocument.addEventListener(\"click\", function (e) {\npres"
+    "sed = e.target.closest && e.target.closest(\"button[type=submit]\");\n}, true);\ndocument.addEventListener(\"submit"
+    "\", function (e) {\nvar form = e.target, button = e.submitter || pressed;\nvar url = (button && button.getAttribu"
+    "te(\"formaction\")) || form.getAttribute(\"action\");\nif (e.defaultPrevented || form.method != \"post\" || !url) ret"
+    "urn;\ne.preventDefault();\nfor (var box of form.querySelectorAll(\"input[data-file-limit]\")) {\nvar file = box.fil"
+    "es[0], allowed = box.accept.split(\",\");\nbox.setCustomValidity(!file ? \"\" : file.size > +box.dataset.fileLimit "
+    "? \"The uploaded file is too large.\" :\nallowed.some(function (ext) { return file.name.toLowerCase().endsWith(ex"
+    "t); }) ? \"\" :\n\"The uploaded file is not one of the allowed kinds.\");\nif (!box.reportValidity()) return;\n}\ngo(n"
+    "ew URL(url, location.href).href, \"push\", form, button);\n});\ndocument.addEventListener(\"change\", function (e) {"
+    "\nif (e.target.matches(\"input[data-file-limit]\")) e.target.setCustomValidity(\"\");\n});\nwindow.addEventListener(\""
+    "popstate\", function () {\ngo(location.href, \"pop\");\n});\nif (!window.EventSource || !document.body.dataset.live)"
+    " return;\nvar behind = false, typed = false;\nvar busy = function () {\nvar a = document.activeElement;\nreturn ty"
+    "ped || document.body.hasAttribute(\"aria-busy\") || document.querySelector(\"dialog[open], [data-picker-dirty]\") "
+    "||\n(a && a.closest && a.closest(\"[data-keyed-picker]\")) ||\n(a && a.closest && a.closest(\"main\") && /^(INPUT|TE"
+    "XTAREA|SELECT)$/.test(a.tagName));\n};\nvar catchUp = function () {\nif (!behind || busy()) return;\nbehind = fals"
+    "e;\ngo(location.href, \"live\");\n};\ndocument.addEventListener(\"input\", function (e) {\nif (e.target.closest && !e."
+    "target.closest(\"[data-keyed-picker]\") &&\ne.target.closest(\"main form\") && e.target.type != \"search\") typed = t"
+    "rue;\n});\ndocument.addEventListener(\"submit\", function () { typed = false; }, true);\ndocument.addEventListener("
+    "\"focusout\", function () { setTimeout(catchUp, 0); });\ndocument.addEventListener(\"close\", function () { setTime"
+    "out(catchUp, 0); }, true);\nnew EventSource(\"/events\").addEventListener(\"message\", function (e) {\nif (e.data =="
+    " document.body.dataset.live) return;\nbehind = true;\ncatchUp();\n});\n})();";
 
 static const char ICONS[] =
     "activity\t<path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l"
@@ -3096,6 +3112,25 @@ char *pl_app_piece(const char *kind, List *l) {
             put_html(&b, part(l, 3));
             buf_puts(&b, "</small>");
         }
+    } else if (!strcmp(kind, "keyedpicker")) {
+        buf_puts(&b, "<div data-keyed-picker=\"");
+        put_html(&b, part(l, 0));
+        buf_puts(&b, "\" data-picker-event=\"");
+        put_html(&b, part(l, 3));
+        buf_puts(&b, "\"><label>");
+        put_html(&b, part(l, 2));
+        buf_putc(&b, ' ');
+        put_html(&b, part(l, 0));
+        buf_puts(&b, "<select>");
+        for (int64_t i = 4; i < l->len; ++i) {
+            buf_puts(&b, strcmp(part(l, 1), part(l, i)) ? "<option value=\"" : "<option selected value=\"");
+            put_html(&b, part(l, i));
+            buf_puts(&b, "\">");
+            put_html(&b, part(l, i));
+            buf_puts(&b, "</option>");
+        }
+        buf_puts(&b, "</select></label><button type=\"button\" data-picker-save>Save choice</button>"
+                     "<output aria-live=\"polite\"></output></div>");
     } else if (!strcmp(kind, "choice")) {
         buf_puts(&b, "<label>");
         put_html(&b, part(l, 0));

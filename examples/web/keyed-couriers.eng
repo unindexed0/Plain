@@ -1,0 +1,34 @@
+the app is called "Courier assignments".
+the app keeps deliveries.
+a delivery has a reference and a courier.
+
+add a new delivery with reference "DLV-1048" and courier "Unassigned" to the deliveries.
+add a new delivery with reference "DLV-2056" and courier "Unassigned" to the deliveries.
+
+to show a delivery picker for a delivery
+  show a keyedpicker the reference of delivery, the courier of delivery, "Courier for", "assign", "Unassigned", "Eli", "Sam".
+that's all.
+
+on the "Home" screen
+  for every delivery in the deliveries, show a delivery picker for delivery.
+that's all.
+
+when someone posts to "/__plain_picker/assign"
+  set selected to the form field "value".
+  if selected is not "Eli" and selected is not "Sam" and selected is not "Unassigned"
+    reply with status 400.
+    reply "Unknown courier.".
+  otherwise
+    set matched to 0.
+    for every delivery in the deliveries where the reference of delivery is the form field "key"
+      set the courier of delivery to selected.
+      set matched to 1.
+    that's all.
+    if matched is 1
+      reply "Saved.".
+    otherwise
+      reply with status 404.
+      reply "Unknown order.".
+    that's all.
+  that's all.
+that's all.

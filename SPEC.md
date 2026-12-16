@@ -1280,6 +1280,8 @@ that's all.
   has."). It is shown on a screen or in another part of your own, never in a tap or a command; a popup and `go to`
   are not in it.
 - Outside an app, `to show …` is still not allowed.
+- The opt-in [keyed choice preview](KEYED-COURIER-PREVIEW.md) adds a reusable
+  typed selection with an independent draft, stable key and authored event.
 
 Ready parts: the package `parts` (`use the package "parts".`) has `show a page top with "Shards" and "A note."`,
 `show a number summary of numbers` (count, total, average, lowest, highest; an empty state for none),

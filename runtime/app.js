@@ -321,6 +321,39 @@
     e.preventDefault();
     go(a.href, "push");
   });
+  function pickerDraft(picker, select) {
+    var original = select.querySelector("option[selected]") || select.options[0];
+    var committed = picker.dataset.pickerCommitted ?? original.value;
+    picker.toggleAttribute("data-picker-dirty", select.value != committed);
+  }
+  document.addEventListener("change", function (event) {
+    var picker = event.target.closest && event.target.closest("[data-keyed-picker]");
+    if (picker && event.target.matches("select")) pickerDraft(picker, event.target);
+  });
+  document.addEventListener("click", function (event) {
+    var button = event.target.closest && event.target.closest("button[data-picker-save]");
+    if (!button || button.getAttribute("aria-disabled") == "true") return;
+    var picker = button.closest("[data-keyed-picker]");
+    if (!picker || !/^[a-z][a-z0-9-]{0,47}$/.test(picker.dataset.pickerEvent || "")) return;
+    var select = picker.querySelector("select"), out = picker.querySelector("output");
+    var form = picker.closest("form"), token = form && form.querySelector('input[name="_csrf"]');
+    if (!token || !select || !out) return;
+    button.setAttribute("aria-disabled", "true");
+    var selected = select.value;
+    var data = new URLSearchParams({key: picker.dataset.keyedPicker, value: selected});
+    fetch("/__plain_picker/" + picker.dataset.pickerEvent, {method: "POST", credentials: "same-origin", redirect: "error",
+      headers: {"X-Plain-CSRF": token.value}, body: data}).then(function (reply) {
+      if (reply.ok) {
+        picker.dataset.pickerCommitted = selected;
+        pickerDraft(picker, select);
+      }
+      out.textContent = reply.ok ? "Choice saved." : "Choice not saved.";
+    }).catch(function () {
+      out.textContent = "Choice not saved.";
+    }).finally(function () {
+      button.removeAttribute("aria-disabled");
+    });
+  });
   var pressed = null;
   document.addEventListener("click", function (e) {
     pressed = e.target.closest && e.target.closest("button[type=submit]");
@@ -351,7 +384,8 @@
   var behind = false, typed = false;
   var busy = function () {
     var a = document.activeElement;
-    return typed || document.body.hasAttribute("aria-busy") || document.querySelector("dialog[open]") ||
+    return typed || document.body.hasAttribute("aria-busy") || document.querySelector("dialog[open], [data-picker-dirty]") ||
+      (a && a.closest && a.closest("[data-keyed-picker]")) ||
       (a && a.closest && a.closest("main") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
   };
   var catchUp = function () {
@@ -360,7 +394,8 @@
     go(location.href, "live");
   };
   document.addEventListener("input", function (e) {
-    if (e.target.closest && e.target.closest("main form") && e.target.type != "search") typed = true;
+    if (e.target.closest && !e.target.closest("[data-keyed-picker]") &&
+        e.target.closest("main form") && e.target.type != "search") typed = true;
   });
   document.addEventListener("submit", function () { typed = false; }, true);
   document.addEventListener("focusout", function () { setTimeout(catchUp, 0); });

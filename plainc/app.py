@@ -423,7 +423,8 @@ def app_sentence(p, toks):
             is_word(toks[2], "chart"):
         return chart_piece(p, toks[1].value, toks[3:])
     if k[0] == "PRINT" and len(toks) >= 2 and toks[0].value == "show" and toks[1].kind == "WORD" and \
-            toks[1].value in PIECES:
+            (toks[1].value in PIECES or (toks[1].value == "keyedpicker" and
+                os.environ.get("PLAIN_EXPERIMENTAL_KEYED_PICKER") == "1")):
         return app_piece(p, toks[1:])
     if k[0] == "PRINT" and toks[0].value == "show" and as_badge(toks)[1]:      # show the state of shard as a badge
         return p.at(Eval(Builtin("app_show", [Text("badge"), text_of(p, toks[1:-2], "the badge")])))
@@ -866,6 +867,11 @@ def app_piece(p, toks):
     rest, sign = icon_of(p, toks[1:]) if w in ICON_PIECES else (toks[1:], "")
     sign_part = [Text(sign)] if sign else []         # the icon goes last (a card keeps it with the kinds of its lines)
     show = lambda kind, *args: p.at(Eval(Builtin("app_show", [Text(kind), *args] + (sign_part if kind not in ("card", "link card") else []))))
+    if w == "keyedpicker":
+        fields = split_top(rest, ("COMMA",))
+        if not 6 <= len(fields) <= 20:
+            p.err('Write: show a keyedpicker key, value, label, event, and two or more Text options.')
+        return show("keyedpicker", *[p.one_expr(prop, "the picker property") for prop in fields])
     if w in ("heading", "title"):
         return show(w, text_of(p, rest, f"the {w}"))
     if w == "popup":

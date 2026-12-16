@@ -789,3 +789,5 @@ For columns that wrap to their available space instead of the viewport, use
 [Courses](examples/apps/courses/courses.eng) and its linked stylesheet. Set
 `--plain-tracks`, `--plain-align` and `--plain-gap` on the target grid.
 Write filters before results so keyboard and reading order survive resizing.
+
+For the [keyed choice preview](KEYED-COURIER-PREVIEW.md), keep the stable instance key separate from permission checks; verify two instances and keyboard focus in a real browser.

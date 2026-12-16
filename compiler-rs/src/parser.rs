@@ -6172,7 +6172,8 @@ impl<'a> Parser<'a> {
             let kind = toks[1].value.clone();
             return Ok(Some(Node::Stmt(self.chart_piece(&kind, &toks[3..])?)));
         }
-        if k[0] == "PRINT" && n >= 2 && toks[0].value == "show" && toks[1].kind == "WORD" && PIECES.contains(&toks[1].value.as_str()) {
+        if k[0] == "PRINT" && n >= 2 && toks[0].value == "show" && toks[1].kind == "WORD" && (PIECES.contains(&toks[1].value.as_str())
+            || (toks[1].value == "keyedpicker" && std::env::var("PLAIN_EXPERIMENTAL_KEYED_PICKER").as_deref() == Ok("1"))) {
             return Ok(Some(Node::Stmt(self.app_piece(&toks[1..])?)));
         }
         if k[0] == "PRINT" && toks[0].value == "show" && as_badge(toks).1 {
@@ -6619,6 +6620,14 @@ impl<'a> Parser<'a> {
             p.at(St::Eval(builtin("app_show", all)))
         };
         match w.as_str() {
+            "keyedpicker" => {
+                let fields = split_top(rest, &["COMMA"]);
+                if !(6..=20).contains(&fields.len()) {
+                    return self.err("Write: show a keyedpicker key, value, label, event, and two or more Text options.");
+                }
+                let props = fields.into_iter().map(|prop| self.one_expr(prop, "the picker property")).collect::<Res<Vec<_>>>()?;
+                Ok(show(self, "keyedpicker", props))
+            }
             "heading" | "title" => {
                 let t = self.text_of(rest, &format!("the {}", w))?;
                 Ok(show(self, &w, vec![t]))

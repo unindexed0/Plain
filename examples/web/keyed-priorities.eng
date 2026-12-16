@@ -1,0 +1,34 @@
+the app is called "Queue priorities".
+the app keeps tickets.
+a ticket has a reference and a priority.
+
+add a new ticket with reference "TKT-1048" and priority "Normal" to the tickets.
+add a new ticket with reference "TKT-2056" and priority "Normal" to the tickets.
+
+to show a ticket picker for a ticket
+  show a keyedpicker the reference of ticket, the priority of ticket, "Priority for", "prioritize", "Normal", "Urgent", "Follow  up".
+that's all.
+
+on the "Home" screen
+  for every ticket in the tickets, show a ticket picker for ticket.
+that's all.
+
+when someone posts to "/__plain_picker/prioritize"
+  set selected to the form field "value".
+  if selected is not "Urgent" and selected is not "Follow  up" and selected is not "Normal"
+    reply with status 400.
+    reply "Unknown priority.".
+  otherwise
+    set matched to 0.
+    for every ticket in the tickets where the reference of ticket is the form field "key"
+      set the priority of ticket to selected.
+      set matched to 1.
+    that's all.
+    if matched is 1
+      reply "Saved.".
+    otherwise
+      reply with status 404.
+      reply "Unknown ticket.".
+    that's all.
+  that's all.
+that's all.
