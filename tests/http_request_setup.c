@@ -45,6 +45,16 @@ int main(int argc, char **argv) {
     pl_init(argc, argv);
     pthread_once(&curl_once, net_start);
     if (!have_curl) return 77;
+    if (argc == 3) {
+        assert(!strcmp(pl_fetch_with(argv[1], 2, 2), "fresh"));
+        if (setjmp(*(jmp_buf *)pl_try_push()) == 0) {
+            pl_fetch_with(argv[2], 2, 2);
+            abort();
+        }
+        assert(!strcmp(pl_error_kind(), "network"));
+        assert(strstr(pl_error_text(), "failed with status 404."));
+        return 0;
+    }
     append_header = pl_curl.slist_append;
     free_headers = pl_curl.slist_free_all;
     close_handle = pl_curl.easy_cleanup;
