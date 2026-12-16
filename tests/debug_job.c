@@ -9,10 +9,10 @@ static pthread_t caller;
 static int64_t leaf(void *env) {
     if (debugging) {
         pl_debug_enter("leaf", NULL, 0);
-        current_reading = "leaf";
     }
     pl_line = 72;
     pl_file = "leaf.eng";
+    if (debugging) pl_debug_at(pl_line, pl_file, 0, "leaf");
     int64_t *record = pl_obj_new(0);
     pl_obj_set(record, 0, 0, 42);
     return pl_raise_record("inner", record);
@@ -23,12 +23,12 @@ static int64_t outer(void *env) {
     Name local = {"score", "i", &score};
     if (debugging) {
         pl_debug_enter("outer", &local, 1);
-        current_reading = "outer";
     } else {
         assert(!pthread_equal(caller, pthread_self()));
     }
     pl_line = 29;
     pl_file = "outer.eng";
+    if (debugging) pl_debug_at(pl_line, pl_file, 0, "outer");
     void *child = pl_job_start(leaf, NULL);
     if (debugging) {
         assert(depth == 2 && frames[1].locals == &local);
@@ -36,6 +36,7 @@ static int64_t outer(void *env) {
         assert(!strcmp(current_reading, "outer"));
     }
     assert(pl_line == 29 && !strcmp(pl_file, "outer.eng"));
+    if (debugging) pl_debug_at(30, pl_file, 0, "before wait");
     return pl_job_wait(child, "child");
 }
 
@@ -76,6 +77,7 @@ int main(int argc, char **argv) {
         assert(depth == 0 && !strcmp(current_reading, "top level"));
         pl_debug_enter("root", NULL, 0);
         current_reading = "root";
+        mode = STEP;
     }
     pl_line = 4;
     pl_file = "root.eng";
