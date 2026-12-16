@@ -18,7 +18,7 @@ class KeptSQLiteIdentifiers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             file = str(Path(directory) / "items.db")
             with closing(sqlite3.connect(file, isolation_level=None)) as db:
-                db.execute(f'CREATE TABLE items (_id INTEGER PRIMARY KEY, _order REAL, TIER, "{upper}")')
+                db.execute(f'CREATE TABLE items (_ID INTEGER PRIMARY KEY, _OrDeR REAL, TIER, "{upper}")')
                 db.execute("INSERT INTO items VALUES (7, 1, 'old', 'legacy')")
                 vm.db_keep(file, "items", vm.db_rows(file, "items"))
                 same = {"TIER": "same", upper: "legacy", lower: "distinct", "extra": 42}
@@ -28,4 +28,4 @@ class KeptSQLiteIdentifiers(unittest.TestCase):
                 row = db.execute(f'SELECT _id,tier,"{upper}","{lower}",extra FROM items').fetchone()
                 self.assertEqual(row, (7, "new", "legacy", "distinct", 42))
                 names = [item[1] for item in db.execute("PRAGMA table_info(items)")]
-                self.assertEqual(names, ["_id", "_order", "TIER", upper, lower, "extra"])
+                self.assertEqual(names, ["_ID", "_OrDeR", "TIER", upper, lower, "extra"])

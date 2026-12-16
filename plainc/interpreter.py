@@ -1418,7 +1418,12 @@ class Interpreter:
                 con.execute(f'CREATE TABLE {q} (_id INTEGER PRIMARY KEY, "_order" REAL NOT NULL)')
                 return ""
             cur = con.execute(f'SELECT * FROM {q} ORDER BY "_order", _id')
-            cols = [c[0] for c in cur.description]
+            # SQLite folds ASCII case for identifiers. Only normalize our metadata.
+            lower_ascii = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+            cols = []
+            for name, *_ in cur.description:
+                folded = name.translate(lower_ascii)
+                cols.append(folded if folded in ("_id", "_order") else name)
             out = []
             for n, r in enumerate(cur.fetchall(), 1):
                 fields = []

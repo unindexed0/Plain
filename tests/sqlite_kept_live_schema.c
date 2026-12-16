@@ -32,7 +32,7 @@ int main(int argc, char **argv) {
     const char *file = argv[1];
     sqlite3 *db = NULL;
     assert(sqlite3_open(file, &db) == SQLITE_OK);
-    sql(db, "CREATE TABLE items (_id INTEGER PRIMARY KEY, _order REAL, name TEXT)");
+    sql(db, "CREATE TABLE items (_ID INTEGER PRIMARY KEY, _OrDeR REAL, name TEXT)");
     sql(db, "INSERT INTO items VALUES (7, 1, 'existing')");
     assert(!pl_db_keep(file, "items", pl_db_rows(file, "items")));
     sql(db, "ALTER TABLE items ADD COLUMN TIER");

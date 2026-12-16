@@ -438,8 +438,8 @@ char *pl_db_rows(const char *file, const char *table) {
     int n = sqlite3_column_count(st), idc = -1, orderc = -1;
     for (int c = 0; c < n; c++) {
         const char *name = sqlite3_column_name(st, c);
-        if (!strcmp(name, "_id")) idc = c;
-        else if (!strcmp(name, "_order")) orderc = c;
+        if (same_column(name, "_id")) idc = c;
+        else if (same_column(name, "_order")) orderc = c;
     }
     Buf b = {0};
     buf_putc(&b, '[');
