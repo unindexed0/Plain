@@ -291,8 +291,8 @@ def main(argv):
             if "--mixed-fixtures-preview" in argv[2:]:
                 if len(argv) != 4 or argv[2] != "--mixed-fixtures-preview":
                     raise EngError("Use --mixed-fixtures-preview alone with its JSON manifest.", 0, path)
-                from plainc.mixed_preview import run
-                return run(path, argv[3])
+                from plainc.mixed_preview import run as run_mixed_preview
+                return run_mixed_preview(path, argv[3])
             from plainc.app_tests import run_tests
             if os.path.isdir(path):
                 if argv[2:]:

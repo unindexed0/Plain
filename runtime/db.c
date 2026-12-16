@@ -344,7 +344,9 @@ static _Noreturn void writing_fail(Writing *w) {
     snprintf(err, sizeof err, "%s", sqlite3_errmsg(w->h));
     if (w->st) sqlite3_finalize(w->st);
     cap_rollback(w->h); /* rolls back an uncommitted kept-table write */
-    active_cap=NULL;
+#ifdef PL_INTERNAL_MIXED_FIXTURES
+    active_cap = NULL;
+#endif
     writing_discard(w);
     pthread_mutex_unlock(&kept_lock);
     pl_fail_kind("database", "The database said: %s.", err);

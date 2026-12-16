@@ -1,6 +1,10 @@
 from pathlib import Path
-import os, subprocess, tempfile, sys
+import os, re, subprocess, tempfile, sys
 root=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(root))
+from plainc.app_tests import Visitor, perform, site_address, split_tests
+from plainc.syntax import split_sentences
+
 flag="--mixed-fixtures-preview"
 manifest='{"notes":[{"name":"First","code":"A"},{"name":"Second","code":"B"}],"state":"initial file seed"}'
 cmds=[[sys.executable,str(root/"engc.py")],[os.getenv("PLAIN_PREVIEW_RUST",str(root/"target-fast/debug/plain"))]]
@@ -64,4 +68,44 @@ for compiler in cmds:
             assert deadline[0]==1 and "deadline preview requires a native Linux timer build" in deadline[2],deadline
         else:
             assert deadline[0]==0 and "PASS Legacy" in deadline[1],deadline
+        app.write_text('''a note has a name.
+the app keeps notes in the database "notes.db".
+on the "Home" screen
+  show a button "Add".
+  for every note in the notes, show a card with the name of note.
+that's all.
+when someone taps "Add"
+  add a new note with name "Native stock" to the notes.
+that's all.
+test "Ordinary managed database"
+  tap "Add".
+  expect the screen to show "Native stock".
+that's all.
+''')
+        # Build an ordinary native binary even when the reference test command interprets.
+        stock=d/"stock"
+        stock.mkdir()
+        exe=stock/"app"
+        env={k:v for k,v in os.environ.items() if not k.startswith("PLAIN_EXPERIMENTAL_")}
+        env.update(PLAIN_NO_UPDATE_CHECK="1",PORT="0",PLAIN_WEB_EXIT_AFTER="20")
+        subprocess.run([*compiler,"build",str(app),"-o",str(exe)],cwd=stock,env=env,
+                       check=True,capture_output=True,timeout=150)
+        _, cases=split_tests(split_sentences(app.read_text(),str(app)))
+        assert len(cases)==1
+        with subprocess.Popen([str(exe)],cwd=stock,env=env,stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True) as proc:
+            ready, reader=site_address(proc)
+            try:
+                line=ready.get(timeout=15)
+                match=re.fullmatch(r"The site is running at http://localhost:([0-9]+)",line)
+                assert match, line
+                visitor=Visitor(int(match[1]))
+                visitor.open("/")
+                problem=perform(visitor,cases[0],0,None)
+                assert not problem and (stock/"notes.db").is_file(),problem
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=10)
+                reader.join(timeout=10)
     print("PASS public entry:",compiler,flush=True)
