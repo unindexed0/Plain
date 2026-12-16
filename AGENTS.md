@@ -27,6 +27,12 @@ Only in a locked package, use `use template "welcome someone" for "greet someone
 For a trusted Linux console program, `plain profile FILE` gives partial, cooperative main-thread
 CPU estimates on stderr. Use the hot lines as leads, not exact timings or inclusive stack costs.
 
+## SQLite operations
+
+Use the documented [SQLite backup and restore](SQLITE-BACKUP.md) tool for trusted local
+snapshots. Do not copy a live SQLite file directly or restore over the source. Verify a
+separate copy, compare migration versions and restart a test app against that copy.
+
 ## How to work
 
 1. Write the program.

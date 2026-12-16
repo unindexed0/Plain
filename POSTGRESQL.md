@@ -57,3 +57,28 @@ locate its own distribution files. The test starts a fresh, disposable
 loopback-only database server, uses the actual Dispatch app, exercises its
 courier assignment and checks the persisted database row and rendered page
 after restarting the executable. No pre-existing database is read.
+
+## Backup and restore verification
+
+Use the PostgreSQL client tools compatible with your server. Configure
+credentials through libpq, not through command-line passwords. Use a dedicated
+empty target database with a different connection string from the source.
+
+```sh
+pg_dump --format=custom --file=app.dump "$SOURCE_DB"
+pg_restore --exit-on-error --single-transaction --no-owner --no-privileges \
+    --dbname="$EMPTY_RESTORE_DB" app.dump
+```
+
+The dump is a consistent committed snapshot of one database, not a cluster
+backup. This recipe does not copy grants or original ownership; configure and
+verify those separately for the restore role. In the separate database compare
+expected row counts and representative joins, foreign-key constraints, and any
+application-maintained schema history. Run an app configured for the restored
+database and confirm its kept lists before considering a switch. On any error,
+discard the failed restore database and leave the source connection unchanged.
+This recipe does not automate a production cutover.
+
+`tests/postgresql_backup_native.py` exercises both the successful restore and
+rejection of a damaged archive on a disposable loopback database, with an
+uncommitted source insert excluded from the archive.
