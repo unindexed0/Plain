@@ -317,11 +317,17 @@ char *pl_group_digits(const char *t);
 char *pl_format_number(double x, int64_t n, int32_t whole, int32_t mode);
 static const char *app = "site";
 static char *files_dir;                 /* serve the files in the folder "public" */
-static int uploads_enabled;
+static int uploads_enabled, uploads_use_s3;
+int pl_upload_s3_configure(void);
+int pl_upload_s3_put(long long, const char *, const char *, const char *, size_t);
+int pl_upload_s3_get(long long, const char *, Buf *, size_t);
 static char *url_decode(const char *s, size_t n, int plus);
 
 void pl_serve_files(const char *dir) { files_dir = pl_strdup(nz(dir)); }
-void pl_enable_uploads(void) { uploads_enabled = 1; }
+void pl_enable_uploads(void) {
+    uploads_use_s3 = pl_upload_s3_configure();
+    uploads_enabled = 1;
+}
 
 void pl_enable_https(const char *cert, const char *key) {
     if (!pl_load_tls()) pl_fail_kind("https", "HTTPS needs the OpenSSL shared library.");
@@ -353,6 +359,24 @@ static int serve_upload(void) {
     buf_puts(&page, "Not found");
     if (strlen(name) != 20 || strspn(name, "0123456789ABCDEFGHJKMNPQRSTVWXYZ") != 16 ||
         (strcmp(name + 16, ".png") && strcmp(name + 16, ".jpg"))) return 1;
+    if (uploads_use_s3) {
+        Buf object = {0};
+        int got = pl_upload_s3_get(rq->visitor, name, &object, MAX_UPLOAD);
+        if (!got) return 1;
+        int png = name[17] == 'p';
+        if (got < 0 || (png ? object.n < 8 || memcmp(object.p, "\x89PNG\r\n\x1a\n", 8)
+                            : object.n < 3 || memcmp(object.p, "\xff\xd8\xff", 3))) {
+            status = 502;
+            page.n = 0;
+            buf_puts(&page, "Upload storage unavailable");
+            return 1;
+        }
+        status = 200;
+        forced_type = png ? "image/png" : "image/jpeg";
+        file_body = object.p;
+        file_len = object.n;
+        return 1;
+    }
     char filename[96];
     snprintf(filename, sizeof filename, ".plain-uploads/%lld/%s", rq->visitor, name);
     int fd = open(filename, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
@@ -637,20 +661,28 @@ char *pl_keep_upload(const char *name, int64_t max, const char *kinds) {
     snprintf(folder, sizeof folder, ".plain-uploads/%lld", rq->visitor);
     snprintf(filename, sizeof filename, "%s/%s.%s", folder, id, kind);
     snprintf(address, sizeof address, UPLOAD_PREFIX "%s.%s", id, kind);
-    if ((mkdir(".plain-uploads", 0700) && errno != EEXIST) || (mkdir(folder, 0700) && errno != EEXIST))
-        pl_fail_kind("upload", "The program couldn't keep the uploaded file.");
-    int fd = open(filename, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
-    if (fd < 0) pl_fail_kind("upload", "The program couldn't keep the uploaded file.");
-    size_t n = 0;
-    while (n < f->length) {
-        ssize_t sent = write(fd, f->data + n, f->length - n);
-        if (sent < 0 && errno == EINTR) continue;
-        if (sent <= 0) break;
-        n += (size_t)sent;
-    }
-    if (close(fd) || n != f->length) {
-        unlink(filename);
-        pl_fail_kind("upload", "The program couldn't keep the uploaded file.");
+    size_t n = f->length;
+    if (uploads_use_s3) {
+        char object[32];
+        snprintf(object, sizeof object, "%s.%s", id, kind);
+        if (!pl_upload_s3_put(rq->visitor, object, kind, f->data, f->length))
+            pl_fail_kind("upload storage", "The program couldn't keep the uploaded file.");
+    } else {
+        if ((mkdir(".plain-uploads", 0700) && errno != EEXIST) || (mkdir(folder, 0700) && errno != EEXIST))
+            pl_fail_kind("upload", "The program couldn't keep the uploaded file.");
+        int fd = open(filename, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (fd < 0) pl_fail_kind("upload", "The program couldn't keep the uploaded file.");
+        n = 0;
+        while (n < f->length) {
+            ssize_t sent = write(fd, f->data + n, f->length - n);
+            if (sent < 0 && errno == EINTR) continue;
+            if (sent <= 0) break;
+            n += (size_t)sent;
+        }
+        if (close(fd) || n != f->length) {
+            unlink(filename);
+            pl_fail_kind("upload", "The program couldn't keep the uploaded file.");
+        }
     }
     const char *display = f->filename;
     for (const char *p = display; *p; p++) if (*p == '/' || *p == '\\') display = p + 1;

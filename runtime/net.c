@@ -338,6 +338,8 @@ void pl_email(const char *to, const char *subject, const char *text) {
     else write_outbox(&b);
 }
 
+#include "s3_upload.h"
+
 #ifdef PL_HTTP_PRIVATE
 #include "http_preview.inc"
 #endif

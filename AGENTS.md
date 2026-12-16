@@ -778,3 +778,5 @@ Confirmation links last 24 hours, reset links 15 minutes, and opening a link onl
 The confirmation form chooses the initial password, never the signup requester. This opt-in uses only in-memory accounts; do not mix it with persistence, OIDC, owned/workspace records, or WebSocket rooms.
 The CSRF-protected confirmation/password tap consumes the purpose-bound link. Never log bearer
 tokens or attach a real mailbox during tests. Keep ordinary accounts unchanged unless opting in.
+
+For native file boxes, the [S3-compatible upload adapter](S3-UPLOAD-PREVIEW.md) preserves the visitor-private URL and existing checks. Local uploads stay the default.

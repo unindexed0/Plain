@@ -1,0 +1,11 @@
+# S3-compatible upload storage (native apps)
+
+File boxes continue to use the private local directory by default. To select the S3 adapter, build the same app with either native compiler and set PLAIN_UPLOAD_BACKEND=s3 when starting the application.
+
+Set PLAIN_UPLOAD_S3_ENDPOINT to a path-style S3 HTTPS origin with no trailing path, or an explicit http://127.0.0.1:PORT for a single-host lab. Set PLAIN_UPLOAD_S3_BUCKET to a private bucket and PLAIN_UPLOAD_S3_PREFIX to a distinct application slug (letters, digits, hyphen or underscore). Set PLAIN_UPLOAD_S3_REGION, PLAIN_UPLOAD_S3_ACCESS_KEY and PLAIN_UPLOAD_S3_SECRET_KEY in the server process environment. Use read/write object permissions limited to the selected bucket and prefix. Keep these settings and credentials out of source files, frontend JavaScript and logs. The transport requires libcurl with AWS SigV4 support (7.75 or newer), does not follow redirects, and does not use HTTP proxies for storage. Use HTTPS outside local testing.
+
+The existing form checks (type signature, declared allowed kinds and size) run before storage. The app returns the same visitor-private address and serves bytes itself; it never gives the browser credentials or a presigned object URL. The visitor's existing cookie determines the object namespace. Keep the same bucket and prefix and retain the cookie to read an old upload after an app restart. Saving the URL in application state is separate. Backend errors never fall back to local storage or return upstream error bodies. The adapter requests conditional PUT and bounds reads to the original maximum.
+
+Set PLAIN_UPLOAD_BACKEND=local or unset it to retain prior local behavior; switching back does not migrate objects. The Python interpreter keeps local files and rejects explicit S3 selection; Python native builds use the same transport as Rust native builds. No new Plain syntax, app roles, or REST/OpenAPI routes.
+
+Build and run the example app at examples/apps/uploads.eng with this configuration. For native acceptance on a real loopback Garage instance, run python3 tests/s3_upload_native.py /path/to/plain /path/to/verified/garage. The fixture provisions a disposable bucket/key, restarts the app in a fresh working directory, and leaves no local upload copy in S3 mode.

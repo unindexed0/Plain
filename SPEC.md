@@ -1449,6 +1449,7 @@ across the whole HTTP body. Duplicate field names in a multipart form are refuse
 Files are kept in `.plain-uploads` in the program's working directory, under generated IDs. A file's
 address works with the visitor cookie that uploaded it. A different cookie gets 404. Image replies have
 the detected MIME type, forbid MIME sniffing and are kept out of caches.
+Native apps can select the [S3-compatible upload adapter](S3-UPLOAD-PREVIEW.md); local storage remains the default.
 
 #### Native loopback WebSocket rooms
 

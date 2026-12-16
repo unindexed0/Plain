@@ -856,6 +856,11 @@ class Interpreter:
                 sent = headers[0].strip()
             return self.verified_post(hmac.compare_digest(sent.encode("utf-8"), self.csrf().encode("ascii")))
         if n == "enable_uploads":
+            backend = os.environ.get("PLAIN_UPLOAD_BACKEND", "local")
+            if backend == "s3":
+                raise EngError("S3 uploads require a native app build; the interpreter keeps local files only.")
+            if backend != "local":
+                raise EngError("PLAIN_UPLOAD_BACKEND must be local or s3.")
             self.uploads = True
             return 0
         if n == "has_upload":
