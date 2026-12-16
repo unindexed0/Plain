@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench/compile"))
+import check_report
 import measure
 
 
@@ -80,6 +81,32 @@ else:
             self.assertTrue(all(r["peak_rss_kib"] > 0 and r["seconds"] >= 0 for r in rows))
             self.assertEqual(len({r["sha256"] for r in rows[:3]}), 1)
             self.assertNotEqual(rows[2]["sha256"], rows[3]["sha256"])
+
+    def test_manual_report_gate_rejects_wrong_edit_and_incomplete_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "report.json"
+            self.assertEqual(measure.benchmark(Path("/bin/true"), 2, 2026, 10, output), 0)
+            report = json.loads(output.read_bytes())
+            with patch.dict(check_report.WORKLOADS, {"small": (2, "default", 10)}):
+                check_report.validate(report, "small")
+                edited = report["scenarios"][-1]
+                expected = edited["sha256"]
+                edited["sha256"] = report["scenarios"][0]["sha256"]
+                with self.assertRaisesRegex(ValueError, "sha256"):
+                    check_report.validate(report, "small")
+                edited["sha256"] = expected
+                report["scenarios"].pop()
+                with self.assertRaisesRegex(ValueError, "incomplete"):
+                    check_report.validate(report, "small")
+
+    def test_manual_200k_workload_changes_one_line(self):
+        parts, profile, timeout = check_report.WORKLOADS["large-200k-default"]
+        self.assertEqual((parts, profile, timeout), (6000, "default", 600))
+        src, edit, line = measure.inputs(parts, 2026)
+        self.assertEqual(src.count(b"\n"), 204001)
+        self.assertEqual(len(src), len(edit))
+        self.assertEqual([i for i, pair in enumerate(zip(src.splitlines(), edit.splitlines()), 1)
+                          if pair[0] != pair[1]], [line])
 
     def test_explicit_profile_and_private_application_cache(self):
         with tempfile.TemporaryDirectory() as tmp:

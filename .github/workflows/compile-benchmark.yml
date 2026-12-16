@@ -8,6 +8,7 @@ name: Large compiler benchmark
         default: large-default
         options:
           - large-default
+          - large-200k-default
           - bounded-debug
 
 permissions:
@@ -34,10 +35,15 @@ jobs:
         run: |
           case "$WORKLOAD" in
             large-default) args=(--parts 3000 --timeout 600) ;;
+            large-200k-default) args=(--parts 6000 --timeout 600) ;;
             bounded-debug) args=(--parts 1000 --profile debug --timeout 90) ;;
             *) echo "Unknown benchmark workload" >&2; exit 2 ;;
           esac
           python3 bench/compile/measure.py "${args[@]}" --seed 2026 --output compile-results.json
+      - name: Verify the complete report matches the selected workload
+        env:
+          WORKLOAD: ${{ inputs.workload }}
+        run: python3 bench/compile/check_report.py "$WORKLOAD" compile-results.json
       - name: Preserve results, including a failed or timed-out scenario
         if: always()
         uses: actions/upload-artifact@v4
