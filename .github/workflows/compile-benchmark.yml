@@ -24,7 +24,7 @@ jobs:
       WORKLOAD: ${{ github.event_name == 'schedule' && 'large-200k-default' || inputs.workload }}
     steps:
       - name: Record selected workload
-        run: printf 'event=%s\nworkload=%s\ncommit=%s\n' "$GITHUB_EVENT_NAME" "$WORKLOAD" "$GITHUB_SHA" > "$RUNNER_TEMP/compile-run.log"
+        run: printf 'event=%s\nworkload=%s\ncommit=%s\nref=%s\n' "$GITHUB_EVENT_NAME" "$WORKLOAD" "$GITHUB_SHA" "$GITHUB_REF" > "$RUNNER_TEMP/compile-run.log"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -48,7 +48,23 @@ jobs:
           python3 bench/compile/measure.py "${args[@]}" --seed 2026 --output compile-results.json 2>&1 | tee -a "$RUNNER_TEMP/compile-run.log"
       - name: Verify the complete report matches the selected workload
         shell: bash
-        run: python3 bench/compile/check_report.py "$WORKLOAD" compile-results.json 2>&1 | tee -a "$RUNNER_TEMP/compile-run.log"
+        run: |
+          python3 bench/compile/check_report.py "$WORKLOAD" compile-results.json 2>&1 | tee -a "$RUNNER_TEMP/compile-run.log"
+          # Bind the verified report to the actual compiler bytes; this is not an attestation.
+          python3 - <<'PYTHON' | tee -a "$RUNNER_TEMP/compile-run.log"
+          import hashlib
+          import json
+          from pathlib import Path
+
+          report = Path("compile-results.json").read_bytes()
+          compiler = Path("compiler-rs/target/release/plain").read_bytes()
+          digest = hashlib.sha256(compiler).hexdigest()
+          if json.loads(report)["compiler"]["sha256"] != digest:
+              raise SystemExit("report compiler digest differs from built compiler")
+          print(f"compiler_sha256={digest}")
+          print(f"report_sha256={hashlib.sha256(report).hexdigest()}")
+          print("artifact_complete=1")
+          PYTHON
       - name: Preserve results, including a failed or timed-out scenario
         if: always()
         uses: actions/upload-artifact@v4

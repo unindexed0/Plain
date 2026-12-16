@@ -141,8 +141,10 @@ bytes and lines, per-entry and aggregate elapsed time, and max wait4 RSS.
 The separate **Large compiler benchmark** selects `large-200k-default`
 weekly on Thursday at 06:41 UTC (one 204,001-line project). Manual runs retain
 the existing three choices and their timeouts. The artifact includes the
-JSON report when available and a run log even if setup fails. No hosted
-measurements are established by the workflow definition alone.
+JSON report when available and a run log even if setup fails. A successful
+validation logs the report and compiler digests plus a completion marker.
+These digests help detect mixed files; confirm origin from the hosted run,
+not from the log alone.
 
 The multi-app report records SHA-256 digests of the part generator and
 the partition/edit harness under `generator`. These complement the input
