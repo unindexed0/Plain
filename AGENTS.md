@@ -704,3 +704,7 @@ For native OIDC preview work, see [the loopback provider test and
 deployment settings](docs/oidc-preview.md). Keep provider identities separate
 from password accounts and never expose provider credentials in fixtures,
 logs, or authored Plain.
+
+For multiple equivalent native Linux instances, use one dedicated PostgreSQL database and the
+same literal URI for the kept lists and the memory sentence.
+See [the shared app preview](SHARED-POSTGRESQL-APP.md). Do not use it as an arbitrary SQL or external-effect transaction.

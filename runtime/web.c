@@ -45,6 +45,14 @@ void pl_try_pop(void);
 void pl_web_error(void);
 void pl_move_user(long long id);
 void pl_memory_save(void);
+void pl_memory_shared_load(void);
+int64_t pl_memory_shared_commit(int);
+int pl_shared_active(void) __attribute__((weak));
+void pl_shared_begin(void) __attribute__((weak));
+void pl_shared_abort(void) __attribute__((weak));
+int64_t pl_shared_live(void) __attribute__((weak));
+
+static int shared_mode(void) { return pl_shared_active && pl_shared_active(); }
 extern void (*pl_reply_hook)(const char *text);
 extern void (*pl_log_say)(const char *, int);
 extern const char *(*pl_form_token)(void);
@@ -69,6 +77,28 @@ static char default_origin[64];
    changes: a tap that changes it (a POST rule of kind 2), or work on a schedule. live_version counts the changes;
    pages carry it (data-live), so a page that is already new is left alone. */
 static int64_t live_version;
+
+static int hex_session(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+static void set_live_at_least(int64_t epoch) {
+    int64_t prior = __atomic_load_n(&live_version, __ATOMIC_SEQ_CST);
+    while (epoch > prior && !__atomic_compare_exchange_n(&live_version, &prior, epoch, 0,
+                                                        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {}
+}
+
+void pl_shared_web_key(const char *secret, int64_t live) {
+    for (size_t k = 0; k < sizeof csrf_key; k++) {
+        int hi = hex_session(secret[k*2]), lo = hex_session(secret[k*2+1]);
+        if (hi < 0 || lo < 0) pl_fail_kind("database", "The shared PostgreSQL session key is invalid.");
+        csrf_key[k] = (unsigned char)((hi << 4) | lo);
+    }
+    set_live_at_least(live);
+}
+
 static int is_app;               /* an app's page was drawn: /events is answered */
 typedef struct { int fd; SSL *ssl; } Watcher;
 static Watcher *watchers;
@@ -1128,16 +1158,24 @@ static void live_tell(void) {
 /* a word every 20 seconds keeps the connections open through proxies, and finds the pages that were closed */
 static void *live_pings(void *unused) {
     (void)unused;
+    int shared = shared_mode(), ticks = 0;
     for (;;) {
         struct timespec t;
         clock_gettime(CLOCK_REALTIME, &t);
-        t.tv_sec += 20;
+        t.tv_sec += shared ? 1 : 20;
         pthread_mutex_lock(&mu);
         while (!stopped && pthread_cond_timedwait(&stop_cv, &mu, &t) != ETIMEDOUT) {}
-        if (!stopped) live_send(": still here\n\n");
+        if (!stopped && (!shared || ++ticks % 20 == 0)) live_send(": still here\n\n");
         int stop = stopped;
         pthread_mutex_unlock(&mu);
         if (stop) return NULL;
+        if (shared) {
+            int64_t epoch = pl_shared_live();
+            if (epoch > __atomic_load_n(&live_version, __ATOMIC_SEQ_CST)) {
+                set_live_at_least(epoch);
+                live_tell();
+            }
+        }
     }
 }
 
@@ -1265,6 +1303,7 @@ static int take_request(void) {
    own values, 2 what visitors share. Only 2 holds the lock alone. */
 void pl_rules_lock(int32_t kind) {
     rq->rule_line = pl_line;
+    if (shared_mode()) return; /* the shared request already holds the write lock */
     if (kind == 2 || pl_debug_depth) {
         pthread_rwlock_wrlock(&rules_lock);
     } else pthread_rwlock_rdlock(&rules_lock);
@@ -1532,7 +1571,29 @@ static void *rule_thread(void *file) {
         } else if (uploads_enabled && !strcmp(method, "GET") && !strncmp(path, UPLOAD_PREFIX, sizeof(UPLOAD_PREFIX) - 1)) {
             serve_upload();
         } else if (is_app && !strcmp(method, "GET") && !strcmp(path, "/events")) live_watch();
-        else {
+        else if (shared_mode()) {
+            pthread_rwlock_wrlock(&rules_lock);
+            rq->lock = 2;
+            char *initial_cookie = cookie;
+            jmp_buf *jb = (jmp_buf *)pl_try_push();
+            if (setjmp(*jb) == 0) {
+                pl_shared_begin();
+                pl_memory_shared_load();
+                rules();
+                int64_t prior = __atomic_load_n(&live_version, __ATOMIC_SEQ_CST);
+                int64_t next = pl_memory_shared_commit(rq->live);
+                rq->live = next > prior;
+                set_live_at_least(next);
+                pl_try_pop();
+            } else {
+                pl_shared_abort();
+                cookie = initial_cookie;
+                rq->live = 0;
+                location = NULL;
+                forced_type = NULL;
+                pl_web_error();
+            }
+        } else {
             jmp_buf *jb = (jmp_buf *)pl_try_push();
             if (setjmp(*jb) == 0) {
                 rules();
@@ -1799,7 +1860,7 @@ const char *pl_visitor_zone(void) {
 
 static int32_t verified_post(int ok) {
     if (ok && rq->lock == 2) {
-        __atomic_add_fetch(&live_version, 1, __ATOMIC_SEQ_CST);
+        if (!shared_mode()) __atomic_add_fetch(&live_version, 1, __ATOMIC_SEQ_CST);
         rq->live = 1;
     }
     return ok;

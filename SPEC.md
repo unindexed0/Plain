@@ -1538,6 +1538,14 @@ every monday at 09:00, set weekly count to 0.
 - Work on a schedule has no visitor and answers no one: `their …`, `reply`, the form, `go to` and commands that use them are compile errors in it. It can change what the app keeps for everyone (`the app keeps shards`), files and databases. It runs alone, like a rule that changes what visitors share (9.7), and what it changed is saved after it (`remember everything in`).
 - `say` writes to the program's output (a log). A run that fails is reported on the error output with its line, and the next run comes as usual.
 
+### 9.7.6 Shared native app memory
+
+A native Linux app with kept lists can opt in with one literal PostgreSQL URI
+for both its kept lists and its memory sentence. This shares sessions and live
+notifications and serializes checked kept changes between equivalent app
+instances. See [Shared PostgreSQL app memory](SHARED-POSTGRESQL-APP.md) for limits
+and deployment requirements. Local-file and standalone SQL behavior do not change.
+
 ### 9.8 Databases
 
 Managed app tables journal successful automatic column additions in the

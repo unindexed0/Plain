@@ -6,6 +6,7 @@
 #include <gc.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -185,7 +186,7 @@ static void global_set(const Global *g, int64_t v) {
     else *(int64_t *)g->addr = v;
 }
 
-static void save(void) {
+static char *memory_image(void) {
     Buf b = {0};
     buf_puts(&b, "{\"globals\": {");
     for (int k = 0; k < nglobals; k++) {
@@ -208,6 +209,11 @@ static void save(void) {
         buf_putc(&b, '}');
     }
     buf_puts(&b, "}}");
+    return buf_take(&b);
+}
+
+static void save(void) {
+    const char *image = memory_image();
     Buf tmp = {0};
     buf_puts(&tmp, persist_path);
     buf_puts(&tmp, ".tmp");
@@ -216,31 +222,50 @@ static void save(void) {
         fprintf(stderr, "I can't save the memory to \"%s\".\n", persist_path);
         return;
     }
-    fwrite(b.p, 1, b.n, f);
+    fwrite(image, 1, strlen(image), f);
     fclose(f);
     rename(tmp.p, persist_path);
 }
 
-void pl_persist(const char *path, const Global *table, int n) {
-    persist_path = pl_strdup(path);
-    globals = table;
-    nglobals = n;
-    FILE *f = fopen(persist_path, "rb");
-    if (!f) return;
-    Buf b = {0};
-    char chunk[65536];
-    size_t got;
-    while ((got = fread(chunk, 1, sizeof chunk, f)) > 0) buf_put(&b, chunk, got);
-    fclose(f);
-    J *root = jparse(b.p ? b.p : "");
+int pl_shared_active(void) __attribute__((weak));
+char *pl_shared_image(const char *, int64_t *, int64_t *, char *, int) __attribute__((weak));
+int64_t pl_shared_commit(const char *, int64_t, const char *, const char *, int) __attribute__((weak));
+void pl_shared_web_key(const char *, int64_t) __attribute__((weak));
+
+static const char *shared_shape;
+static _Thread_local int64_t shared_revision;
+static char shared_secret[65];
+
+static void restore_memory(const char *image, int replace) {
+    J *root = jparse(image);
     J *gs = jget(root, "globals"), *us = jget(root, "users");
-    for (int k = 0; k < n; k++) {
-        J *v = jget(gs, table[k].name);
-        if (v) global_set(&table[k], pl_json_read(v, table[k].desc));
+    if (replace && (!gs || gs->type != J_OBJ || !us || us->type != J_OBJ)) {
+        jfree(root);
+        pl_fail_kind("database", "Invalid shared PostgreSQL app memory.");
+    }
+    if (replace) {
+        users = NULL;
+        nusers = capusers = index_cap = 0;
+        index_of = NULL;
+        cur_user = NULL;
+    }
+    for (int k = 0; k < nglobals; k++) {
+        J *v = jget(gs, globals[k].name);
+        if (v) global_set(&globals[k], pl_json_read(v, globals[k].desc));
     }
     for (int u = 0; us && us->type == J_OBJ && u < us->len; u++) {
         int64_t chat;
-        if (!pl_match_int(us->keys[u], &chat)) continue;
+        if (replace) {
+            /* Session IDs are 62-bit, not authored Plain numbers (which have an
+             * 18-digit parser bound). Preserve every canonical cookie ID. */
+            const char *id = us->keys[u];
+            if (id[0] < '1' || id[0] > '9' || id[strspn(id, "0123456789")]) continue;
+            char *end;
+            errno = 0;
+            long long parsed = strtoll(id, &end, 10);
+            if (errno || *end || parsed <= 0 || parsed > 0x3FFFFFFFFFFFFFFFLL) continue;
+            chat = parsed;
+        } else if (!pl_match_int(us->keys[u], &chat)) continue;
         User *usr = user(chat);
         for (int k = 0; k < nslots; k++) {
             J *v = jget(us->items[u], slot_names[k]);
@@ -248,6 +273,57 @@ void pl_persist(const char *path, const Global *table, int n) {
         }
     }
     jfree(root);
+}
+
+void pl_memory_shared_load(void) {
+    int64_t live;
+    char secret[65];
+    const char *image = pl_shared_image(shared_shape, &shared_revision, &live, secret, 0);
+    if (memcmp(secret, shared_secret, sizeof secret))
+        pl_fail_kind("database", "The shared PostgreSQL session key changed; restart this instance.");
+    restore_memory(image, 1);
+}
+
+int64_t pl_memory_shared_commit(int notify) {
+    return pl_shared_commit(shared_shape, shared_revision, memory_image(), shared_secret, notify);
+}
+
+void pl_persist(const char *path, const Global *table, int n) {
+    globals = table;
+    nglobals = n;
+    if (pl_shared_active && pl_shared_active()) {
+        Buf shape = {0};
+        for (int k = 0; k < n; k++) {
+            json_text(&shape, table[k].name);
+            json_text(&shape, table[k].desc);
+        }
+        for (int k = 0; k < nslots; k++) {
+            json_text(&shape, slot_names[k]);
+            json_text(&shape, slot_descs[k]);
+        }
+        shared_shape = buf_take(&shape);
+        int64_t live;
+        shared_revision = -1;
+        const char *image = pl_shared_image(shared_shape, &shared_revision, &live, shared_secret, 1);
+        if (image) restore_memory(image, 1);
+        else {
+            unsigned char raw[32];
+            pl_random_bytes(raw, sizeof raw);
+            for (size_t k = 0; k < sizeof raw; k++) snprintf(shared_secret + 2*k, 3, "%02x", raw[k]);
+        }
+        live = pl_memory_shared_commit(0);
+        pl_shared_web_key(shared_secret, live);
+        return;
+    }
+    persist_path = pl_strdup(path);
+    FILE *f = fopen(persist_path, "rb");
+    if (!f) return;
+    Buf b = {0};
+    char chunk[65536];
+    size_t got;
+    while ((got = fread(chunk, 1, sizeof chunk, f)) > 0) buf_put(&b, chunk, got);
+    fclose(f);
+    restore_memory(b.p ? b.p : "", 0);
 }
 
 /* ── the bot loop ── */

@@ -28,6 +28,8 @@ static void track_database(const char *file) {
     pthread_mutex_unlock(&database_lock);
 }
 
+#include "postgres_shared.h"
+
 int pl_databases_healthy(void) {
     char *paths[64];
     pthread_mutex_lock(&database_lock);
@@ -52,6 +54,8 @@ int pl_databases_healthy(void) {
 }
 
 char *pl_db_query(const char *db, const char *sql, List *values, const char *descs) {
+    if (pg_app_target && !pg_selected(nz(db)))
+        pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
     if (pg_selected(nz(db))) {
         char *rows = pg_query(db, nz(sql), values, descs);
         track_database(db);
@@ -513,6 +517,8 @@ static void delete_row(Writing *w, int64_t id) {
 /* The rows of the table, as a JSON list of things in their order; "" when the table is new (the program's own
    first things are kept then). */
 char *pl_db_rows(const char *file, const char *table) {
+    if (pg_app_target && !pg_selected(nz(file)))
+        pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
     if (pg_selected(nz(file))) {
         char *rows = pg_rows(file, nz(table));
         track_database(file);
@@ -684,6 +690,8 @@ static void writing_publish(Writing *w) {
 
 /* Write what changed in the list since it was read or written last. */
 int64_t pl_db_keep(const char *file, const char *table, const char *json) {
+    if (pg_app_target && !pg_selected(nz(file)))
+        pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
     if (pg_selected(nz(file))) {
         int64_t result = pg_keep(file, nz(table), nz(json));
         track_database(file);
@@ -727,6 +735,7 @@ int64_t pl_db_keep(const char *file, const char *table, const char *json) {
  * Prepared connection, rows, and failure handler stay private until COMMIT. */
 void pl_db_keep_pair(const char *file, const char *first, const char *first_json,
                      const char *second, const char *second_json) {
+    if (pg_app_target) pl_fail_kind("database", "Shared PostgreSQL memory cannot use paired SQLite writes.");
     file=nz(file); first=nz(first); second=nz(second);
     if (pg_selected(file)) pl_fail_kind("database", "Paired kept writes require SQLite.");
     if (active_cap || !*file || !strcmp(file,":memory:") || same_column(first,second))

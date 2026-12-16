@@ -44,8 +44,9 @@ The role must have permission to create and read/write the collection table
 in its configured schema. Use libpq's normal local configuration or password
 file; do not put passwords in source. A connection is opened for each call.
 This does not introduce connection pooling, cross-list transactions, relational
-migration support for PostgreSQL, or protection against concurrent whole-list
-writes by separate app instances. Existing SQLite behavior is unchanged.
+migration support for PostgreSQL, or by itself protection against concurrent
+whole-list writes. The separate [shared app memory preview](SHARED-POSTGRESQL-APP.md)
+can serialize an opt-in app's PostgreSQL writes. Existing SQLite behavior is unchanged.
 
 ## Local verification
 

@@ -25,6 +25,13 @@ static struct {
 
 static pthread_once_t pg_once = PTHREAD_ONCE_INIT;
 static int pg_ready;
+/* Only the opt-in multi-instance transaction borrows a thread's connection. */
+static _Thread_local PGconn *pg_app_conn;
+static const char *pg_app_target;
+
+static void pg_release(PGconn *conn) {
+    if (conn && conn != pg_app_conn) pg.finish(conn);
+}
 
 static void pg_load(void) {
     static const char *const libs[] = {"libpq.so.5", "libpq.so", "libpq.5.dylib", "libpq.dylib", NULL};
@@ -60,11 +67,16 @@ static _Noreturn void pg_error(PGconn *conn, PGresult *result, const char *messa
     size_t len = strlen(text);
     while (len && text[len - 1] == '.') text[--len] = 0;
     if (result) pg.clear(result);
-    if (conn) pg.finish(conn);
+    pg_release(conn);
     pl_fail_kind("database", "The database said: %s.", text);
 }
 
 static PGconn *pg_open(const char *db) {
+    if (pg_app_target) {
+        if (!pg_app_conn || strcmp(db, pg_app_target))
+            pg_error(NULL, NULL, "An app with shared memory uses its one PostgreSQL database inside a request");
+        return pg_app_conn;
+    }
     pthread_once(&pg_once, pg_load);
     if (!pg_ready) pg_error(NULL, NULL, "This program reaches PostgreSQL, which needs libpq, and this computer doesn't have it. "
                                       "Install it (on Ubuntu or Debian: sudo apt install libpq5).");
@@ -199,7 +211,7 @@ static char *pg_query(const char *db, const char *sql, List *values, const char 
     }
     buf_putc(&b, ']');
     pg.clear(res);
-    pg.finish(conn);
+    pg_release(conn);
     return buf_take(&b);
 }
 
@@ -225,7 +237,7 @@ static char *pg_rows(const char *db, const char *table) {
     int exists = !pg.is_null(present, 0, 0);
     pg.clear(present);
     if (!exists) {
-        pg.finish(conn);
+        pg_release(conn);
         return pl_strdup("");
     }
     char sql[256];
@@ -241,7 +253,7 @@ static char *pg_rows(const char *db, const char *table) {
     }
     buf_putc(&b, ']');
     pg.clear(res);
-    pg.finish(conn);
+    pg_release(conn);
     return buf_take(&b);
 }
 
@@ -260,7 +272,7 @@ static int64_t pg_keep(const char *db, const char *table, const char *json) {
     const PgOid text = 25;
     const char *args[] = {json};
     pg.clear(pg_exec(conn, sql, 1, &text, args));
-    pg.finish(conn);
+    pg_release(conn);
     return 0;
 }
 #endif

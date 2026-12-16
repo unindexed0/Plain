@@ -35,6 +35,31 @@ DB_SOURCES = ["db.c"]
 def is_web(prog):
     return any(isinstance(s, Handler) and isinstance(s.cond, Builtin) and s.cond.name == "web_is" for s in prog)
 
+def shared_database(prog):
+    """A literal PostgreSQL memory target enrolls this whole native app."""
+    memories = [s for s in prog if isinstance(s, Persist)]
+    selected = next((s for s in memories if isinstance(s.path, Text)
+                     and s.path.value.startswith(("postgresql://", "postgres://"))), None)
+    if selected is None:
+        return None
+    if (len(memories) != 1 or not is_web(prog) or not sys.platform.startswith("linux")
+            or any(is_job(s) for s in prog) or not stored_lists(prog)):
+        raise EngError("Shared PostgreSQL memory needs one native Linux app with a kept list and no schedules.",
+                       selected.line, selected.file)
+    target = selected.path.value
+    for s in walk_stmts(prog):
+        for root in stmt_exprs(s):
+            for e in walk_expr(root):
+                if isinstance(e, Builtin) and e.name in ("db_query", "db_keep_pair", "enable_uploads"):
+                    raise EngError("Shared PostgreSQL memory does not support raw SQL, paired SQLite writes or uploads.",
+                                   s.line, s.file)
+                if isinstance(e, Builtin) and e.name in ("db_rows", "db_keep"):
+                    if not isinstance(e.args[0], Text) or e.args[0].value != target:
+                        raise EngError("Use the same literal PostgreSQL database for shared memory and app queries.",
+                                       s.line, s.file)
+    return target
+
+
 LLT = {"ByteBuffer": "ptr", "Maybe": "ptr", "Int": "i64", "Float": "double", "Bool": "i1", "Text": "ptr", "List": "ptr", "Map": "ptr", "Nothing": "void",
        "Function": "ptr", "Job": "ptr", "Ratio": "ptr"}
 
@@ -289,6 +314,7 @@ class Gen:
         self.f = None
         self.users = {name: k for k, (name, _, _) in enumerate(types.variables("user"))}
         self.user_types = {name: t for name, _, t in types.variables("user")}
+        self.shared_db = shared_database(prog)
         self.globals_ = types.variables("global")
         web = is_web(prog)
         temps = rule_temporaries(prog) if web else []
@@ -1851,6 +1877,9 @@ class Gen:
             if name in self.main_locals:
                 f.alloca(where, llt(t))
             f.emit(f"store {llt(t)} {self.zero(t)}, ptr {where}")
+        if self.shared_db:
+            self.cdecls["pl_shared_bootstrap"] = "declare void @pl_shared_bootstrap(ptr)"
+            self.call("void", "pl_shared_bootstrap", f"ptr {self.string(self.shared_db)}")
         self.block([s for s in self.prog if not isinstance(s, (Handler, FuncDef))])
         handlers = [s for s in self.prog if isinstance(s, Handler) and not is_job(s)]
         if handlers:
@@ -1916,7 +1945,7 @@ class Gen:
         persist = next((s for s in self.prog if isinstance(s, Persist)), None)
         if persist is not None:
             rows = [f"{{ptr, ptr, ptr}} {{ptr {self.string(name)}, ptr {self.desc(t)}, ptr @g.{san(name)}}}"
-                    for name, _, t in self.globals_ if name not in stored_lists(self.prog)]
+                    for name, _, t in self.globals_ if self.shared_db or name not in stored_lists(self.prog)]
             self.extra.append(f"@pl.persist = private constant [{len(rows)} x {{ptr, ptr, ptr}}] "
                               f"[{', '.join(rows)}]")
             path = self.expr(persist.path)

@@ -222,6 +222,11 @@ class Telegram:
 class Interpreter:
     def __init__(self, prog, types, argv=(), out=sys.stdout, inp=sys.stdin):
         self.prog = prog
+        for st in prog:
+            if (isinstance(st, Persist) and isinstance(st.path, Text)
+                    and st.path.value.startswith(("postgresql://", "postgres://"))):
+                raise EngError("Shared PostgreSQL memory is supported by native Linux builds only.",
+                               st.line, st.file)
         self.types = types
         self.argv = list(argv)
         self.out = out

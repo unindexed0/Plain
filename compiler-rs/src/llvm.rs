@@ -25,7 +25,7 @@ impl NestedCancel {
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 29] = [
+pub const RUNTIME: [(&str, &str); 30] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
     ("wasm/sjlj.c", include_str!("../../runtime/wasm/sjlj.c")),
@@ -37,6 +37,7 @@ pub const RUNTIME: [(&str, &str); 29] = [
     ("owned_records.h", include_str!("../../runtime/owned_records.h")),
     ("db.c", include_str!("../../runtime/db.c")),
     ("postgres.h", include_str!("../../runtime/postgres.h")),
+    ("postgres_shared.h", include_str!("../../runtime/postgres_shared.h")),
     ("db_migrations.h", include_str!("../../runtime/db_migrations.h")),
     ("core.c", include_str!("../../runtime/core.c")),
     ("debug.c", include_str!("../../runtime/debug.c")),
@@ -2697,6 +2698,11 @@ impl<'a> Gen<'a> {
             self.check_settings();
         }
         let setup: Vec<S> = self.prog.iter().filter(|s| !matches!(s.k, St::Handler { .. } | St::FuncDef(_))).cloned().collect();
+        if let Some(db) = shared_database(&self.prog)? {
+            self.cdecls.insert("pl_shared_bootstrap".into(), "declare void @pl_shared_bootstrap(ptr)".into());
+            let db = self.string(&db);
+            self.call("void", "pl_shared_bootstrap", &format!("ptr {}", db));
+        }
         self.block(&setup)?;
         let handlers: Vec<S> = self.prog.iter().filter(|s| matches!(s.k, St::Handler { .. }) && !is_job(s)).cloned().collect();
         if !handlers.is_empty() {
@@ -2811,7 +2817,7 @@ impl<'a> Gen<'a> {
         let persist = self.prog.iter().find(|s| matches!(s.k, St::Persist(_))).cloned();
         if let Some(p) = persist {
             let mut rows = Vec::new();
-            let stored = stored_lists(&self.prog);
+            let stored = if shared_database(&self.prog)?.is_some() { vec![] } else { stored_lists(&self.prog) };
             for (name, _, t) in self.globals.clone() {
                 if stored.contains(&name) || self.temp_names.contains(&name) {
                     continue;
@@ -3286,6 +3292,42 @@ fn run(cmd: &mut Command) -> Res<()> {
 }
 
 /// The compiled runtime, cached in the temp folder by a hash of its sources.
+fn shared_database(prog: &[S]) -> Res<Option<String>> {
+    let memories: Vec<&S> = prog.iter().filter(|s| matches!(s.k, St::Persist(_))).collect();
+    let Some((selected, target)) = memories.iter().find_map(|s| match &s.k {
+        St::Persist(e) => match &e.k {
+            Ex::Text(t) if t.starts_with("postgresql://") || t.starts_with("postgres://") => Some((s, t)),
+            _ => None,
+        },
+        _ => None,
+    }) else { return Ok(None) };
+    if memories.len() != 1 || !is_web(prog) || !cfg!(target_os = "linux")
+        || prog.iter().any(|s| is_job(s)) || stored_lists(prog).is_empty() {
+        return Err(EngError::new("Shared PostgreSQL memory needs one native Linux app with a kept list and no schedules.",
+                                selected.line, &selected.file));
+    }
+    for s in walk(prog) {
+        for root in stmt_exprs(&s) {
+            let mut exprs = Vec::new();
+            walk_expr(&root, &mut exprs);
+            for expr in exprs {
+                if let Ex::Builtin(name, args) = &expr.k {
+                    if matches!(name.as_str(), "db_query" | "db_keep_pair" | "enable_uploads") {
+                        return Err(EngError::new("Shared PostgreSQL memory does not support raw SQL, paired SQLite writes or uploads.",
+                                                s.line, &s.file));
+                    }
+                    if matches!(name.as_str(), "db_rows" | "db_keep")
+                        && !matches!(&args[0].k, Ex::Text(t) if t == target) {
+                        return Err(EngError::new("Use the same literal PostgreSQL database for shared memory and app queries.",
+                                                s.line, &s.file));
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(target.clone()))
+}
+
 fn is_web(prog: &[S]) -> bool {
     prog.iter().any(|s| crate::parser::is_web_rule(s))
 }
