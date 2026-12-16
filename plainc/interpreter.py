@@ -1490,12 +1490,15 @@ class Interpreter:
             # SQLite folds ASCII letters in identifiers, but not Unicode.
             lower_ascii = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
             have = {c[1].translate(lower_ascii) for c in con.execute(f"PRAGMA table_info({q(table)})")}
+            additions = []
             for x in items[pre:pre + news]:
                 for k, _ in values(x):
                     key = k.translate(lower_ascii)
                     if key not in have:
-                        con.execute(f"ALTER TABLE {q(table)} ADD COLUMN {q(k)}")
+                        additions.append(k)
                         have.add(key)
+            from .db_migrations import apply_columns
+            apply_columns(con, table, additions)
             out = rows[:pre]
             for i in range(both):                    # changed in place
                 r = rows[pre + i]

@@ -673,3 +673,7 @@ for "operator" only for a declared account role. Do not treat this declaration a
 collection, a stored database table, typed request binding, or nested merge patch.
 
 For the [local durable queue preview](DURABLE-QUEUE-PREVIEW.md), keep compiled handlers proposal-only; the fenced queue transaction records the unique invoice receipt.
+
+For old app databases, use migration-preview FILE before exercising the
+managed write path. Do not edit the reserved migration journal; failed
+writes roll back both their added columns and version receipts.

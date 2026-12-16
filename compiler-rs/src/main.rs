@@ -14,6 +14,7 @@ mod locked_restore;
 #[cfg(target_os = "linux")]
 mod object_cache;
 mod modules;
+mod migration_preview;
 mod packages;
 mod parser;
 mod pattern;
@@ -32,6 +33,7 @@ use crate::syntax::{EngError, Lexicon};
 const USAGE: &str = "plain: compiler for Plain, a programming language written as plain English.
 
 Usage:
+    plain migration-preview FILE    inspect managed SQLite additions without writing
     plain --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
     plain --version                 the version and the edition of the vocabulary
     plain update                    install the latest verified release
@@ -324,7 +326,7 @@ fn main() {
         }
         exit(1)
     };
-    if !["run", "profile", "build", "deploy", "test", "debug", "check", "ir", "core", "explain", "fmt", "get", "search", "publish"].contains(&cmd) {
+    if !["run", "profile", "build", "deploy", "test", "debug", "check", "ir", "core", "explain", "fmt", "get", "search", "publish", "migration-preview"].contains(&cmd) {
         println!("unknown command {}\n\n{}", cmd, USAGE);
         exit(2);
     }
@@ -397,6 +399,14 @@ fn main() {
     }
     if cmd == "run" || cmd == "check" {
         update::notify();
+    }
+    if cmd == "migration-preview" {
+        if args.len() != 2 || as_json {
+            report(EngError::new("Use migration-preview with exactly one app file.", 0, path));
+        }
+        let program = compile(path, vocabulary, strict).unwrap_or_else(|e| report(e));
+        migration_preview::show(&program).unwrap_or_else(|e| report(e));
+        return;
     }
     if cmd == "test" {
         if args[2..].iter().any(|arg| arg == "--mixed-fixtures-preview") {

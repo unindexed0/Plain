@@ -1,0 +1,9 @@
+a note has a name, a tier and a code.
+the app keeps notes in the database "notes.db".
+on the "Home" screen
+  show a button "Add".
+  for every note in the notes, show a card with the name of note.
+that's all.
+when someone taps "Add"
+  add a new note with name "New", tier "gold" and code "A" to the notes.
+that's all.

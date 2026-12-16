@@ -401,8 +401,11 @@ static void plan_column(void *ctx, const char *key, J *v, const char *raw, size_
     w->cols[w->ncols++] = strdup(key);
 }
 
+#include "db_migrations.h"
+
 /* Run fallible SQLite operations after releasing JSON iterator temporaries. */
 static void add_columns(Writing *w) {
+    if (w->ncols && !active_cap) migration_ready(w);
     for (int i = 0; i < w->ncols; i++) {
         Buf b = {0};
         buf_puts(&b, "ALTER TABLE ");
@@ -410,6 +413,7 @@ static void add_columns(Writing *w) {
         buf_puts(&b, " ADD COLUMN ");
         quoted(&b, w->cols[i]);
         writing_run(w, buf_take(&b));
+        if (!active_cap) migration_append(w, w->cols[i]);
     }
 }
 

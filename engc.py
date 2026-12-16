@@ -2,6 +2,7 @@
 """engc: compiler for Plain, a programming language written as plain English.
 
 Usage:
+    engc.py migration-preview FILE  inspect managed SQLite additions without writing
     engc.py --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
     engc.py profile FILE [ARGS...]   native Linux CPU estimates (partial, main thread only)
     engc.py profile --physical FILE [ARGS...]  preview native Linux CPU stacks
@@ -291,6 +292,16 @@ def main(argv):
             print(check_report(path, EngError(f"I can't find the file {path}.", 0, path)))
         return 1
     try:
+        if cmd == "migration-preview":
+            import sqlite3
+            from plainc.db_migrations import manifest, print_preview
+            if len(argv) != 2 or as_json:
+                raise EngError("Use migration-preview with exactly one app file.", 0, path)
+            try:
+                print_preview(manifest(compile_file(path)))
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                raise EngError(f"Migration preview: {exc}.", 0, path) from None
+            return 0
         if cmd == "test":
             if "--mixed-fixtures-preview" in argv[2:]:
                 if len(argv) != 4 or argv[2] != "--mixed-fixtures-preview":
