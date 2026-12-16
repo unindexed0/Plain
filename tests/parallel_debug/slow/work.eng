@@ -1,0 +1,8 @@
+to find delayed of a number
+  set child to linger of the number, in the background.
+  give back the result of child.
+that's all.
+to find linger of a number
+  wait 3 seconds.
+  give back the number + 1.
+that's all.

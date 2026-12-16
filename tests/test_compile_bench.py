@@ -55,6 +55,7 @@ assert "PLAIN_EXPERIMENTAL_SCALAR_STEPS" not in os.environ
 assert "PLAIN_EXPERIMENTAL_NESTED_CANCEL" not in os.environ
 assert "PLAIN_EXPERIMENTAL_CHANNELS" not in os.environ
 assert "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS" not in os.environ
+assert "PLAIN_EXPERIMENTAL_PARALLEL_DEBUG" not in os.environ
 assert "PLAIN_BENCH_MAIN_LTO_LINES" not in os.environ
 if sys.argv[1] == "--version":
     print("plain 0.3.0 (edition 2026) " + os.getcwd())
@@ -82,6 +83,7 @@ else:
                                          "PLAIN_EXPERIMENTAL_NESTED_CANCEL": "propagate",
                                          "PLAIN_EXPERIMENTAL_CHANNELS": "1",
                                          "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS": "100",
+                                         "PLAIN_EXPERIMENTAL_PARALLEL_DEBUG": "1",
                                          "PLAIN_BENCH_MAIN_LTO_LINES": "1",
                                          "PLAIN_HOME": tmp, "PLAIN_LIST_PROFILE_LINE": "1",
                                          "PLAIN_OBJECT_CACHE": tmp}):

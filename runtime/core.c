@@ -920,6 +920,10 @@ List *pl_par_map(List *items, void *venv, SlotFn vfn, void *kenv, SlotFn kfn, co
 
 /* ── "E, in the background": bounded workers shared by the program ── */
 
+#if defined(PLAIN_PRIVATE_PARALLEL_DEBUG) && (defined(PLAIN_PRIVATE_SCALAR_STEPS) || defined(PLAIN_PRIVATE_CHANNEL_STEPS) || defined(PLAIN_PRIVATE_TASK_DEADLINE))
+#error "Parallel debugging and task runtime preview modes cannot be combined."
+#endif
+
 typedef int64_t (*JobFn)(void *env);
 #if defined(PLAIN_PRIVATE_CHANNEL_STEPS) && !defined(PLAIN_PRIVATE_SCALAR_STEPS)
 #error "Channel steps require the scalar-step scheduler."
@@ -938,7 +942,15 @@ enum NestedCancelPolicy {
     NESTED_CANCEL_PROPAGATE
 };
 
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+int pl_dbg_create(const char *, int);
+void pl_dbg_run(int), pl_dbg_complete(int), pl_dbg_cancel(int), pl_dbg_wait(int, int);
+static unsigned debug_pool_running; /* protected by pool_mu */
+#endif
 typedef struct BgJob {
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+    int debug_id;
+#endif
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
     enum StepOutcome outcome;
     struct BgJob *owner, *pending_resume;
@@ -1189,6 +1201,9 @@ void pl_job_cancel(void *job, const char *what) {
         j->budget_phase=0;
 #endif
         j->cancelled = j->done = 1;
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+        pl_dbg_cancel(j->debug_id);
+#endif
         pthread_cond_broadcast(pool_done);
     }
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
@@ -1361,6 +1376,9 @@ static void *pool_worker(void *unused) {
             continue;
         }
 #endif
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+        debug_pool_running++;
+#endif
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
         if (j->fn == scalar_resume) scalar_untrack(j);
 #ifdef PLAIN_PRIVATE_CHANNEL_STEPS
@@ -1380,7 +1398,13 @@ static void *pool_worker(void *unused) {
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
         scalar_current = j;
 #endif
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+        pl_dbg_run(j->debug_id);
+#endif
         worker_inline(job_worker, j);
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+        pl_dbg_complete(j->failed);
+#endif
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
         scalar_current = NULL;
 #ifdef PLAIN_PRIVATE_CHANNEL_STEPS
@@ -1433,6 +1457,9 @@ static void *pool_worker(void *unused) {
 #endif
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
         j->nested_cancel_requested = 0;
+#endif
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+        debug_pool_running--;
 #endif
         j->done = 1;
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
@@ -1540,16 +1567,35 @@ static void *nested_admit(JobFn fn, void *env, JobFn before_wait, int64_t ms, en
     j->line = pl_line;
     j->file = pl_file;
     j->seed = rng_state ^ 0xD1B54A32D192ED03ULL;
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+    if (pl_debug_depth) j->before_wait=NULL;
+    if (pl_debug_depth || !in_background) {
+#else
     if (!pl_debug_depth && !in_background) {
+#endif
         pthread_once(&pool_once, pool_start);
         pthread_mutex_lock(&pool_mu);
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+        if (pool_size && !pool_stopping &&
+            (!in_background || debug_pool_running + queue_waiting < (unsigned)pool_size)) {
+#else
         if (pool_size && !pool_stopping) {
+#endif
             if (queue_limit && queue_waiting >= queue_limit) {
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+                if (in_background) {
+                    pthread_mutex_unlock(&pool_mu);
+                    goto inline_job;
+                }
+#endif
                 queue_rejected++;
                 pthread_mutex_unlock(&pool_mu);
                 /* A caught failure may immediately try another submission. */
                 pl_fail_kind("overload", "The background queue is full.");
             }
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+            j->debug_id=pl_dbg_create(j->file,j->line);
+#endif
             queue_waiting++;
             j->queued = 1;
             j->prev = pool_tail;
@@ -1564,6 +1610,9 @@ static void *nested_admit(JobFn fn, void *env, JobFn before_wait, int64_t ms, en
     }
     /* A parent must not occupy the last worker waiting for a queued child.
      * Also covers platforms without threads and failed thread creation. */
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+inline_job:
+#endif
     if (pl_debug_depth) run_job(j);
     else worker_inline(job_worker, j);
     j->env = NULL;
@@ -1702,6 +1751,10 @@ int64_t pl_job_wait(void *job, const char *what) {
     if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
     pthread_mutex_lock(&pool_mu);
 
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+    int tracked=!j->done && j->debug_id;
+    if (tracked) pl_dbg_wait(j->debug_id,1);
+#endif
     while (!j->done) {
 #ifdef PLAIN_PRIVATE_TASK_DEADLINE
         if (budget_expire_queued(j)) break;
@@ -1741,6 +1794,9 @@ int64_t pl_job_wait(void *job, const char *what) {
     if (j->budget_error==BUDGET_TIMEOUT) pl_fail_kind("timeout","The background deadline expired.");
     if (j->budget_error==BUDGET_CLOCK) pl_fail_kind("clock","The task deadline clock is unavailable.");
     if (j->budget_error==BUDGET_FULL) pl_fail_kind("overload","The deadline timer capacity is full.");
+#endif
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+    if (tracked) pl_dbg_wait(j->debug_id,0);
 #endif
     if (j->cancelled) pl_fail_kind("cancelled", "The background work was cancelled.");
     if (j->failed) {

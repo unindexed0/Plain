@@ -489,6 +489,8 @@ The [experimental scalar steps mode](SCALAR-STEPS-PREVIEW.md) can release a nati
 
 The opt-in [native channel source-unit preview](CHANNEL-PREVIEW.md) has a separate bounded Int grammar and does not change ordinary background work.
 
+The [parallel native debugger preview](PARALLEL-DEBUG-PREVIEW.md) is opt-in; ordinary debugging retains sequential execution.
+
 ### 5.5.3 Byte buffers
 
 A byte buffer is a fixed-size value, not a list or text. It starts with zeroes.

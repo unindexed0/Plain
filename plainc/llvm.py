@@ -1971,6 +1971,8 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         sources.append("cpu_physical.c")
     h = hashlib.sha256()
     for name in sorted(os.listdir(RUNTIME_DIR)):
+        if name == "parallel_debug.h":
+            continue  # native parallel debug is built by the Rust debugger entry
         if name == "channel_step.h" and not channel_steps:
             continue
         if name == "scalar_step.h" and not scalar_steps:

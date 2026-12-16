@@ -37,6 +37,10 @@ static _Thread_local const char *current_reading;
 static _Thread_local Frame *frames;
 static _Thread_local int depth, capacity;
 
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+#include "parallel_debug.h"
+#endif
+
 static const char help[] =
     "step (s)       run the next sentence, going into commands and functions\n"
     "next (n)       run the next sentence, running commands and functions it calls in one go\n"
@@ -46,6 +50,11 @@ static const char help[] =
     "names          every name and its value here\n"
     "where          the commands and functions that are running\n"
     "explain        how the compiler read this sentence\n"
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+    "tasks          task states and task IDs\n"
+    "where ID       a task's last published stack snapshot\n"
+    "break PATH:N   stop at a source-qualified line\n"
+#endif
     "quit (q)       stop the program";
 
 static void say(const char *message) {
@@ -54,6 +63,10 @@ static void say(const char *message) {
 }
 
 static void finish(void) {
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+    if (task_id==0) pl_dbg_complete(0);
+    tasks_command();
+#endif
     say("The program has finished.");
 }
 
@@ -137,6 +150,7 @@ static void names(const char *typed) {
                 if (typed) return;
             }
         }
+#ifndef PLAIN_PRIVATE_PARALLEL_DEBUG
     for (int i = 0; i < global_count; i++) {
         const Name *name = &globals[i];
         if (typed && !matches_name(name, typed)) continue;
@@ -151,6 +165,7 @@ static void names(const char *typed) {
         show_value(name);
         if (typed) return;
     }
+#endif
     if (typed) fprintf(stderr, "There is no name \"%s\" here. Type names to see them all.\n", typed);
 }
 
@@ -192,27 +207,52 @@ static void commands(int line, int failed) {
         else rest = command + strlen(command);
         command = pl_lower(command);
         if (!failed && command_is(command, "step", "s")) {
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+            parallel_mode(STEP);
+#else
             mode = STEP;
+#endif
             break;
         }
         if (!failed && command_is(command, "next", "n")) {
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+            parallel_mode(NEXT);
+#else
             mode = NEXT;
             next_depth = depth;
+#endif
             break;
         }
         if (!failed && command_is(command, "continue", "c")) {
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+            parallel_mode(CONTINUE);
+#else
             mode = CONTINUE;
+#endif
             break;
         }
         if (command_is(command, "quit", "q")) quit(failed);
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+        if (!strcmp(command,"tasks")) { tasks_command();continue; }
+        if (command_is(command,"where","bt") && *rest) { task_stack(rest);continue; }
+#endif
         if (command_is(command, "break", "b") || command_is(command, "delete", "d")) {
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+            if (qualified_break(rest,command_is(command,"break","b"))) continue;
+#endif
             if (!*rest || rest[strspn(rest, "0123456789")]) {
                 say("Write it like: break 12");
                 continue;
             }
             unsigned long number = strtoul(rest, NULL, 10);
             int set = command_is(command, "break", "b");
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+            pthread_mutex_lock(&task_state);
+#endif
             if (number > 0 && number <= (unsigned long)line_count) breakpoints[number - 1] = set;
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+            pthread_mutex_unlock(&task_state);
+#endif
             fprintf(stderr, set ? "I will stop at line %s.\n" : "I will not stop at line %s.\n", rest);
         } else if (command_is(command, "show", "p") || !strcmp(command, "print")) {
             names(pl_lower(rest));
@@ -238,6 +278,16 @@ static void commands(int line, int failed) {
 
 void pl_debug_at(int line, const char *file, int ours, const char *imported) {
     current_reading = ours && line > 0 && line <= line_count ? lines[line - 1].reading : imported;
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+    pl_file=file;
+    if (parallel_stop(line,file,ours)) {
+        pthread_mutex_lock(&console);
+        fprintf(stderr,"task %d stopped at %s:%d\n",task_id,file,line);
+        commands(line,0);
+        parallel_continue();
+        pthread_mutex_unlock(&console);
+    }
+#else
     pthread_mutex_lock(&console);
     if (mode == STEP || (mode == NEXT && depth <= next_depth) ||
         (ours && line > 0 && line <= line_count && breakpoints[line - 1])) {
@@ -246,6 +296,7 @@ void pl_debug_at(int line, const char *file, int ours, const char *imported) {
         commands(line, 0);
     }
     pthread_mutex_unlock(&console);
+#endif
 }
 
 static void stopped_on_error(void) {
@@ -267,6 +318,9 @@ void pl_debug_begin(const Line *readings, int nlines, const Name *names_, int nn
     pl_debug_failed = stopped_on_error;
     pl_debug_depth = current_depth;
     pl_debug_unwind = unwind;
+#ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
+    parallel_init();
+#endif
     say("Debugging. Type help to see the commands; \"continue\" runs the program.");
 }
 

@@ -1,0 +1,7 @@
+use "slow/work.eng".
+use "quick/work.eng".
+set seed to 10.
+set first to delayed of seed, in the background.
+set second to quick of seed, in the background.
+say the result of first.
+say the result of second.

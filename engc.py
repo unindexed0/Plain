@@ -305,6 +305,21 @@ def main(argv):
                 build(program, exe, profile="cpu-physical" if physical_profile else "cpu")
                 return subprocess.run([exe, *argv[2:]]).returncode
         elif cmd == "debug":
+            preview = os.environ.get("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG", "0")
+            if preview not in ("0", "1"):
+                raise EngError("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG must be 0 or 1.", 0, path)
+            if preview == "1":
+                task_flags = ("PLAIN_EXPERIMENTAL_SCALAR_STEPS", "PLAIN_EXPERIMENTAL_TIMER",
+                              "PLAIN_EXPERIMENTAL_CHANNELS", "PLAIN_EXPERIMENTAL_NESTED_CANCEL")
+                if (any(os.environ.get(flag, "0") != "0" for flag in task_flags)
+                        or "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS" in os.environ
+                        or any(os.environ.get(flag) for flag in ("PLAIN_LIST_PROFILE_LINE", "PLAIN_UNIT_COVERAGE"))):
+                    raise EngError("Parallel debugging preview does not combine with other task or instrumentation previews.", 0, path)
+                import shutil
+                import subprocess
+                if not sys.platform.startswith("linux") or not (native := shutil.which("plain")):
+                    raise EngError("Parallel debugging needs the matching native Linux plain on PATH.", 0, path)
+                return subprocess.run([native, "debug", path, *argv[2:]]).returncode
             from plainc.debug import debug
             return debug(program, argv[2:])
         elif cmd == "core":

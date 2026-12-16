@@ -134,6 +134,7 @@ struct Gen<'a> {
     temp_names: HashSet<String>,
     profile_line: Option<u32>,
     debug: Option<Vec<(String, String)>>,
+    parallel_debug: bool,
     imported_readings: HashMap<(String, u32), String>,
     cpu: bool,
     cpu_physical_probe: bool,
@@ -189,6 +190,7 @@ impl<'a> Gen<'a> {
             temp_names,
             profile_line: None,
             debug: None,
+            parallel_debug: false,
             imported_readings: HashMap::new(),
             cpu: false,
             cpu_physical_probe: false,
@@ -1629,7 +1631,11 @@ impl<'a> Gen<'a> {
                     self.emit(format!("store ptr {}, ptr @pl_file", g));
                 }
                 if self.debug.is_some() {
-                    let file = basename(if s.file.is_empty() { &self.file } else { &s.file });
+                    let path = if s.file.is_empty() { &self.file } else { &s.file };
+                    let file = if self.parallel_debug {
+                        std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
+                            .to_string_lossy().into_owned()
+                    } else { basename(path) };
                     let file = self.string(&file);
                     let ours = s.file.is_empty() || s.file == self.file;
                     let reading = if ours {
@@ -3030,6 +3036,7 @@ enum NativeRuntime {
     ScalarSteps,
     ChannelSteps,
     TaskDeadline,
+    ParallelDebug,
 }
 
 impl NativeRuntime {
@@ -3039,12 +3046,14 @@ impl NativeRuntime {
             Self::TaskDeadline => &["-DPLAIN_PRIVATE_TASK_DEADLINE"],
             Self::ScalarSteps => &["-DPLAIN_PRIVATE_SCALAR_STEPS"],
             Self::ChannelSteps => &["-DPLAIN_PRIVATE_SCALAR_STEPS", "-DPLAIN_PRIVATE_CHANNEL_STEPS"],
+            Self::ParallelDebug => &["-DPLAIN_PRIVATE_PARALLEL_DEBUG"],
         }
     }
 
     fn extra_source(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::Stock | Self::TaskDeadline => None,
+            Self::ParallelDebug => Some(("parallel_debug.h", include_str!("../../runtime/parallel_debug.h"))),
             Self::ScalarSteps | Self::ChannelSteps => Some(("scalar_step.h", include_str!("../../runtime/scalar_step.h"))),
         }
     }
@@ -3468,6 +3477,23 @@ pub(crate) fn build_statement_coverage(prog: &[S], types: &Types, file: &str, ou
 }
 
 pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: &Path) -> Res<()> {
+    let parallel_debug = match std::env::var("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG").as_deref() {
+        Ok("0") | Err(std::env::VarError::NotPresent) => false,
+        Ok("1") if cfg!(target_os="linux") && !is_web(prog) && !is_bot(prog) => true,
+        Ok("1") => return Err(EngError::new("Parallel debugging preview requires a native Linux console program.",0,file)),
+        _ => return Err(EngError::new("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG must be 0 or 1.",0,file)),
+    };
+    if parallel_debug {
+        let task_flags = [SCALAR_PREVIEW_ENV, "PLAIN_EXPERIMENTAL_TIMER",
+            "PLAIN_EXPERIMENTAL_CHANNELS", NESTED_CANCEL_ENV];
+        let active = task_flags.iter().any(|flag| std::env::var_os(flag).is_some_and(|v| v != "0"))
+            || std::env::var_os("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS").is_some()
+            || ["PLAIN_LIST_PROFILE_LINE","PLAIN_UNIT_COVERAGE"].iter()
+                .any(|flag| std::env::var_os(flag).is_some_and(|v| !v.is_empty()));
+        if active {
+            return Err(EngError::new("Parallel debugging preview does not combine with other task or instrumentation previews.",0,file));
+        }
+    }
     scalar_preview(prog, file, true)?;
     let mut lines: Vec<_> = source.split('\n').map(|s| (s.trim().to_string(), String::new())).collect();
     let mut gen = Gen::new(prog, types, file);
@@ -3485,13 +3511,18 @@ pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: 
         }
     }
     gen.debug = Some(lines);
+    gen.parallel_debug = parallel_debug;
     gen.main_locals.clear();
     // The reference debugger can see the most recent values of rule temporaries. In this build
     // rule bodies are serialized by the runtime, so those names can use regular global storage.
     gen.globals = types.variables("global");
     gen.temps.clear();
     let ir = gen.module()?;
-    build_native(prog, &ir, output, true, Some("debug"), None)
+    if parallel_debug {
+        build_native_mode(prog, &ir, output, true, Some("debug"), None, NativeRuntime::ParallelDebug)
+    } else {
+        build_native(prog, &ir, output, true, Some("debug"), None)
+    }
 }
 
 fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>, _cache: Option<&str>) -> Res<()> {
