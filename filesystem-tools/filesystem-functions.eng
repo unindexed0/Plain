@@ -1,0 +1,4 @@
+to find the filesystem result for an action in a root with a source and a destination
+  set operation to the Python function "plain_filesystem.request" taking a list of texts and giving back text.
+  give back (operation applied to (action, root, source and destination)).
+that's all.

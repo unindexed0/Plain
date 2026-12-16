@@ -1,0 +1,10 @@
+use "filesystem-functions.eng".
+
+set root to "workspace".
+set path to the filesystem result for "join" in root with "folder with spaces" and "sub folder".
+set directory entries to the filesystem result for "walk" in root with path and "".
+say directory entries.
+say the filesystem result for "metadata" in root with "original.bin" and "".
+say the filesystem result for "copy" in root with "incoming.bin" and "copy.bin".
+say the filesystem result for "move" in root with "copy.bin" and "moved.bin".
+say the filesystem result for "replace" in root with "moved.bin" and "original.bin".

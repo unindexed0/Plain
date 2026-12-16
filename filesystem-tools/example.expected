@@ -1,0 +1,5 @@
+[{"kind": "directory", "bytes": null, "modified": "1970-01-01T00:00:00+00:00", "path": "folder with spaces/sub folder/data \u03b1 space"}, {"kind": "directory", "bytes": null, "modified": "1970-01-01T00:00:00+00:00", "path": "folder with spaces/sub folder/data \u03b1 space/deeper space"}, {"kind": "file", "bytes": 5, "modified": "1970-01-01T00:00:00+00:00", "path": "folder with spaces/sub folder/data \u03b1 space/deeper space/caf\u00e9 \u25c7.bin"}]
+{"kind": "file", "bytes": 11, "modified": "1970-01-01T00:00:00+00:00"}
+ok
+ok
+ok

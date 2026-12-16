@@ -566,6 +566,11 @@ The question is printed with a space at the end, and the answer is read to the e
 
 Copy raw bytes without adding a newline: `copy file "input.bin" to new file "part.bin" in blocks of 65536 bytes up to 100000 bytes.` Omit `up to 100000 bytes` to copy through EOF. The block size must be a whole number from 1 through 1048576; the optional limit is a nonnegative whole number (zero creates an empty file). Both paths are text. In a trusted local directory supporting hard links, a temporary file is closed before exclusive publication; an existing target, invalid size or transfer failure raises a file error. Compiled block copying is supported on POSIX hosts, not on Windows or WebAssembly; on those targets the operation raises a file error.
 
+The optional [extended filesystem library](filesystem-tools/README.md) uses the existing Python
+function ABI for slash-separated path joins, directory walks, metadata, copying, moving and atomic
+replacement in explicitly caller-owned POSIX directory slots. It does not change ordinary writes or
+the platform scope of the built-in file operations.
+
 
 ```text
 read the file "notes.txt" into notes.

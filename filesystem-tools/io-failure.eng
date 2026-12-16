@@ -1,0 +1,3 @@
+use "filesystem-functions.eng".
+
+try to say the filesystem result for "replace" in "workspace" with "incoming.bin" and "original.bin", and if that fails, say the error.

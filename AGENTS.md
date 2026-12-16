@@ -851,3 +851,8 @@ embedded Unicode fonts and copied text with an independent PDF reader.
 For Excel data use the optional [XLSX bridge](stdlib/EXCEL.md) with explicit
 cell kinds. Treat identifiers like 0012 and formula-looking text as text.
 Represent a blank by omitting the cell, not by writing zero.
+
+For extended directory and file operations, use the optional
+[filesystem library](filesystem-tools/README.md) in a dedicated caller-owned
+working directory. Its replacement guarantee covers stable caller-controlled
+slots and pre-publication failures; ordinary writes are not atomic replacements.
