@@ -244,7 +244,7 @@ typedef struct {
     sqlite3 *h;
     sqlite3_stmt *st;
     Buf *sql;
-    int count, slot;
+    int count, slot, bind_status;
     /* Candidate column names and rows stay private until SQLite commits.
      * Unchanged row JSON is borrowed. */
     char **items, **cols;
@@ -344,12 +344,13 @@ static void name_column(void *ctx, const char *key, J *v, const char *raw, size_
 static void bind_value(void *ctx, const char *key, J *v, const char *raw, size_t n) {
     Writing *w = ctx;
     if (same_column(key, "_id") || same_column(key, "_order")) return;
+    if (w->bind_status != SQLITE_OK) return;
     int at = ++w->slot;
-    if (v->type == J_STR) sqlite3_bind_text(w->st, at, v->s, -1, SQLITE_TRANSIENT);
-    else if (v->type == J_NUM && v->is_float) sqlite3_bind_double(w->st, at, v->d);
-    else if (v->type == J_NUM) sqlite3_bind_int64(w->st, at, v->i);
-    else if (v->type == J_NULL) sqlite3_bind_null(w->st, at);
-    else sqlite3_bind_blob(w->st, at, raw, (int)n, SQLITE_TRANSIENT); /* yes/no, a list, a thing: JSON */
+    if (v->type == J_STR) w->bind_status = sqlite3_bind_text(w->st, at, v->s, -1, SQLITE_TRANSIENT);
+    else if (v->type == J_NUM && v->is_float) w->bind_status = sqlite3_bind_double(w->st, at, v->d);
+    else if (v->type == J_NUM) w->bind_status = sqlite3_bind_int64(w->st, at, v->i);
+    else if (v->type == J_NULL) w->bind_status = sqlite3_bind_null(w->st, at);
+    else w->bind_status = sqlite3_bind_blob(w->st, at, raw, (int)n, SQLITE_TRANSIENT); /* JSON */
 }
 
 static void kept_step(Writing *w) {
@@ -370,7 +371,8 @@ static void update_row(Writing *w, int64_t id, const char *json) {
     if (sqlite3_prepare_v2(w->h, buf_take(&sql), -1, &w->st, NULL) != SQLITE_OK) writing_fail(w);
     w->slot = 0;
     members(json, bind_value, w);
-    sqlite3_bind_int64(w->st, w->slot + 1, id);
+    /* Let members release its parse temporaries before rolling back. */
+    if (w->bind_status != SQLITE_OK || sqlite3_bind_int64(w->st, w->slot + 1, id) != SQLITE_OK) writing_fail(w);
     kept_step(w);
 }
 
@@ -385,9 +387,10 @@ static int64_t insert_row(Writing *w, double order, const char *json) {
     for (int i = 1; i < w->count; i++) buf_puts(&sql, ", ?");
     buf_puts(&sql, ")");
     if (sqlite3_prepare_v2(w->h, buf_take(&sql), -1, &w->st, NULL) != SQLITE_OK) writing_fail(w);
-    sqlite3_bind_double(w->st, 1, order);
+    if (sqlite3_bind_double(w->st, 1, order) != SQLITE_OK) writing_fail(w);
     w->slot = 1;
     members(json, bind_value, w);
+    if (w->bind_status != SQLITE_OK) writing_fail(w);
     kept_step(w);
     return (int64_t)sqlite3_last_insert_rowid(w->h);
 }
@@ -398,7 +401,7 @@ static void delete_row(Writing *w, int64_t id) {
     quoted(&sql, w->k->table);
     buf_puts(&sql, " WHERE _id = ?");
     if (sqlite3_prepare_v2(w->h, buf_take(&sql), -1, &w->st, NULL) != SQLITE_OK) writing_fail(w);
-    sqlite3_bind_int64(w->st, 1, id);
+    if (sqlite3_bind_int64(w->st, 1, id) != SQLITE_OK) writing_fail(w);
     kept_step(w);
 }
 

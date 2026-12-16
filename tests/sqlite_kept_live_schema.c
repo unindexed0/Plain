@@ -14,6 +14,11 @@ static void sql(sqlite3 *db, const char *text) {
     assert(rc == SQLITE_DONE);
     sqlite3_finalize(s);
 }
+static int (*real_bind_text)(sqlite3_stmt *, int, const char *, int, void (*)(void *));
+static int reject_silver(sqlite3_stmt *stmt, int index, const char *value, int size, void (*destroy)(void *)) {
+    if (!strcmp(value, "silver")) return real_bind_text(stmt, 1000, value, size, destroy);
+    return real_bind_text(stmt, index, value, size, destroy);
+}
 static int (*real_open)(const char *, sqlite3 **);
 static int capped_open(const char *path, sqlite3 **db) {
     int rc = real_open(path, db);
@@ -49,6 +54,17 @@ int main(int argc, char **argv) {
     assert(sqlite3_step(s)==SQLITE_DONE); sqlite3_finalize(s);
     Kept *k=kept_of(file,"items"); assert(k->n==1 && k->rows[0].id==7 && !strstr(k->rows[0].json,"tier"));
     sql(db, "DROP TRIGGER stop_update");
+    real_bind_text = pl_sqlite.bind_text;
+    pl_sqlite.bind_text = reject_silver;
+    if (!setjmp(*(jmp_buf *)pl_try_push())) {
+        pl_db_keep(file, "items", change);
+        return 5;
+    }
+    pl_sqlite.bind_text = real_bind_text;
+    assert(!strcmp(pl_error_kind(), "database"));
+    assert(sqlite3_prepare_v2(db, "SELECT note FROM items", -1, &s, NULL) != SQLITE_OK);
+    sqlite3_finalize(s);
+    assert(k->n == 1 && k->rows[0].id == 7 && !strstr(k->rows[0].json, "silver"));
     assert(!pl_db_keep(file, "items", change));
     assert(!pl_db_keep(file, "items", change));
     assert(sqlite3_prepare_v2(db, "SELECT _id,name,tier,note FROM items", -1, &s, NULL) == SQLITE_OK);
