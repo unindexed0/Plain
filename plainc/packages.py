@@ -127,11 +127,15 @@ def locked_address(root, main, target, line, file):
     """The address plain.lock recorded for a named package."""
     name, _, wanted = target[len("package:"):].partition("@")
     entry = read_lock(root, "names").get(name)
-    if not entry or not fits_version(entry.get("version", "0"), wanted):
+    if not isinstance(entry, dict):
+        entry = {}
+    version = entry.get("version", "0")
+    url = entry.get("url")
+    if not isinstance(url, str) or not isinstance(version, str) or not is_version(version) or not fits_version(version, wanted):
         need = f' version "{wanted}"' if wanted else ""
         raise EngError(f'The package "{name}"{need} is not in plain.lock yet. Run: plain get {os.path.basename(main)}',
                        line, file)
-    return entry["url"]
+    return url
 
 
 def reader_token(url, release=None):

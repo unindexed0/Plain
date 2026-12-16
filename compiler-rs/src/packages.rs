@@ -188,9 +188,9 @@ pub fn locked_address(root: &str, main: &str, target: &str, line: u32, file: &st
     let (name, wanted) = target["package:".len()..].split_once('@').unwrap_or((&target["package:".len()..], ""));
     let lock = lock_part(root);
     let entry = &lock["names"][name];
-    let version = entry["version"].as_str().unwrap_or("0");
-    match entry["url"].as_str() {
-        Some(url) if fits_version(version, wanted) => Ok(url.to_string()),
+    let version = entry.get("version").map_or(Some("0"), serde_json::Value::as_str);
+    match (entry["url"].as_str(), version) {
+        (Some(url), Some(version)) if is_version(version) && fits_version(version, wanted) => Ok(url.to_string()),
         _ => {
             let need = if wanted.is_empty() { String::new() } else { format!(" version \"{}\"", wanted) };
             Err(EngError::new(format!("The package \"{}\"{} is not in plain.lock yet. Run: plain get {}", name, need, basename(main)), line, file))
