@@ -867,3 +867,7 @@ the matching release symbol; writers must not keep or mutate borrowed input.
 
 For trusted Linux Python integrations, see [worker reuse and typed list batches](PYTHON-WORKER.md).
 Do not enable reuse for functions requiring per-call state reset or across separate trust domains.
+
+Build the [static registry catalog](registry/README.md#static-catalog) from
+the checked package index. Give each starter package an authored example
+and run the exact version-page snippet through the loopback install check.

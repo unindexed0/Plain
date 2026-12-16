@@ -1,0 +1,2 @@
+set origin to the point at 0 and 0.
+say the distance from origin to (the point at 3 and 4).

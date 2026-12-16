@@ -913,6 +913,9 @@ use the package "colours".
 - Versions are numbers with dots. `version "1.2"` takes the newest `1.2.x`, `version "1"` the newest `1.x`, and no version the newest of all. `plain get` chooses, checks that the file has the SHA-256 the registry lists, downloads it with what it uses (7.1), and records the choice under `names` in `plain.lock`. Compiling reads only `plain.lock`: `The package "geometry" version "1.2" is not in plain.lock yet. Run: plain get program.eng`. Two different versions of one package in one program are an error.
 - `plain search WORD` lists the packages whose name or description has the word, with their newest version.
 - The default registry is the folder `registry/` of the language's repository, with the starter packages `stats`, `geometry`, `validate`, `csv`, `calendar` and `collections` (`registry/README.md`).
+- `python3 tools/registry_catalog.py NEW_DIRECTORY` builds a portable
+  [static starter-package catalog](registry/README.md#static-catalog). Its
+  version pages have exact-version examples and links to the license texts.
 - Publishing is a change to the index: put the file online (for example in a Git repository, at an address with the version in it) and run `plain publish geometry.eng --name geometry --version 1.2.0 --url https://…/geometry.eng`, which prints the entry with its SHA-256 to add to the index.
 
 ## 8. Comparisons

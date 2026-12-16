@@ -34,3 +34,7 @@ The server is `tools/playground.py` (Python 3, no packages). The machine needs w
 needs: clang, lld and wasi-libc (`apt install clang lld wasi-libc`), and the time zone files (`tzdata`). Put it
 behind a reverse proxy for HTTPS (nginx, Caddy). It has been run and tested on Linux, in a container, and with
 Chromium; it is not online anywhere yet.
+
+
+The starter-package catalog is a separate static build, with no playground or
+server dependency. See [registry catalog instructions](../registry/README.md#static-catalog).

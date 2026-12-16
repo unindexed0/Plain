@@ -1,0 +1,4 @@
+set unique to a new whole_set with entries an empty list.
+enroll 3 in unique.
+enroll 3 in unique.
+say the cardinality of unique.

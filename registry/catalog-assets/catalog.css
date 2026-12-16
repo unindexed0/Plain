@@ -1,0 +1,12 @@
+:root { color-scheme: light dark; font: 17px/1.55 system-ui, sans-serif; }
+body { margin: 0; padding: 1rem 1.25rem; }
+main, header { max-width: 52rem; margin: auto; }
+header { padding-bottom: .85rem; border-bottom: 1px solid GrayText; }
+section { padding: .8rem 1rem; margin: 1rem 0; border: 1px solid GrayText; border-radius: .55rem; }
+section h2 { margin: 0; }
+label { display: block; }
+input { font: inherit; width: min(100%, 25rem); box-sizing: border-box; }
+:focus-visible { outline: 2px solid Highlight; outline-offset: 3px; }
+pre { overflow: auto; border: 1px solid GrayText; border-radius: .45rem; padding: .8rem; }
+.digest { overflow-wrap: anywhere; }
+[hidden] { display: none !important; }

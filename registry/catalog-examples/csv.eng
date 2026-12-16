@@ -1,0 +1,2 @@
+set line to "country,city".
+say the fields of line.

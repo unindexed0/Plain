@@ -75,3 +75,35 @@ Removing a value from an empty queue, stack or heap raises a
 `collection` error without mutation. Set lookup is linear; removing the
 head of a queue may shift the list. Heap repair compares only ancestors
 or descendants along one path.
+
+## Static catalog
+
+Build the catalog to a new local directory:
+
+```sh
+python3 tools/registry_catalog.py /tmp/plain-catalog
+python3 -m http.server --bind 127.0.0.1 --directory /tmp/plain-catalog 8000
+```
+
+Open `http://127.0.0.1:8000/` to search names and descriptions. Without
+JavaScript, all packages and versions are still listed. Pages and assets
+use relative links, so the whole directory can also sit under a static
+host's subdirectory. The builder itself does not contact or publish to a
+server. It checks every starter source against the unchanged registry
+index and copies the repository's MIT and Apache 2.0 license texts for
+these repository-owned packages.
+
+Every version page pins its import to that version. The authored body
+comes from `catalog-examples/<package>.eng`, or from the optional
+`catalog-examples/<package>-<version>.eng` override. The displayed and
+downloadable examples contain identical source. Run `plain get example.eng`
+and `plain check example.eng` from the downloaded example's directory.
+
+For offline loopback installation tests, start the local server on a known
+port and generate a separate new output with
+`--loopback-origin http://127.0.0.1:<port>`. The generated `index.json`
+then points to the bundled sources on that server. Set `PLAIN_REGISTRY`
+to that server's `/index.json` before calling `plain get`. Do not deploy
+the loopback index. The default build keeps the official index intact.
+Run `python3 tools/check_registry_catalog.py --chromium /path/to/chromium`
+with the built Rust compiler for the offline browser and install checks.
