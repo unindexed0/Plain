@@ -751,19 +751,61 @@
     var form = picker.closest("form"), token = form && form.querySelector('input[name="_csrf"]');
     if (!token || !select || !out) return;
     button.setAttribute("aria-disabled", "true");
-    var selected = select.value;
-    var data = new URLSearchParams({key: picker.dataset.keyedPicker, value: selected});
-    fetch("/__plain_picker/" + picker.dataset.pickerEvent, {method: "POST", credentials: "same-origin", redirect: "error",
-      headers: {"X-Plain-CSRF": token.value}, body: data}).then(function (reply) {
-      if (reply.ok) {
-        picker.dataset.pickerCommitted = selected;
+    var selected = select.value, key = picker.dataset.keyedPicker;
+    var display = picker.querySelector("[data-picker-display]");
+    var confirmed = display ? display.textContent : "";
+    if (display) {
+      picker.setAttribute("data-picker-pending", "");
+      display.textContent = selected;
+      out.textContent = "Saving\u2026";
+    }
+    var data = new URLSearchParams({key: key, value: selected});
+    var restore = function (reason) {
+      if (!picker.isConnected) return;
+      if (display) {
+        display.textContent = confirmed;
+        if (select.value == selected) select.value = confirmed;
         pickerDraft(picker, select);
       }
-      out.textContent = reply.ok ? "Choice saved." : "Choice not saved.";
+      out.textContent = reason;
+    };
+    fetch("/__plain_picker/" + picker.dataset.pickerEvent, {method: "POST", credentials: "same-origin", redirect: "error",
+      headers: {"X-Plain-CSRF": token.value}, body: data}).then(async function (reply) {
+      if (!picker.isConnected) return;
+      if (!display) {
+        if (reply.ok) {
+          picker.dataset.pickerCommitted = selected;
+          pickerDraft(picker, select);
+        }
+        out.textContent = reply.ok ? "Choice saved." : "Choice not saved.";
+        return;
+      }
+      var answer = (reply.headers.get("Content-Type") || "").startsWith("application/json") ? await reply.json() : null;
+      if (!picker.isConnected) return;
+      var valid = answer && answer.reference === key && typeof answer.confirmed === "string" &&
+        Array.from(select.options).some(function (option) { return option.value === answer.confirmed; });
+      if (!reply.ok) {
+        if (reply.status == 409 && valid) {
+          confirmed = answer.confirmed;
+          picker.dataset.pickerCommitted = confirmed;
+        }
+        var reason = answer && answer.reference === key && typeof answer.reason === "string" ? answer.reason.trim().slice(0, 240) : "";
+        restore(reason || "Choice not saved.");
+        return;
+      }
+      if (!valid) {
+        throw new Error("Cannot reconcile picker.");
+      }
+      picker.dataset.pickerCommitted = answer.confirmed;
+      display.textContent = answer.confirmed;
+      if (select.value == selected) select.value = answer.confirmed;
+      pickerDraft(picker, select);
+      out.textContent = "Choice saved.";
     }).catch(function () {
-      out.textContent = "Choice not saved.";
+      restore(display ? "Could not confirm the choice. Reload to check the server." : "Choice not saved.");
     }).finally(function () {
       button.removeAttribute("aria-disabled");
+      picker.removeAttribute("data-picker-pending");
     });
   });
   var pressed = null;
@@ -796,7 +838,7 @@
   var behind = false, typed = false;
   var busy = function () {
     var a = document.activeElement;
-    return reorderDraft || reorderPending || typed || document.body.hasAttribute("aria-busy") || document.querySelector("dialog[open], [data-picker-dirty]") ||
+    return reorderDraft || reorderPending || typed || document.body.hasAttribute("aria-busy") || document.querySelector("dialog[open], [data-picker-dirty], [data-picker-pending]") ||
       (a && a.closest && a.closest("[data-keyed-picker]")) ||
       (a && a.closest && a.closest("main") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
   };

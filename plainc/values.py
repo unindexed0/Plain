@@ -1931,7 +1931,9 @@ def app_piece(kind, parts, csrf="", nonce="", visitor_zone=False):
                 f'<small class="problem" id="m-{e(name)}" aria-live="polite">{e(problem)}</small>')
     if kind == "keyedpicker":
         key, selected, label, event, *options = parts
-        return (f'<div data-keyed-picker="{e(key)}" data-picker-event="{e(event)}"><label>{e(label)} {e(key)}<select>'
+        optimistic = event.startswith("optimistic-") and os.environ.get("PLAIN_EXPERIMENTAL_OPTIMISTIC_PICKER") == "1"
+        current = f'<p>Current: <strong data-picker-display>{e(selected)}</strong></p>' if optimistic else ""
+        return (f'<div data-keyed-picker="{e(key)}" data-picker-event="{e(event)}">{current}<label>{e(label)} {e(key)}<select>'
                 + "".join(f'<option{" selected" if selected == v else ""} value="{e(v)}">{e(v)}</option>' for v in options)
                 + '</select></label><button type="button" data-picker-save>Save choice</button>'
                   '<output aria-live="polite"></output></div>')

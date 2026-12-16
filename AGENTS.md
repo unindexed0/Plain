@@ -804,3 +804,5 @@ For a sortable record list use `show a roster of their shards with the columns n
 For reorderable cards, use the documented one-board stylesheet contract and an authored
 CSRF-protected move rule. Check revision, source key, bounds and authority; keep persistence
 in application state. See `examples/apps/reorder/board.eng`.
+
+For [optimistic keyed choices](OPTIMISTIC-PICKER.md), keep one pending save per instance; reconcile real server responses without replacing an adjacent draft or moving focus.

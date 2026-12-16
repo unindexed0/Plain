@@ -1,0 +1,52 @@
+Note: Optional Dispatch demo overlay. Compose with tools/make_optimistic_dispatch.py.
+a decision has a reference, a confirmed and a reason.
+only someone whose role is "dispatcher" can open the "Quick assignment" screen.
+
+to show a quick courier row for a delivery
+  if the zone of delivery is "Central"
+    show a keyedpicker the reference of delivery, the courier of delivery, "Courier for", "optimistic-assign", "Unassigned", "Amara Ellis", "Eli Novak".
+  otherwise, if the zone of delivery is "North"
+    show a keyedpicker the reference of delivery, the courier of delivery, "Courier for", "optimistic-assign", "Unassigned", "Jules Reyes", "Nina Park".
+  otherwise
+    show a keyedpicker the reference of delivery, the courier of delivery, "Courier for", "optimistic-assign", "Unassigned", "Samir Diaz", "Tessa Malik".
+  that's all.
+that's all.
+
+on the "Quick assignment" screen
+  show a heading "Quick assignment".
+  show a link "Back to board" to the "Board" screen.
+  for every delivery in the deliveries where the status of delivery is "Unassigned" or the status of delivery is "Assigned"
+    show a quick courier row for delivery.
+  that's all.
+that's all.
+
+when someone posts to "/__plain_picker/optimistic-assign"
+  set reference to the form field "key".
+  set selected to the form field "value".
+  set who to every account in the accounts where the email of account is their email and the role of account is "dispatcher".
+  if who is empty or the setting "PLAIN_EXPERIMENTAL_OPTIMISTIC_PICKER" is not "1"
+    reply with status 403.
+    reply (a new decision with reference reference, confirmed "" and reason "Dispatcher permission is needed.") as json.
+  otherwise
+    set rows to every item in the deliveries where the reference of item is reference.
+    if the number of items in rows is not 1
+      reply with status 404.
+      reply (a new decision with reference reference, confirmed "" and reason "This delivery is unavailable.") as json.
+    otherwise
+      for every delivery in rows
+        set matches to every candidate in drivers where the name of candidate is selected and the zone of candidate is the zone of delivery.
+        if the status of delivery is not "Unassigned"
+          reply with status 409.
+          reply (a new decision with reference reference, confirmed the courier of delivery and reason "This delivery is already assigned.") as json.
+        otherwise, if matches is empty
+          reply with status 409.
+          reply (a new decision with reference reference, confirmed the courier of delivery and reason "The courier must cover this zone.") as json.
+        otherwise
+          set the courier of delivery to selected.
+          set the status of delivery to "Assigned".
+          reply (a new decision with reference reference, confirmed selected and reason "") as json.
+        that's all.
+      that's all.
+    that's all.
+  that's all.
+that's all.
