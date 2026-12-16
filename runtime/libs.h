@@ -25,7 +25,12 @@ static int pl_load_functions(const char *const *libraries, const char *const *na
     if (!h) return 0;
     for (int i = 0; names[i]; i++) {
         slots[i] = dlsym(h, names[i]);
-        if (!slots[i]) return 0;
+        if (!slots[i]) {
+            /* A failed lookup must not retain the library or leave pointers into it. */
+            for (int j = 0; j < i; j++) slots[j] = NULL;
+            dlclose(h);
+            return 0;
+        }
     }
     return 1;
 }
