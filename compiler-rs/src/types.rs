@@ -292,6 +292,7 @@ pub struct Checker {
     func: Option<Sig>,
     in_handler: bool,
     site: bool,
+    socket_console: bool,
     has_buffers: bool,
     in_job: bool, // every 5 minutes, …: no visitor, no request
     loops: u32,
@@ -356,6 +357,7 @@ impl Checker {
             func: None,
             in_handler: false,
             site: true,
+            socket_console: true,
             has_buffers: false,
             in_job: false,
             loops: 0,
@@ -1962,6 +1964,19 @@ impl Checker {
                     self.eq(t, &want, m("A binary field needs a byte buffer, whole-number width and position, byte order and a matching value."))?;
                 }
                 Ok(if n.starts_with("buffer_read_") { value } else { buf })
+            }
+
+            _ if n.starts_with("sock_") => {
+                if !self.socket_console || !cfg!(target_os = "linux") {
+                    return self.fail("Loopback sockets need a Linux console program.");
+                }
+                self.has_buffers = true;
+                for (i, t) in ts.iter().enumerate() {
+                    let bytes = matches!((n, i), ("sock_send", 1) | ("sock_datagram", 2));
+                    let expected = if bytes { mk("ByteBuffer", vec![]) } else { int() };
+                    self.eq(t, &expected, m(if bytes { "Socket send needs a byte buffer." } else { "Socket argument must be a whole number." }))?;
+                }
+                Ok(if n == "sock_receive" { mk("ByteBuffer", vec![]) } else { int() })
             }
             "buffer_new" | "buffer_get" | "buffer_slice" | "buffer_set" => {
                 self.has_buffers = true;
@@ -3577,6 +3592,9 @@ fn check_buffers(prog: &[S], c: &Checker) -> Res<()> {
                 if matches!(n.as_str(), "buffer_get" | "buffer_set" | "buffer_slice" | "buffer_read_int" | "buffer_read_float" | "buffer_write_int" | "buffer_write_float" | "graph_copy" | "graph_snapshot") {
                     allowed.insert(args[0].id);
                 }
+                if matches!(n.as_str(), "sock_send" | "sock_datagram") {
+                    allowed.insert(args[if n == "sock_send" { 1 } else { 2 }].id);
+                }
             }
         }
         for x in nodes {
@@ -3713,6 +3731,7 @@ fn check_with_recipes(prog: &mut Vec<S>, funcs: &Funcs, replay: Option<RecipeRep
         c.contracts.insert(name.clone(), declaration.clone());
     }
     c.site = prog.iter().any(|s| crate::parser::is_web_rule(s));
+    c.socket_console = !prog.iter().any(|s| matches!(s.k, St::Handler { .. }));
     let setup: Vec<S> = prog.iter().filter(|s| !matches!(s.k, St::Handler { .. } | St::FuncDef(_))).cloned().collect();
     c.block(&setup)?;
     let defs: Vec<S> = prog.iter().filter(|s| matches!(s.k, St::FuncDef(_))).cloned().collect();

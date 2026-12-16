@@ -1,0 +1,33 @@
+set datalist to the arguments.
+set tcpport to item 1 of datalist as a number.
+set udpport to item 2 of datalist as a number.
+set payload to a byte buffer of size 3.
+set byte 1 of payload to 7.
+set byte 3 of payload to 255.
+
+set connection to socket connect tcpport, 1000.
+set sent to socket send connection, payload, 1000.
+set response to socket receive connection, 3, 1000.
+set bfirst to byte 1 of response.
+set bsecond to byte 2 of response.
+set bthird to byte 3 of response.
+say bfirst and then bsecond and then bthird.
+say "waiting tcp".
+try to set early to socket receive connection, 1, 120, and if that fails, say the error kind and then the error.
+set closed to socket close connection.
+
+set datagrams to socket udp 0.
+set sent to socket datagram datagrams, udpport, payload, 1000.
+set replydata to socket receive datagrams, 3, 1000.
+set bfirst to byte 1 of replydata.
+set bsecond to byte 2 of replydata.
+set bthird to byte 3 of replydata.
+say bfirst and then bsecond and then bthird.
+say "waiting udp".
+try to set missing to socket receive datagrams, 3, 150, and if that fails, say the error kind and then the error.
+set localport to socket port datagrams.
+set closed to socket close datagrams.
+try to say socket port datagrams, and if that fails, say the error kind and then the error.
+set reused to socket udp localport.
+set closed to socket close reused.
+say "port reused".

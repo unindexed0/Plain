@@ -1781,6 +1781,17 @@ class Parser:
                     for i in self.expr_full(toks[4:5]):
                         args = [self.make_var(toks[6].value), width, i, Text(toks[7].value)]
                         res += [Builtin(name, args)] if read else [Builtin(name, args + [v]) for v in self.expr_full(toks[9:])]
+
+        if (n >= 3 and os.environ.get("PLAIN_EXPERIMENTAL_SOCKETS") == "1"
+                and is_word(toks[0], "socket")):
+            op = toks[1].value
+            arity = {"listen": 1, "connect": 2, "accept": 2, "udp": 1, "port": 1,
+                     "peer": 1, "close": 1, "send": 3, "datagram": 4, "receive": 3}.get(op)
+            if arity:
+                chunks = split_top(toks[2:], ("COMMA",))
+                if len(chunks) != arity:
+                    self.err(f"Socket {op} needs {arity} arguments.")
+                return [Builtin("sock_" + op, [self.one_expr(chunk, "the socket argument") for chunk in chunks])]
         # Contextual phrases: byte, bytes and buffer remain ordinary names.
         if n >= 5 and all(is_word(t, w) for t, w in zip(toks, ("byte", "buffer", "of", "size"))):
             res += [Builtin("buffer_new", [size]) for size in self.expr_full(toks[4:])]

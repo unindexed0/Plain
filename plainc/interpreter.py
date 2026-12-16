@@ -594,6 +594,16 @@ class Interpreter:
         site = (self.file, self.line) if n == "db_query" and self.slow_query_ns is not None else None
         args = [self.ev(a) for a in e.args]
         a = args[0] if args else None
+        if n.startswith("sock_"):
+            if not sys.platform.startswith("linux") or self.ctx.get("request_path") or self.ctx.get("method"):
+                self.fail_as("socket", "Loopback sockets need a Linux console program.")
+            from .socket_loopback import LoopSockets, SocketFault
+            if not hasattr(self, "loop_sockets"):
+                self.loop_sockets = LoopSockets()
+            try:
+                return getattr(self.loop_sockets, n[5:])(*args)
+            except SocketFault as error:
+                self.fail_as("socket", str(error))
         if n == "buffer_new":
             if not 0 <= a <= 1048576:
                 self.fail_as("buffer", "A byte buffer size must be from 0 to 1048576.")

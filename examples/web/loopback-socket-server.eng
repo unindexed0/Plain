@@ -1,0 +1,28 @@
+set listener to socket listen 0.
+set datagrams to socket udp 0.
+say socket port listener.
+say socket port datagrams.
+
+set connection to socket accept listener, 8000.
+set payload to socket receive connection, 3, 1000.
+set bfirst to byte 1 of payload.
+set bsecond to byte 2 of payload.
+set bthird to byte 3 of payload.
+say bfirst and then bsecond and then bthird.
+set firstpart to bytes 1 to 1 of payload.
+set lastpart to bytes 2 to 3 of payload.
+set sent to socket send connection, firstpart, 1000.
+wait 40 milliseconds.
+set sent to socket send connection, lastpart, 1000.
+wait 400 milliseconds.
+set closed to socket close connection.
+set closed to socket close listener.
+
+set packet to socket receive datagrams, 3, 6000.
+set bfirst to byte 1 of packet.
+set bsecond to byte 2 of packet.
+set bthird to byte 3 of packet.
+say bfirst and then bsecond and then bthird.
+set peer to socket peer datagrams.
+set echoed to socket datagram datagrams, peer, packet, 1000.
+set closed to socket close datagrams.

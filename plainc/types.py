@@ -10,6 +10,8 @@ decimal it is Float, and whole numbers stored in it are converted. That is the
 only automatic conversion.
 """
 
+import sys
+
 from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Concat, Continue, Dec, CopyFile, DeleteFile,
                    EmptyMap, Exit, ForEach, ForRange, FuncDef, Handler, If, Index, IsNum, ListLit, Logic, Lookup,
                    Msg, MsgNum, Name, Num, OneOf, Persist, Print, Random, RandomItem, RemoveAt, RemoveKey,
@@ -358,6 +360,7 @@ class Checker:
         self.func = None
         self.in_handler = False
         self.site = True
+        self.socket_console = True
         self.has_buffers = False
         self.in_job = False       # every 5 minutes, …: no visitor, no request
         self.loops = 0
@@ -1040,6 +1043,15 @@ class Checker:
             for t, want in zip(ts, [BUFFER, INT, INT, TEXT, value]):
                 self.eq(t, want, "A binary field needs a byte buffer, whole-number width and position, byte order and a matching value.")
             return value if n.startswith("buffer_read_") else BUFFER
+
+        if n.startswith("sock_"):
+            if not self.socket_console or not sys.platform.startswith("linux"):
+                self.fail("Loopback sockets need a Linux console program.")
+            self.has_buffers = True
+            for i, arg in enumerate(ts):
+                want = BUFFER if (n, i) in (("sock_send", 1), ("sock_datagram", 2)) else INT
+                self.eq(arg, want, "Socket send needs a byte buffer." if want == BUFFER else "Socket argument must be a whole number.")
+            return BUFFER if n == "sock_receive" else INT
         if n in ("buffer_new", "buffer_get", "buffer_slice", "buffer_set"):
             self.has_buffers = True
             for i, t in enumerate(ts):
@@ -1947,6 +1959,8 @@ def check_buffers(prog):
         for x in nodes:
             if isinstance(x, Builtin) and x.name in ("buffer_get", "buffer_set", "buffer_slice", "buffer_read_int", "buffer_read_float", "buffer_write_int", "buffer_write_float", "graph_copy", "graph_snapshot"):
                 allowed.add(id(x.args[0]))
+            if isinstance(x, Builtin) and x.name in ("sock_send", "sock_datagram"):
+                allowed.add(id(x.args[1 if x.name == "sock_send" else 2]))
         if storage or any(id(x) not in allowed or not isinstance(x, (Var, Builtin)) for x in buffers):
             raise EngError("Keep byte buffers in standalone names without persistence. Read individual bytes instead.",
                            s.line, s.file)
@@ -2028,6 +2042,7 @@ def check(prog, funcs, *, _checker=Checker):
     c = _checker(funcs, generic)
     for name, (_, result) in funcs.contracts.items():
         c.ret[name] = {"number": INT, "decimal": FLOAT, "text": TEXT}[result]
+    c.socket_console = not any(isinstance(s, Handler) for s in prog)
     c.site = any(isinstance(s, Handler) and isinstance(s.cond, Builtin) and s.cond.name == "web_is" for s in prog)
     setup = [s for s in prog if not isinstance(s, (Handler, FuncDef))]
     c.block(setup)

@@ -1,3 +1,6 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 /* Lists: 1-based positions, as in everyday speech. */
 #include <stdlib.h>
 #include <float.h>
@@ -346,3 +349,5 @@ ByteBuffer *pl_buffer_write_float(const ByteBuffer *b, int64_t width, int64_t po
     } else memcpy(&bits, &val, sizeof bits);
     return binary_store(b, width, pos, little, bits);
 }
+
+#include "socket_loopback.h"

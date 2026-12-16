@@ -856,3 +856,7 @@ For extended directory and file operations, use the optional
 [filesystem library](filesystem-tools/README.md) in a dedicated caller-owned
 working directory. Its replacement guarantee covers stable caller-controlled
 slots and pre-publication failures; ordinary writes are not atomic replacements.
+
+For [typed loopback sockets](LOOPBACK-SOCKETS.md), keep addresses local, distinguish
+byte buffers from text, use one bounded deadline per operation, and verify explicit
+close and port reuse.

@@ -871,6 +871,13 @@ class Gen:
             name = "pl_" + n
             self.cdecls[name] = f"declare {llt(t)} @{name}(" + ", ".join(llt(tp) for tp in ts) + ")"
             return self.call(llt(t), name, ", ".join(f"{llt(tp)} {v}" for tp, v in zip(ts, vs)))
+
+        if n.startswith("sock_"):
+            if not sys.platform.startswith("linux") or is_web(self.prog) or is_bot(self.prog):
+                raise EngError("Loopback sockets need a Linux console program.", 0, self.file)
+            fn = "pl_" + n
+            self.cdecls[fn] = f"declare {llt(t)} @{fn}({', '.join(llt(tp) for tp in ts)})"
+            return self.call(llt(t), fn, ", ".join(f"{llt(tp)} {v}" for tp, v in zip(ts, vs)))
         if n in ("buffer_new", "buffer_get", "buffer_set", "buffer_slice"):
             actual = ", ".join(f"{llt(tp)} {v}" for tp, v in zip(ts, vs))
             return self.call(llt(t), "pl_" + n, actual)
@@ -2298,7 +2305,7 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
 
 
 # What a program can't do on other platforms: (a call that shows it, what it does)
-PLATFORM_LIMITS = [("call ptr @pl_fetch", "fetch pages from the network"), ("call ptr @pl_post", "send to the network"),
+PLATFORM_LIMITS = [("call i64 @pl_sock_", "use loopback sockets"), ("call ptr @pl_sock_", "use loopback sockets"), ("call ptr @pl_fetch", "fetch pages from the network"), ("call ptr @pl_post", "send to the network"),
                    ("call void @pl_email(", "send email"),
                    ("call void @pl_web_serve(", "serve a site"), ("call i32 @pl_bot_next(", "answer messages"),
                    ("call ptr @pl_db_page(", "use a database"), ("call ptr @pl_db_query_at(", "use a database"), ("call ptr @pl_db_rows(", "use a database"),

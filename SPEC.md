@@ -537,6 +537,12 @@ short field, out-of-bounds position or unrepresentable value raises `buffer`
 without replacing the destination. A short field reports the starting
 position and required width. The standalone buffer restrictions still apply.
 
+### 5.5.4 Typed loopback sockets (preview)
+
+Linux console programs can use the opt-in [loopback socket operations](LOOPBACK-SOCKETS.md)
+to exchange byte buffers over TCP and UDP at bounded deadlines. Close handles explicitly.
+No ordinary 2026 syntax or off-host networking changes.
+
 ### 5.6 Tables
 
 ```text
