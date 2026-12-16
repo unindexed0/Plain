@@ -35,6 +35,8 @@ class ObjectCache(unittest.TestCase):
             cache.mkdir(mode=0o700)
             clang = base / "clang"
             clang.write_bytes(b"compiler binary v1")
+            alias = base / "alias-clang"
+            alias.symlink_to(clang)
             runtime = base / "runtime.o"
             runtime.write_bytes(b"runtime object v1")
             compiled = []
@@ -58,9 +60,9 @@ class ObjectCache(unittest.TestCase):
             flags = (["-O0"], ["-O0"], [])
             relink = (["-O0"], ["-O0"], ["-fuse-ld=lld"])
             with patch.dict(os.environ, {"PLAIN_OBJECT_CACHE": str(cache)}), \
-                    patch.object(object_cache.shutil, "which", return_value=str(clang)), \
+                    patch.object(object_cache.shutil, "which", return_value=str(clang)) as which, \
                     patch.object(object_cache.subprocess, "check_output", return_value=b"version 1") as version, \
-                    patch.object(object_cache.subprocess, "run", side_effect=generate):
+                    patch.object(object_cache.subprocess, "run", side_effect=generate) as compile_call:
                 stage(s1, flags, 1)
                 stage(s1, flags, 1)
                 stage(s2, flags, 2)
@@ -73,6 +75,18 @@ class ObjectCache(unittest.TestCase):
                 clang.write_bytes(b"compiler binary v2")
                 stage(s2, relink, 6)
                 stage(s2, relink, 6)
+                which.return_value = str(alias)
+                stage(s2, relink, 7)
+                version.assert_called_with([alias, "--version"], timeout=5)
+                self.assertEqual(compile_call.call_args.args[0][0], alias)
+                stage(s2, relink, 7)
+                which.return_value = str(clang)
+                with tempfile.TemporaryDirectory(dir=base) as build:
+                    ll = Path(build) / "out.ll"
+                    ll.write_bytes(b"identical LLVM IR")
+                    out = Path(object_cache.application_input(ll, s2, "debug", relink, [runtime]))
+                    self.assertEqual(out.read_bytes(), compiled[-2])
+                    self.assertEqual(len(compiled), 7)
 
     def test_publish_failure_keeps_completed_private_object(self):
         data = b"BC\xc0\xde" + bytes(24)

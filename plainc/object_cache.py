@@ -78,10 +78,14 @@ def application_input(ll, sources, profile, flags, objs):
         root = private_root()
         if root is None or not sources:
             return ll
-        cc = Path(shutil.which("clang") or "").resolve(strict=True)
+        selected = shutil.which("clang")
+        if selected is None:
+            return ll
+        cc = Path(selected).absolute()
+        canonical = cc.resolve(strict=True)
         version = subprocess.check_output([cc, "--version"], timeout=5)
         here = Path(__file__).parent
-        parts = ["plain-py-object-v1", sys.version, platform.machine(), sys.platform, cc, cc.read_bytes(), version,
+        parts = ["plain-py-object-v1", sys.version, platform.machine(), sys.platform, cc, canonical, canonical.read_bytes(), version,
                  profile or "default", repr(flags), repr(sources), Path(ll).read_bytes()]
         parts.extend(p.read_bytes() for p in sorted(here.glob("*.py")))
         parts.extend(Path(p).read_bytes() for p in objs)
@@ -95,7 +99,7 @@ def application_input(ll, sources, profile, flags, objs):
             print("application object cache: hit", file=sys.stderr)
         else:
             print("application object cache: miss", file=sys.stderr)
-            subprocess.run(["clang", *flags[0], "-Wno-override-module", "-c", ll, "-o", stage], check=True)
+            subprocess.run([cc, *flags[0], "-Wno-override-module", "-c", ll, "-o", stage], check=True)
             built = stage.read_bytes()
             try:
                 publish(entry, key, built)

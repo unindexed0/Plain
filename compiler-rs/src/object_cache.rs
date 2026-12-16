@@ -61,6 +61,8 @@ pub fn application_input(ll: &Path, salt: &str, app: &[&str], objs: &[PathBuf]) 
     let root = private_root(uid)?;
     let cc = std::env::split_paths(&std::env::var_os("PATH")?).map(|p| p.join("clang"))
         .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0))?;
+    let cc = if cc.is_absolute() { cc } else { std::env::current_dir().ok()?.join(cc) };
+    let canonical = cc.canonicalize().ok()?;
     let version = Command::new(&cc).arg("--version").output().ok()?;
     if !version.status.success() {
         return None;
@@ -68,7 +70,7 @@ pub fn application_input(ll: &Path, salt: &str, app: &[&str], objs: &[PathBuf]) 
     let mut parts = vec![
         "plain-rs-object-v1".to_owned(), env!("CARGO_PKG_VERSION").to_owned(),
         std::env::consts::ARCH.to_owned(), std::env::consts::OS.to_owned(),
-        cc.canonicalize().ok()?.to_str()?.to_owned(), sha256(&fs::read(cc).ok()?), sha256(&version.stdout),
+        cc.to_str()?.to_owned(), canonical.to_str()?.to_owned(), sha256(&fs::read(canonical).ok()?), sha256(&version.stdout),
         sha256(include_bytes!("llvm.rs")), sha256(include_bytes!("object_cache.rs")), sha256(salt.as_bytes()),
         sha256(&fs::read(ll).ok()?),
     ];
@@ -84,7 +86,7 @@ pub fn application_input(ll: &Path, salt: &str, app: &[&str], objs: &[PathBuf]) 
         eprintln!("application object cache: hit");
     } else {
         eprintln!("application object cache: miss");
-        if !Command::new("clang").args(app).args(["-Wno-override-module", "-c"]).arg(ll)
+        if !Command::new(&cc).args(app).args(["-Wno-override-module", "-c"]).arg(ll)
             .arg("-o").arg(&stage).status().ok()?.success() {
             return None;
         }
