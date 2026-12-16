@@ -232,6 +232,8 @@ class Interpreter:
         self.out = out
         self.files_dir = None     # serve the files in the folder "public"
         self.database_paths = {}
+        from .query_trace import threshold
+        self.slow_query_ns = threshold()
         self.operations = None
         self.inp = inp
         self.line, self.file = 0, ""
@@ -586,6 +588,7 @@ class Interpreter:
 
     def builtin(self, e):
         n = e.name
+        site = (self.file, self.line) if n == "db_query" and self.slow_query_ns is not None else None
         args = [self.ev(a) for a in e.args]
         a = args[0] if args else None
         if n == "buffer_new":
@@ -903,7 +906,7 @@ class Interpreter:
             except RedisError as err:
                 self.fail_as("redis", str(err))
         if n == "db_query":
-            return self.db_query(e, args)
+            return self.traced_query(e, args, *site) if site else self.db_query(e, args)
         if n == "db_rows":
             return self.db_rows(a, args[1])
         if n == "db_keep":
@@ -1396,6 +1399,19 @@ class Interpreter:
             pass
         finally:
             self.out.flush()
+
+    def traced_query(self, e, args, file, line):
+        from .query_trace import finish, now
+        start = now() if line > 0 else None
+        if start is None:
+            return self.db_query(e, args)
+        failed = True
+        try:
+            result = self.db_query(e, args)
+            failed = False
+            return result
+        finally:
+            finish(self.slow_query_ns, start, file, line, failed)
 
     def db_query(self, e, args):
         """A query with its values bound in place of ?, the rows as JSON text (the same as runtime/db.c)."""

@@ -180,6 +180,7 @@ struct Gen<'a> {
     prog: Vec<S>,
     types: &'a Types,
     file: String,
+    sql_site: (String, u32),
     strings: IndexMap<String, String>,
     lbl: usize,
     f: Fn,
@@ -246,6 +247,7 @@ impl<'a> Gen<'a> {
             prog: prog.to_vec(),
             types,
             file: file.to_string(),
+            sql_site: (String::new(), 0),
             strings: IndexMap::new(),
             lbl: 0,
             f: Fn::new(String::new()),
@@ -1525,7 +1527,13 @@ impl<'a> Gen<'a> {
                 }
                 let joined = ts[2..].iter().map(|t2| self.types.desc(t2)).collect::<Vec<_>>().join(",");
                 let descs = self.string(&joined);
-                self.call("ptr", "pl_db_query", &format!("ptr {}, ptr {}, ptr {}, ptr {}", vs[0], vs[1], values, descs))
+                self.cdecls.insert("pl_db_query_at".into(), "declare ptr @pl_db_query_at(ptr, ptr, ptr, ptr, ptr, i32)".into());
+                let (source, line) = self.sql_site.clone();
+                let src = if source.is_empty() { &self.file } else { &source };
+                let name = basename(src).to_string();
+                let file = self.string(&name);
+                self.call("ptr", "pl_db_query_at", &format!("ptr {}, ptr {}, ptr {}, ptr {}, ptr {}, i32 {}",
+                    vs[0], vs[1], values, descs, file, line))
             }
             "now" => {
                 let id = self.types.kinds()["moment"].id.get();
@@ -1942,6 +1950,10 @@ impl<'a> Gen<'a> {
     }
 
     fn stmt(&mut self, s: &S) -> Res<()> {
+        if matches!(&s.k, St::Assign {expr, ..} | St::Eval(expr)
+            if matches!(&expr.k, Ex::Builtin(n, _) if n == "db_query")) {
+            self.sql_site = (s.file.clone(), s.line);
+        }
         match &s.k {
             St::Assign { target, expr } => {
                 if matches!(self.coverage_preview, Some(CoveragePreview::Statement | CoveragePreview::Source)) {
@@ -3506,7 +3518,7 @@ const PLATFORM_LIMITS: &[(&str, &str)] = &[
     ("call void @pl_email(", "send email"),
     ("call void @pl_web_serve(", "serve a site"),
     ("call i32 @pl_bot_next(", "answer messages"),
-    ("call ptr @pl_db_query(", "use a database"),
+    ("call ptr @pl_db_query_at(", "use a database"),
     ("call ptr @pl_db_rows(", "use a database"),
     (" @pl_redis_", "use Redis"),
     ("call i64 @pl_py_call(", "call Python"),
@@ -3974,7 +3986,7 @@ fn build_native_units(prog: &[S], ir: &str, output: &Path, debug: bool, profile:
     let net = preview || ["call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("].iter().any(|call| ir.contains(call));
     let web = is_web(prog);
     let workspace = ir.contains("call ptr @pl_workspace_acl(");
-    let db = workspace || ir.contains("call ptr @pl_db_query(") || ir.contains("call ptr @pl_db_rows(");
+    let db = workspace || ir.contains("call ptr @pl_db_query_at(") || ir.contains("call ptr @pl_db_rows(");
     let py = ir.contains("call i64 @pl_py_call(");
     let redis = workspace || ir.contains(" @pl_redis_");
     let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags, mode, preview, redis)?;

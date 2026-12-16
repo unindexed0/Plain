@@ -1702,6 +1702,32 @@ set found to rows as a list of notes.
 - The answer is JSON text: a list of rows, each row an object `{"column": value}`. It reads straight into your kinds: `rows as a list of notes`.
 - A database error is a runtime error of kind `database`: `The database said: no such table: x.`
 
+#### Slow-query events
+
+Set PLAIN_SLOW_QUERY_MS in the process environment to a decimal whole number of milliseconds,
+from 0 through 2147483647. An unset, empty or invalid setting disables events. Set it before
+running a built program or the reference interpreter; no special build flag is needed. Zero
+logs every completed authored `run the query`; otherwise a query logs only when its elapsed
+time meets or exceeds the threshold.
+
+The single-line event on stderr has this shape:
+
+    plain_slow_query elapsed_ns=69100000 file=orders.eng line=27 outcome=ok
+
+The elapsed time comes from a monotonic clock. It measures the database operation including
+connection acquisition, any busy wait, execution, result construction and local cleanup, but
+not evaluation of the expressions that supply the database, SQL or parameters. Both successful
+queries and ordinary database errors can produce events. Errors still use their ordinary
+diagnostic and handling; the event shows only `outcome=error`, not the database error message.
+An event contains no SQL, database path or URI, parameters, returned rows, or credentials.
+The source-file basename is capped at 256 bytes, with characters outside ASCII letters,
+digits, period, dash and underscore replaced by underscores. If the clock is unavailable or
+does not produce a consistent elapsed interval, no event is emitted.
+
+Events cover authored queries on SQLite and PostgreSQL where supported, not generated
+persistence, migration, health or transaction housekeeping. Trace settings do not alter
+results, SQL, or when data commits. See `examples/slow_query.eng` for a local example.
+
 #### 9.8.1 Redis
 
 ```text

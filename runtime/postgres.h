@@ -61,40 +61,53 @@ static PGconn *pg_connect(const char *db) {
     return NULL;
 }
 
-static _Noreturn void pg_error(PGconn *conn, PGresult *result, const char *message) {
+static _Noreturn void pg_error_at(PGconn *conn, PGresult *result, const char *message, const QueryTrace *trace) {
     char text[2048];
     snprintf(text, sizeof text, "%s", nz(message));
     size_t len = strlen(text);
     while (len && text[len - 1] == '.') text[--len] = 0;
     if (result) pg.clear(result);
     pg_release(conn);
+    query_trace_end(trace, 1);
     pl_fail_kind("database", "The database said: %s.", text);
 }
 
-static PGconn *pg_open(const char *db) {
+static _Noreturn void pg_error(PGconn *conn, PGresult *result, const char *message) {
+    pg_error_at(conn, result, message, NULL);
+}
+
+static PGconn *pg_open_at(const char *db, const QueryTrace *trace) {
     if (pg_app_target) {
         if (!pg_app_conn || strcmp(db, pg_app_target))
-            pg_error(NULL, NULL, "An app with shared memory uses its one PostgreSQL database inside a request");
+            pg_error_at(NULL, NULL, "An app with shared memory uses its one PostgreSQL database inside a request", trace);
         return pg_app_conn;
     }
     pthread_once(&pg_once, pg_load);
-    if (!pg_ready) pg_error(NULL, NULL, "This program reaches PostgreSQL, which needs libpq, and this computer doesn't have it. "
-                                      "Install it (on Ubuntu or Debian: sudo apt install libpq5).");
+    if (!pg_ready) pg_error_at(NULL, NULL, "This program reaches PostgreSQL, which needs libpq, and this computer doesn't have it. "
+                                      "Install it (on Ubuntu or Debian: sudo apt install libpq5).", trace);
     PGconn *conn = pg_connect(db);
-    if (!conn) pg_error(NULL, NULL, "Could not connect to PostgreSQL");
+    if (!conn) pg_error_at(NULL, NULL, "Could not connect to PostgreSQL", trace);
     return conn;
+}
+
+static PGconn *pg_open(const char *db) {
+    return pg_open_at(db, NULL);
 }
 
 static int pg_ok(PGresult *res) {
     return res && (pg.result_status(res) == 1 || pg.result_status(res) == 2); /* COMMAND_OK or TUPLES_OK */
 }
 
-static PGresult *pg_require(PGconn *conn, PGresult *result) {
+static PGresult *pg_require_at(PGconn *conn, PGresult *result, const QueryTrace *trace) {
     if (!pg_ok(result)) {
         const char *primary = result ? pg.error_field(result, 'M') : NULL;
-        pg_error(conn, result, primary ? primary : "PostgreSQL could not execute the statement");
+        pg_error_at(conn, result, primary ? primary : "PostgreSQL could not execute the statement", trace);
     }
     return result;
+}
+
+static PGresult *pg_require(PGconn *conn, PGresult *result) {
+    return pg_require_at(conn, result, NULL);
 }
 
 static PGresult *pg_exec(PGconn *conn, const char *sql, int n, const PgOid *oids, const char *const *values) {
@@ -161,17 +174,17 @@ static void pg_money(char *out, size_t size, int64_t value, const char *desc) {
     else snprintf(out, size, "%lld", (long long)value);
 }
 
-static char *pg_query(const char *db, const char *sql, List *values, const char *descs) {
-    PGconn *conn = pg_open(db);
+static char *pg_query(const char *db, const char *sql, List *values, const char *descs, const QueryTrace *trace) {
+    PGconn *conn = pg_open_at(db, trace);
     int64_t supplied = pl_list_len(values);
     if (supplied < 0 || supplied > 65535)
-        pg_error(conn, NULL, "PostgreSQL accepts at most 65535 query parameters");
+        pg_error_at(conn, NULL, "PostgreSQL accepts at most 65535 query parameters", trace);
     PgOid *oids = calloc((size_t)supplied, sizeof *oids);
     const char **args = calloc((size_t)supplied, sizeof *args);
     char (*formatted)[64] = calloc((size_t)supplied, sizeof *formatted);
     if (supplied && (!oids || !args || !formatted)) {
         free(oids); free(args); free(formatted);
-        pg_error(conn, NULL, "PostgreSQL query parameters could not be allocated");
+        pg_error_at(conn, NULL, "PostgreSQL query parameters could not be allocated", trace);
     }
     const char *d = descs;
     for (int64_t i = 0; i < supplied; i++) {
@@ -196,7 +209,7 @@ static char *pg_query(const char *db, const char *sql, List *values, const char 
     }
     PGresult *res = pg.exec(conn, sql, (int)supplied, oids, args, NULL, NULL, 0);
     free(oids); free(args); free(formatted);
-    pg_require(conn, res);
+    pg_require_at(conn, res, trace);
     Buf b = {0};
     buf_putc(&b, '[');
     for (int row = 0; row < pg.rows(res); row++) {

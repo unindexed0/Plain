@@ -113,7 +113,7 @@ def benchmark_env():
     benchmark command lines deliberately do not request it.
     """
     env = dict(os.environ, PLAIN_NO_UPDATE_CHECK="1")
-    for name in ("PLAIN_HOME", "PLAIN_LIST_PROFILE_LINE", "PLAIN_OBJECT_CACHE",
+    for name in ("PLAIN_HOME", "PLAIN_LIST_PROFILE_LINE", "PLAIN_OBJECT_CACHE", "PLAIN_SLOW_QUERY_MS",
                  "PLAIN_BENCH_MAIN_LTO_LINES", "PLAIN_EXPERIMENTAL_TIMER",
                  "PLAIN_EXPERIMENTAL_HTTP_GET", "PLAIN_EXPERIMENTAL_HTTP",
                  "PLAIN_EXPERIMENTAL_SCALAR_STEPS",

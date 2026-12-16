@@ -33,6 +33,11 @@ to a draining replica; never retry a possibly committed write automatically.
 
 ## SQLite operations
 
+To investigate authored SQL, run the built app or reference interpreter with
+PLAIN_SLOW_QUERY_MS set to a whole-millisecond threshold. Slow-query events go to stderr
+with elapsed time, authored file/line and outcome. Do not use connection URLs, SQL text,
+parameters, database error messages or rows as tracing fields.
+
 Use the documented [SQLite backup and restore](SQLITE-BACKUP.md) tool for trusted local
 snapshots. Do not copy a live SQLite file directly or restore over the source. Verify a
 separate copy, compare migration versions and restart a test app against that copy.

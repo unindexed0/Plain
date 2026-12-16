@@ -6,8 +6,63 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <errno.h>
 
 #include "json.h"
+/* Independent diagnostics only. The event writer never sees SQL, values,
+ * connection information or exception text. */
+typedef struct { const char *file; int line; int64_t start; } QueryTrace;
+static pthread_once_t query_trace_once = PTHREAD_ONCE_INIT;
+static int64_t query_limit_ns = -1;
+
+static void query_trace_config(void) {
+    const char *s = getenv("PLAIN_SLOW_QUERY_MS");
+    if (!s || !*s || strlen(s) > 10) return;
+    int64_t value = 0;
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9') return;
+        value = value * 10 + (*s - '0');
+    }
+    if (value <= INT32_MAX) query_limit_ns = value * INT64_C(1000000);
+}
+
+static int64_t query_clock(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t) != 0 || t.tv_sec < 0 ||
+        (uint64_t)t.tv_sec > (uint64_t)(INT64_MAX - t.tv_nsec) / INT64_C(1000000000)) return -1;
+    return (int64_t)t.tv_sec * INT64_C(1000000000) + t.tv_nsec;
+}
+
+static QueryTrace query_trace_start(const char *file, int line) {
+    int prior = errno;
+    QueryTrace trace = {file, line, -1};
+    pthread_once(&query_trace_once, query_trace_config);
+    if (query_limit_ns >= 0 && line > 0) trace.start = query_clock();
+    errno = prior;
+    return trace;
+}
+
+static void query_trace_end(const QueryTrace *trace, int failed) {
+    if (!trace || trace->start < 0) return;
+    int prior = errno;
+    int64_t end = query_clock();
+    if (end >= trace->start && end - trace->start >= query_limit_ns) {
+        char label[257];
+        size_t n = 0;
+        const unsigned char *p = (const unsigned char *)nz(trace->file);
+        for (; *p && n < sizeof label - 1; p++) {
+            unsigned c = *p;
+            label[n++] = ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                         (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') ? (char)c : '_';
+        }
+        label[n] = 0;
+        fprintf(stderr, "plain_slow_query elapsed_ns=%lld file=%s line=%d outcome=%s\n",
+                (long long)(end - trace->start), n ? label : "-", trace->line, failed ? "error" : "ok");
+    }
+    errno = prior;
+}
+
 #include "postgres.h"
 
 /* values: one slot per "?" in the query; descs: their type codes, separated by commas */
@@ -53,22 +108,31 @@ int pl_databases_healthy(void) {
     return 1;
 }
 
-char *pl_db_query(const char *db, const char *sql, List *values, const char *descs) {
-    if (pg_app_target && !pg_selected(nz(db)))
+char *pl_db_query_at(const char *db, const char *sql, List *values, const char *descs,
+                     const char *source, int32_t line) {
+    QueryTrace trace = query_trace_start(source, line);
+    if (pg_app_target && !pg_selected(nz(db))) {
+        query_trace_end(&trace, 1);
         pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
+    }
     if (pg_selected(nz(db))) {
-        char *rows = pg_query(db, nz(sql), values, descs);
+        char *rows = pg_query(db, nz(sql), values, descs, &trace);
         track_database(db);
+        query_trace_end(&trace, 0);
         return rows;
     }
     pthread_once(&db_once, db_start);
-    if (!have_sqlite) pl_fail_kind("database", PL_NO_SQLITE);
+    if (!have_sqlite) {
+        query_trace_end(&trace, 1);
+        pl_fail_kind("database", PL_NO_SQLITE);
+    }
     sqlite3 *h;
     sqlite3_stmt *st = NULL;
     char err[1024] = {0};
     if (sqlite3_open(nz(db), &h) != SQLITE_OK) {
         snprintf(err, sizeof err, "%s", sqlite3_errmsg(h));
         sqlite3_close(h);
+        query_trace_end(&trace, 1);
         pl_fail_kind("database", "The database said: %s.", err);
     }
     track_database(nz(db));
@@ -125,12 +189,20 @@ char *pl_db_query(const char *db, const char *sql, List *values, const char *des
     buf_putc(&b, ']');
     sqlite3_finalize(st);
     sqlite3_close(h);
-    return buf_take(&b);
+    char *result = buf_take(&b);
+    query_trace_end(&trace, 0);
+    return result;
 failed:
     if (!err[0]) snprintf(err, sizeof err, "%s", sqlite3_errmsg(h));
     sqlite3_finalize(st);
     sqlite3_close(h);
+    query_trace_end(&trace, 1);
     pl_fail_kind("database", "The database said: %s.", err);
+}
+
+/* Keep the existing runtime entry for already-emitted native modules. */
+char *pl_db_query(const char *db, const char *sql, List *values, const char *descs) {
+    return pl_db_query_at(db, sql, values, descs, NULL, 0);
 }
 
 /* ── Kinds kept in a database by themselves: "the app keeps shards in the database "ops.db"." ──
