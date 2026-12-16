@@ -2,6 +2,7 @@
 
 mod api;
 mod app_tests;
+mod channel_preview;
 mod project_tests;
 mod core;
 mod dates;
@@ -255,6 +256,21 @@ fn main() {
         let n = packages::get(path, &Lexicon::load()).unwrap_or_else(|e| report(e));
         println!("got {} package{}; wrote plain.lock", n, if n == 1 { "" } else { "s" });
         exit(0);
+    }
+    if channel_preview::enabled() {
+        if let Ok(src) = std::fs::read_to_string(path) {
+            if src.lines().next() == Some(channel_preview::MARKER) {
+                match channel_preview::cli(&src, path, cmd, &args[2..], as_json, profile.is_some()) {
+                    Ok(()) => exit(0),
+                    Err(e) if cmd == "check" && as_json => {
+                        println!("{}", serde_json::json!({"ok":false,"file":pyfmt::basename(path),
+                            "line":e.line,"message":e.message,"ambiguous":false}));
+                        exit(1);
+                    },
+                    Err(e) => report(e),
+                }
+            }
+        }
     }
     if cmd == "check" && as_json {
         update::notify();

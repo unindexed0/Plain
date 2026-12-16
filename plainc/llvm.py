@@ -1892,7 +1892,7 @@ def scalar_preview(prog, file, *, unsupported=False):
     return enabled
 
 
-def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None, *, scalar_steps=False):
+def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None, *, scalar_steps=False, channel_steps=False):
     """Compiled runtime, cached by the hash of its sources."""
     sources = CORE_SOURCES + (NET_SOURCES if net or bot or web else []) + (WEB_SOURCES if web else
                                                                          BOT_SOURCES if bot else []) + \
@@ -1903,6 +1903,8 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         sources.append("cpu_physical.c")
     h = hashlib.sha256()
     for name in sorted(os.listdir(RUNTIME_DIR)):
+        if name == "channel_step.h" and not channel_steps:
+            continue
         if name == "scalar_step.h" and not scalar_steps:
             continue
         if ((name == "cpu_profile.c" and profile != "cpu") or
@@ -1912,8 +1914,10 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
             with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
                 h.update(name.encode() + f.read())
     _, runtime_flags, _ = native_flags(profile)
-    if scalar_steps:
+    if scalar_steps or channel_steps:
         runtime_flags.append(_SCALAR_RUNTIME_DEFINE)
+    if channel_steps:
+        runtime_flags.append("-DPLAIN_PRIVATE_CHANNEL_STEPS")
     h.update((profile or "default").encode() + b"\0" + " ".join(runtime_flags).encode())
     cache = os.path.join(tempfile.gettempdir(), f"plain-runtime-{h.hexdigest()[:16]}")
     os.makedirs(cache, exist_ok=True)
@@ -2076,3 +2080,15 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         if profile and not cpu_profile:
             print(f"profile {profile}: app {' '.join(app_flags)}; runtime {' '.join(runtime_flags)}; "
                   f"link {' '.join(link_flags) or 'default'}", file=sys.stderr)
+
+
+
+def build_channel_ir(ir, output):
+    app, _, link = native_flags()
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "channel.ll")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(ir)
+        objects = runtime_objects(False, scalar_steps=True, channel_steps=True)
+        subprocess.run(["clang", *app, *link, "-Wno-override-module", path, *objects,
+                        "-o", output, "-lgc", "-lm"], check=True)

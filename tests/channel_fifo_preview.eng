@@ -1,0 +1,9 @@
+channel preview.
+open channel inbox of numbers with capacity 1.
+take sender tx from inbox.
+take receiver rx from inbox.
+start sender producer from tx with [0, 11, 22].
+start drain consumer from rx.
+wait for producer.
+close channel inbox.
+say drained consumer.

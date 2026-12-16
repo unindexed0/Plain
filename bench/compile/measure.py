@@ -112,7 +112,7 @@ def benchmark_env():
     for name in ("PLAIN_HOME", "PLAIN_LIST_PROFILE_LINE", "PLAIN_OBJECT_CACHE",
                  "PLAIN_BENCH_MAIN_LTO_LINES", "PLAIN_EXPERIMENTAL_TIMER",
                  "PLAIN_EXPERIMENTAL_HTTP_GET", "PLAIN_EXPERIMENTAL_SCALAR_STEPS",
-                 "PLAIN_EXPERIMENTAL_NESTED_CANCEL"):
+                 "PLAIN_EXPERIMENTAL_NESTED_CANCEL", "PLAIN_EXPERIMENTAL_CHANNELS"):
         env.pop(name, None)
     return env
 

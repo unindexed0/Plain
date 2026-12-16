@@ -2981,6 +2981,7 @@ fn native_flags(tc: &Toolchain, profile: Option<&str>) -> NativeFlags {
 enum NativeRuntime {
     Stock,
     ScalarSteps,
+    ChannelSteps,
 }
 
 impl NativeRuntime {
@@ -2988,13 +2989,14 @@ impl NativeRuntime {
         match self {
             Self::Stock => &[],
             Self::ScalarSteps => &["-DPLAIN_PRIVATE_SCALAR_STEPS"],
+            Self::ChannelSteps => &["-DPLAIN_PRIVATE_SCALAR_STEPS", "-DPLAIN_PRIVATE_CHANNEL_STEPS"],
         }
     }
 
     fn extra_source(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::Stock => None,
-            Self::ScalarSteps => Some(("scalar_step.h", include_str!("../../runtime/scalar_step.h"))),
+            Self::ScalarSteps | Self::ChannelSteps => Some(("scalar_step.h", include_str!("../../runtime/scalar_step.h"))),
         }
     }
 }
@@ -3005,6 +3007,9 @@ impl NativeRuntime {
 fn runtime_mode_sources(mode: NativeRuntime) -> Vec<(&'static str, &'static str)> {
     let mut runtime = RUNTIME.to_vec();
     runtime.extend(mode.extra_source());
+    if mode == NativeRuntime::ChannelSteps {
+        runtime.push(("channel_step.h", include_str!("../../runtime/channel_step.h")));
+    }
     runtime
 }
 
@@ -3494,6 +3499,10 @@ fn authored_nested_cancel_acceptance() {
     assert!(e.message.contains("Cancellation effects could not be proven"));
     assert!(!binary.exists());
     let _=std::fs::remove_dir_all(dir);
+}
+
+pub(crate) fn build_channel_ir(ir: &str, output: &Path) -> Res<()> {
+    build_native_mode(&[], ir, output, false, None, None, NativeRuntime::ChannelSteps)
 }
 
 fn build_native_mode(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>,

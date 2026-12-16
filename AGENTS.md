@@ -648,3 +648,5 @@ application object cache. Only use an explicitly trusted absolute directory with
 reuse the final executable. The cache is distinct from compiler runtime objects.
 
 For bounded binary copies use `copy file "source" to new file "target" in blocks of 65536 bytes.` Add `up to 10 bytes` before the period for a prefix. Use fresh paths in trusted local directories supporting hard links. See SPEC §5.8.
+
+For the opt-in native typed Int channel unit and its restrictions, see [CHANNEL-PREVIEW.md](CHANNEL-PREVIEW.md). Keep ordinary 2026 jobs unchanged.

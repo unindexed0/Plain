@@ -921,9 +921,16 @@ List *pl_par_map(List *items, void *venv, SlotFn vfn, void *kenv, SlotFn kfn, co
 /* ── "E, in the background": bounded workers shared by the program ── */
 
 typedef int64_t (*JobFn)(void *env);
+#if defined(PLAIN_PRIVATE_CHANNEL_STEPS) && !defined(PLAIN_PRIVATE_SCALAR_STEPS)
+#error "Channel steps require the scalar-step scheduler."
+#endif
 
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
-enum StepOutcome { READY, SUSPENDED };
+enum StepOutcome { READY, SUSPENDED
+#ifdef PLAIN_PRIVATE_CHANNEL_STEPS
+    , CHANNEL_SUSPENDED
+#endif
+};
 #endif
 enum NestedCancelPolicy {
     NESTED_CANCEL_LEGACY,
@@ -1067,6 +1074,9 @@ static void pool_unlink(BgJob *j) {
 #include <assert.h>
 #include "scalar_step.h"
 static _Thread_local BgJob *scalar_current;
+#ifdef PLAIN_PRIVATE_CHANNEL_STEPS
+#include "channel_step.h"
+#endif
 #endif
 
 /* pool_mu is held. After pool_stop detaches the queue, retained handles
@@ -1138,7 +1148,11 @@ void pl_job_cancel(void *job, const char *what) {
     }
 #endif
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
-    if (j->nested_cancel_policy == NESTED_CANCEL_LEGACY && j->fn == scalar_resume) {
+    if ((j->nested_cancel_policy == NESTED_CANCEL_LEGACY && j->fn == scalar_resume)
+#ifdef PLAIN_PRIVATE_CHANNEL_STEPS
+        || j->fn == channel_resume
+#endif
+    ) {
         pthread_mutex_unlock(&pool_mu);
         return;
     }
@@ -1244,6 +1258,9 @@ static void *pool_worker(void *unused) {
         pool_unlink(j);
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
         if (j->fn == scalar_resume) scalar_untrack(j);
+#ifdef PLAIN_PRIVATE_CHANNEL_STEPS
+        if (j->fn == channel_resume) channel_untrack(j->env);
+#endif
 #endif
 #if PL_TIMER_CLOCK
         int park = j->before_wait && pool_work == &timer_work && timer_count < TIMER_LIMIT;
@@ -1261,6 +1278,15 @@ static void *pool_worker(void *unused) {
         worker_inline(job_worker, j);
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
         scalar_current = NULL;
+#ifdef PLAIN_PRIVATE_CHANNEL_STEPS
+        if (j->outcome == CHANNEL_SUSPENDED) {
+            pthread_mutex_lock(&pool_mu);
+            channel_publish(j);
+            pthread_cond_broadcast(pool_done);
+            pthread_mutex_unlock(&pool_mu);
+            continue;
+        }
+#endif
         if (j->outcome == SUSPENDED) {
             pthread_mutex_lock(&pool_mu);
 #if PL_TIMER_CLOCK
@@ -1320,6 +1346,9 @@ static void pool_stop(void) {
     pool_stopping = 1;
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
     scalar_stop();
+#ifdef PLAIN_PRIVATE_CHANNEL_STEPS
+    channel_stop();
+#endif
     pthread_cond_broadcast(pool_done);
 #endif
 #if PL_TIMER_CLOCK

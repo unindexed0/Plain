@@ -213,6 +213,17 @@ def main(argv):
             return 1
         print(f"got {n} package{'' if n == 1 else 's'}; wrote plain.lock")
         return 0
+    if os.environ.get("PLAIN_EXPERIMENTAL_CHANNELS") == "1" and os.path.isfile(path):
+        from plainc.channel_preview import cli, MARKER
+        try:
+            with open(path, encoding="utf-8") as source:
+                if source.readline().rstrip("\r\n") == MARKER:
+                    source.seek(0)
+                    return cli(source.read(), path, cmd, argv[2:], as_json, profile)
+        except EngError as e:
+            print(check_report(path, e) if cmd == "check" and as_json else e.report(os.path.basename(path)),
+                  file=sys.stdout if cmd == "check" and as_json else sys.stderr)
+            return 1
     if cmd == "check" and as_json:
         try:
             compile_file(path, lx, strict=strict)

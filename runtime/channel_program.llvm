@@ -1,0 +1,23 @@
+; typed channel preview: one Int FIFO, separate lexical close capability
+@payload = private constant [@COUNT@ x i64] @PAYLOAD@
+@job_name = private constant [9 x i8] c"producer\00"
+declare void @pl_init(i32, ptr)
+declare ptr @pl_channel_new(i32, i64, ptr)
+declare ptr @pl_channel_send_ints(ptr, ptr, i64)
+declare ptr @pl_channel_drain_ints(ptr)
+declare i64 @pl_job_wait(ptr, ptr)
+declare i32 @pl_channel_close(ptr, ptr)
+declare void @pl_channel_print_ints(ptr)
+define i32 @main(i32 %argc, ptr %argv) {
+entry:
+  call void @pl_init(i32 %argc, ptr %argv)
+  %close = alloca ptr
+  %fifo = call ptr @pl_channel_new(i32 0, i64 @CAPACITY@, ptr %close)
+  %producer = call ptr @pl_channel_send_ints(ptr %fifo, ptr @payload, i64 @COUNT@)
+  %drain = call ptr @pl_channel_drain_ints(ptr %fifo)
+  %wait = call i64 @pl_job_wait(ptr %producer, ptr @job_name)
+  %key = load ptr, ptr %close
+  %closed = call i32 @pl_channel_close(ptr %fifo, ptr %key)
+  call void @pl_channel_print_ints(ptr %drain)
+  ret i32 0
+}
