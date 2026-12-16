@@ -784,3 +784,8 @@ The CSRF-protected confirmation/password tap consumes the purpose-bound link. Ne
 tokens or attach a real mailbox during tests. Keep ordinary accounts unchanged unless opting in.
 
 For native file boxes, the [S3-compatible upload adapter](S3-UPLOAD-PREVIEW.md) preserves the visitor-private URL and existing checks. Local uploads stay the default.
+
+For columns that wrap to their available space instead of the viewport, use
+[Courses](examples/apps/courses/courses.eng) and its linked stylesheet. Set
+`--plain-tracks`, `--plain-align` and `--plain-gap` on the target grid.
+Write filters before results so keyboard and reading order survive resizing.

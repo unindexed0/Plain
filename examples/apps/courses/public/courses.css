@@ -1,0 +1,7 @@
+/* Two tracks of at least 260px, or a single full-width track.
+   Never allow a third track, even on a full-width desktop. */
+.cols-2 {
+  --plain-gap: 16px;
+  --plain-align: start;
+  --plain-tracks: repeat(auto-fit, minmax(min(100%, max(260px, (100% - var(--plain-gap)) / 2)), 1fr));
+}

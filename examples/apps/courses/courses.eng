@@ -1,0 +1,24 @@
+the app is called "Courses".
+the app uses the style "courses.css".
+serve the files in the folder "public".
+a course has a title.
+add a new course with title "Dance" to the courses.
+add a new course with title "Art" to the courses.
+add a new course with title "Extra0" to the courses.
+add a new course with title "Extra1" to the courses.
+add a new course with title "Extra2" to the courses.
+add a new course with title "Extra3" to the courses.
+on the "Home" screen
+  in two columns
+    side by side
+      show a text box "Filter" as their query.
+      show a button "Apply".
+    that's all.
+    set matches to every c in the courses where the title of c contains their query.
+    show a table of matches with the columns title, opening the "Course" screen.
+  that's all.
+that's all.
+on the "Course" screen for a course in the courses by its title
+  show a heading the title of course.
+that's all.
+when someone taps "Apply", go to the "Home" screen.

@@ -1381,6 +1381,7 @@ buttons keep a size made for reading. A group arranges the parts written in it, 
 |---|---|
 | `side by side … that's all.` | in a row, as many as fit (at least 150 pixels each), on the next line if they don't; stats become tiles with the value large under the name |
 | `in two columns … that's all.` (`three`, `four`) | in a grid: one column on a phone, two on a tablet, the number written on a computer |
+| Column style overrides | In an app stylesheet set `--plain-tracks` (CSS grid-template-columns), `--plain-gap` (gap) and `--plain-align` (align-items) on the desired .cols grid. Each grid defaults independently. Use auto-fit with minmax for container-based wrapping; the [courses example](examples/apps/courses/public/courses.css) fits two 260px tracks from 536px including a 16px gap. |
 | `in the "List" tab … that's all.` | a tab: tabs written one after another are one row of tabs over a line, and only the chosen tab's parts are shown (the first at first). A click or the arrow keys pick another; the choice is kept while the visitor stays, also after a tap. Two or more, each name once |
 | `in a section "Advanced" that opens and closes … that's all.` | a card with the name, closed at first; a click opens it to show the parts (and closes it again) |
 | `in a dialog "New shard" … that's all.` (`with the icon "plus"`) | a button with the name that opens a dialog with the name and the parts: in the middle of a computer's screen, at the bottom of a phone's. Close, Escape or a click outside it closes it; a button in it works as on the screen |
