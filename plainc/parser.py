@@ -2357,6 +2357,8 @@ class Parser:
                 ms = 1 if toks[-1].value.startswith("milli") else 1000
                 return self.at(Eval(Builtin("wait", [self.one_expr(toks[1:-1], "how long to wait"), Num(ms)])))
             self.err("Write it like: wait 2 seconds, or: wait 300 milliseconds.")
+        if k == "RUN" and n > 1 and is_word(toks[1], "page"):
+            return self.page_stmt(toks)
         if k == "RUN" and n > 1 and is_word(toks[1], "query"):
             return self.query_stmt(toks)
         if n == 3 and is_word(toks[0], "start") and is_word(toks[1], "new") and is_word(toks[2], "visit"):
@@ -2418,6 +2420,27 @@ class Parser:
             hint = f' Did you mean "{close[0]}"?' if close else ""
             self.err(f'I don\'t know the word "{toks[0].text}".{hint}')
         self.err(f'I couldn\'t understand this sentence: "{show(toks)}".{self.hint(toks)}')
+
+    def page_stmt(self, toks):
+        from .db_page import statements
+        how = ('Write it like: run the page "orders" on "orders.db" by "priority" ascending '
+               'with "status", wanted[, priority, id] and remember the rows as rows.')
+        if (len(toks)<14 or [toks[i].kind for i in (2,4,6,9,10,-2,-1)]!=
+                ["STR","STR","STR","STR","COMMA","ANSWER_AS","WORD"]
+                or not is_word(toks[3],"on") or toks[5].kind!="BY"
+                or not is_word(toks[7],"ascending","descending") or not is_word(toks[8],"with")):
+            self.err(how)
+        table,db,sort,where=[toks[i].value for i in (2,4,6,9)]
+        if (any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}",x) for x in (table,sort,where))
+                or not db or "\0" in db or db==":memory:" or db.lower().startswith(("file:", "postgres://", "postgresql://"))):
+            self.err("A page needs simple literal table and column names and a database pathname.")
+        parts=split_top(toks[11:-2],("COMMA",))
+        if len(parts) not in (1,3) or not all(parts):
+            self.err(how)
+        first,later=statements(table,sort,where,"ASC" if toks[7].value=="ascending" else "DESC",len(parts)==3)
+        values=[self.one_expr(p,"a page filter or cursor value") for p in parts]
+        return self.at(Assign(self.define(toks[-1]), Builtin("db_page",
+                       [Text(db),Text(table),Text(first),Text(later)]+values)))
 
     def query_stmt(self, toks):
         """run the query "select ..." on "app.db" [with a, b and c] [and remember the rows as rows]"""

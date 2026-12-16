@@ -108,6 +108,28 @@ int pl_databases_healthy(void) {
     return 1;
 }
 
+static void append_query_row(Buf *b, sqlite3_stmt *st, int row) {
+    buf_puts(b, row ? ", {" : "{");
+    int n = sqlite3_column_count(st);
+    for (int c = 0; c < n; c++) {
+        if (c) buf_puts(b, ", ");
+        json_text(b, sqlite3_column_name(st, c));
+        buf_puts(b, ": ");
+        switch (sqlite3_column_type(st, c)) {
+        case SQLITE_INTEGER: {
+            char tmp[32];
+            snprintf(tmp, sizeof tmp, "%lld", (long long)sqlite3_column_int64(st, c));
+            buf_puts(b, tmp);
+            break;
+        }
+        case SQLITE_FLOAT: json_float(b, sqlite3_column_double(st, c)); break;
+        case SQLITE_TEXT: json_text(b, (const char *)sqlite3_column_text(st, c)); break;
+        default: buf_puts(b, "null");
+        }
+    }
+    buf_putc(b, '}');
+}
+
 char *pl_db_query_at(const char *db, const char *sql, List *values, const char *descs,
                      const char *source, int32_t line) {
     QueryTrace trace = query_trace_start(source, line);
@@ -164,27 +186,7 @@ char *pl_db_query_at(const char *db, const char *sql, List *values, const char *
     Buf b = {0};
     buf_putc(&b, '[');
     int rows = 0, rc;
-    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
-        buf_puts(&b, rows++ ? ", {" : "{");
-        int n = sqlite3_column_count(st);
-        for (int c = 0; c < n; c++) {
-            if (c) buf_puts(&b, ", ");
-            json_text(&b, sqlite3_column_name(st, c));
-            buf_puts(&b, ": ");
-            switch (sqlite3_column_type(st, c)) {
-            case SQLITE_INTEGER: {
-                char tmp[32];
-                snprintf(tmp, sizeof tmp, "%lld", (long long)sqlite3_column_int64(st, c));
-                buf_puts(&b, tmp);
-                break;
-            }
-            case SQLITE_FLOAT: json_float(&b, sqlite3_column_double(st, c)); break;
-            case SQLITE_TEXT: json_text(&b, (const char *)sqlite3_column_text(st, c)); break;
-            default: buf_puts(&b, "null");
-            }
-        }
-        buf_putc(&b, '}');
-    }
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) append_query_row(&b, st, rows++);
     if (rc != SQLITE_DONE) goto failed;
     buf_putc(&b, ']');
     sqlite3_finalize(st);
@@ -935,3 +937,5 @@ int64_t pl_test_notes_keep(const char *json) {
 #endif
 
 #include "workspace_cache.h"
+
+#include "db_page.h"

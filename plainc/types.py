@@ -1341,6 +1341,14 @@ class Checker:
                 else:
                     self.eq(t, TEXT, "Redis endpoint, key, value and password must be text.")
             return MaybeT(TEXT) if n == "redis_get" else INT
+        if n == "db_page":
+            for t in ts[:5]:
+                self.eq(t, TEXT, "Page names and the filter value must be text.")
+            if len(ts) == 7:
+                self.when_known(ts[5], lambda t: t.name in ("Int", "Float", "Text")
+                                or self.fail("A page sort cursor must be a number or text."))
+                self.eq(ts[6], INT, "A page key cursor must be a whole number.")
+            return TEXT
         if n == "db_query":
             for t in ts[:2]:
                 self.eq(t, TEXT, "The query and the database file must be text in quotes.")
@@ -1980,7 +1988,25 @@ def _configure_kinds_and_currency(funcs):
         PARENT.update({k.name: k.parent for k in kinds.by_name.values() if k.parent or k.name in children})
 
 
+def check_page_scope(prog):
+    page = None
+    scoped = any(isinstance(s, Persist) and isinstance(s.path, Text)
+                 and s.path.value.startswith(("postgresql://", "postgres://")) for s in prog)
+    for statement in walk_stmts(prog):
+        for root in stmt_exprs(statement):
+            for value in walk_expr(root):
+                if isinstance(value, Builtin):
+                    if value.name == "workspace_acl":
+                        scoped = True
+                    elif value.name == "db_page":
+                        page = statement
+    if scoped and page is not None:
+        raise EngError("Database pages require ordinary local SQLite, outside scoped storage.",
+                       page.line, page.file)
+
+
 def check(prog, funcs, *, _checker=Checker):
+    check_page_scope(prog)
     names = required_settings(prog)
     _configure_kinds_and_currency(funcs)
     generic = find_generic(funcs, _checker) - funcs.contracts.keys()

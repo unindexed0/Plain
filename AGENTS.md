@@ -763,3 +763,6 @@ logs, or authored Plain.
 For multiple equivalent native Linux instances, use one dedicated PostgreSQL database and the
 same literal URI for the kept lists and the memory sentence.
 See [the shared app preview](SHARED-POSTGRESQL-APP.md). Do not use it as an arbitrary SQL or external-effect transaction.
+
+For bounded existing-table views use an authored database page (DATABASE-PAGES.md).
+Carry the last sort value and unique _id together.

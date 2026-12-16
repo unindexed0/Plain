@@ -2473,6 +2473,19 @@ impl Checker {
                 }
                 Ok(if n == "redis_get" { maybe_t(text_t()) } else { int() })
             }
+            "db_page" => {
+                for t in &ts[..5] {
+                    self.eq(t,&text_t(),m("Page names and the filter value must be text."))?;
+                }
+                if ts.len()==7 {
+                    self.when_known(ts[5].clone(), |c,t| {
+                        if ["Int","Float","Text"].contains(&t.name.as_str()) { Ok(()) }
+                        else { c.fail("A page sort cursor must be a number or text.") }
+                    },None,false)?;
+                    self.eq(&ts[6],&int(),m("A page key cursor must be a whole number."))?;
+                }
+                Ok(text_t())
+            }
             "db_query" => {
                 for t in &ts[..2] {
                     self.eq(t, &text_t(), m("The query and the database file must be text in quotes."))?;
@@ -3642,7 +3655,31 @@ pub fn check(prog: &mut Vec<S>, funcs: &Funcs) -> Res<Types> {
     check_with_recipes(prog, funcs, None)
 }
 
+fn check_page_scope(prog: &[S]) -> Res<()> {
+    let mut page = None;
+    let mut scoped = prog.iter().any(|s| matches!(&s.k, St::Persist(e)
+        if matches!(&e.k, Ex::Text(path) if path.starts_with("postgresql://") || path.starts_with("postgres://"))));
+    for statement in walk(prog) {
+        for root in stmt_exprs(&statement) {
+            let mut nodes=Vec::new();
+            walk_expr(&root,&mut nodes);
+            for value in nodes {
+                if let Ex::Builtin(name,_) = &value.k {
+                    if name == "workspace_acl" { scoped = true; }
+                    else if name == "db_page" { page = Some(statement.clone()); }
+                }
+            }
+        }
+    }
+    if let Some(statement) = page.filter(|_| scoped) {
+        return Err(EngError::new("Database pages require ordinary local SQLite, outside scoped storage.",
+            statement.line,&statement.file));
+    }
+    Ok(())
+}
+
 fn check_with_recipes(prog: &mut Vec<S>, funcs: &Funcs, replay: Option<RecipeReplay>) -> Res<Types> {
+    check_page_scope(prog)?;
     let settings = required_settings(prog)?;
     let mut generic = find_generic(funcs, &replay);
     generic.retain(|name| !funcs.contracts.contains_key(name));

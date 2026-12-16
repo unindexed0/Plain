@@ -25,7 +25,7 @@ impl NestedCancel {
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 33] = [
+pub const RUNTIME: [(&str, &str); 34] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
     ("wasm/sjlj.c", include_str!("../../runtime/wasm/sjlj.c")),
@@ -36,6 +36,7 @@ pub const RUNTIME: [(&str, &str); 33] = [
     ("rest_api.h", include_str!("../../runtime/rest_api.h")),
     ("owned_records.h", include_str!("../../runtime/owned_records.h")),
     ("typed_request.h", include_str!("../../runtime/typed_request.h")),
+    ("db_page.h", include_str!("../../runtime/db_page.h")),
     ("db.c", include_str!("../../runtime/db.c")),
     ("workspace_cache.h", include_str!("../../runtime/workspace_cache.h")),
     ("postgres.h", include_str!("../../runtime/postgres.h")),
@@ -1522,22 +1523,30 @@ impl<'a> Gen<'a> {
                 let actual = ts.iter().zip(&vs).map(|(tp,v)| format!("{} {v}", llt(tp))).collect::<Vec<_>>().join(", ");
                 self.call(llt(t), &symbol, &actual)
             }
-            "db_query" => {
+            "db_query" | "db_page" => {
+                let offset = if n == "db_page" { 4 } else { 2 };
                 let sd = self.string("s");
                 let values = self.call("ptr", "pl_list_of", &format!("ptr {}", sd));
-                for (v, t2) in vs[2..].iter().zip(ts[2..].iter()) {
+                for (v, t2) in vs[offset..].iter().zip(ts[offset..].iter()) {
                     let s = self.to_slot(v.clone(), t2);
-                    self.call("void", "pl_list_add", &format!("ptr {}, i64 {}", values, s));
+                    self.call("void", "pl_list_add", &format!("ptr {}, i64 {}", values,s));
                 }
-                let joined = ts[2..].iter().map(|t2| self.types.desc(t2)).collect::<Vec<_>>().join(",");
+                let joined = ts[offset..].iter().map(|t2| self.types.desc(t2)).collect::<Vec<_>>().join(",");
                 let descs = self.string(&joined);
-                self.cdecls.insert("pl_db_query_at".into(), "declare ptr @pl_db_query_at(ptr, ptr, ptr, ptr, ptr, i32)".into());
-                let (source, line) = self.sql_site.clone();
-                let src = if source.is_empty() { &self.file } else { &source };
-                let name = basename(src).to_string();
-                let file = self.string(&name);
-                self.call("ptr", "pl_db_query_at", &format!("ptr {}, ptr {}, ptr {}, ptr {}, ptr {}, i32 {}",
-                    vs[0], vs[1], values, descs, file, line))
+                if n == "db_query" {
+                    self.cdecls.insert("pl_db_query_at".into(), "declare ptr @pl_db_query_at(ptr, ptr, ptr, ptr, ptr, i32)".into());
+                    let (source, line) = self.sql_site.clone();
+                    let src = if source.is_empty() { &self.file } else { &source };
+                    let name = basename(src).to_string();
+                    let file = self.string(&name);
+                    self.call("ptr", "pl_db_query_at", &format!("ptr {}, ptr {}, ptr {}, ptr {}, ptr {}, i32 {}",
+                        vs[0], vs[1], values, descs, file, line))
+                } else {
+                    let mut passed=vs[..offset].to_vec();
+                    passed.extend([values,descs]);
+                    let passed=passed.iter().map(|x| format!("ptr {x}")).collect::<Vec<_>>().join(", ");
+                    self.call("ptr", &format!("pl_{n}"), &passed)
+                }
             }
             "now" => {
                 let id = self.types.kinds()["moment"].id.get();
@@ -3522,6 +3531,7 @@ const PLATFORM_LIMITS: &[(&str, &str)] = &[
     ("call void @pl_email(", "send email"),
     ("call void @pl_web_serve(", "serve a site"),
     ("call i32 @pl_bot_next(", "answer messages"),
+    ("call ptr @pl_db_page(", "use a database"),
     ("call ptr @pl_db_query_at(", "use a database"),
     ("call ptr @pl_db_rows(", "use a database"),
     (" @pl_redis_", "use Redis"),
@@ -3990,7 +4000,7 @@ fn build_native_units(prog: &[S], ir: &str, output: &Path, debug: bool, profile:
     let net = preview || ["call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("].iter().any(|call| ir.contains(call));
     let web = is_web(prog);
     let workspace = ir.contains("call ptr @pl_workspace_acl(");
-    let db = workspace || ir.contains("call ptr @pl_db_query_at(") || ir.contains("call ptr @pl_db_rows(");
+    let db = workspace || ir.contains("call ptr @pl_db_page(") || ir.contains("call ptr @pl_db_query_at(") || ir.contains("call ptr @pl_db_rows(");
     let py = ir.contains("call i64 @pl_py_call(");
     let redis = workspace || ir.contains(" @pl_redis_");
     let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags, mode, preview, redis)?;

@@ -1126,11 +1126,15 @@ class Gen:
             self.cdecls[symbol] = f"declare {llt(t)} @{symbol}({sig})"
             actual = ", ".join(f"{llt(tp)} {v}" for tp, v in zip(ts, vs))
             return self.call(llt(t), symbol, actual)
-        if n == "db_query":
+        if n in ("db_query", "db_page"):
+            offset = 4 if n == "db_page" else 2
             values = self.call("ptr", "pl_list_of", f"ptr {self.string('s')}")
-            for v, t2 in zip(vs[2:], ts[2:]):
+            for v, t2 in zip(vs[offset:], ts[offset:]):
                 self.call("void", "pl_list_add", f"ptr {values}, i64 {self.to_slot(v, t2)}")
-            descs = self.string(",".join(desc(t2) for t2 in ts[2:]))
+            descs = self.string(",".join(desc(t2) for t2 in ts[offset:]))
+            if n == "db_page":
+                passed = ", ".join(f"ptr {v}" for v in [*vs[:offset], values, descs])
+                return self.call("ptr", f"pl_{n}", passed)
             self.cdecls["pl_db_query_at"] = "declare ptr @pl_db_query_at(ptr, ptr, ptr, ptr, ptr, i32)"
             site = self.statement
             file = self.string(os.path.basename(site.file or self.file))
@@ -2282,7 +2286,7 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
 PLATFORM_LIMITS = [("call ptr @pl_fetch", "fetch pages from the network"), ("call ptr @pl_post", "send to the network"),
                    ("call void @pl_email(", "send email"),
                    ("call void @pl_web_serve(", "serve a site"), ("call i32 @pl_bot_next(", "answer messages"),
-                   ("call ptr @pl_db_query_at(", "use a database"), ("call ptr @pl_db_rows(", "use a database"),
+                   ("call ptr @pl_db_page(", "use a database"), ("call ptr @pl_db_query_at(", "use a database"), ("call ptr @pl_db_rows(", "use a database"),
                    (" @pl_redis_", "use Redis"),
                    ("call i64 @pl_py_call(", "call Python"),
                    ("call i64 @pl_run(", "run other programs"), ("call ptr @pl_run_output(", "run other programs"),
@@ -2417,7 +2421,7 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         net = preview or any(call in ir for call in ("call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("))
         web = is_web(prog)
         workspace = "call ptr @pl_workspace_acl(" in ir
-        db = workspace or "call ptr @pl_db_query_at(" in ir or "call ptr @pl_db_rows(" in ir
+        db = workspace or "call ptr @pl_db_page(" in ir or "call ptr @pl_db_query_at(" in ir or "call ptr @pl_db_rows(" in ir
         py = "call i64 @pl_py_call(" in ir
         redis = workspace or " @pl_redis_" in ir
         links = [f"-l{lib[3:] if lib.startswith('lib') else lib}".split(".so")[0]

@@ -905,6 +905,13 @@ class Interpreter:
                 return command(n, args)
             except RedisError as err:
                 self.fail_as("redis", str(err))
+        if n == "db_page":
+            import sqlite3
+            from .db_page import read
+            try:
+                return json.dumps(read(*args[:4],args[4:]),ensure_ascii=False,separators=(", ",": "))
+            except (sqlite3.Error, OSError, ValueError) as err:
+                self.fail_as("database",f"The database said: {err}.")
         if n == "db_query":
             return self.traced_query(e, args, *site) if site else self.db_query(e, args)
         if n == "db_indexes":

@@ -1,0 +1,23 @@
+when someone opens "/orders"
+  set wanted to the form field "status".
+  if the form field "key" is ""
+    run the page "orders" on "orders.db" by "priority" ascending with "status", wanted and remember the rows as rows.
+  otherwise
+    set previous to the form field "priority" as a number.
+    set key to the form field "key" as a number.
+    run the page "orders" on "orders.db" by "priority" ascending with "status", wanted, previous, key and remember the rows as rows.
+  that's all.
+  reply rows.
+that's all.
+
+when someone opens "/recent"
+  set wanted to the form field "status".
+  if the form field "key" is ""
+    run the page "orders" on "orders.db" by "priority" descending with "status", wanted and remember the rows as rows.
+  otherwise
+    set previous to the form field "priority" as a number.
+    set key to the form field "key" as a number.
+    run the page "orders" on "orders.db" by "priority" descending with "status", wanted, previous, key and remember the rows as rows.
+  that's all.
+  reply rows.
+that's all.

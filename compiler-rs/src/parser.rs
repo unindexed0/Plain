@@ -3872,6 +3872,9 @@ impl<'a> Parser<'a> {
             }
             return self.err("Write it like: wait 2 seconds, or: wait 300 milliseconds.");
         }
+        if k == "RUN" && n > 1 && toks[1].is_word(&["page"]) {
+            return self.page_stmt(toks);
+        }
         if k == "RUN" && n > 1 && toks[1].is_word(&["query"]) {
             return self.query_stmt(toks);
         }
@@ -3987,6 +3990,38 @@ impl<'a> Parser<'a> {
             return self.err(format!("I don't know the word \"{}\".{}", toks[0].text, hint));
         }
         self.err(format!("I couldn't understand this sentence: \"{}\".{}", show(toks), self.hint(toks)))
+    }
+
+    fn page_stmt(&mut self,toks:&[Tok]) -> Res<S> {
+        let how="Write it like: run the page \"orders\" on \"orders.db\" by \"priority\" ascending with \"status\", wanted[, priority, id] and remember the rows as rows.";
+        let n=toks.len();
+        if n<14 || [2,4,6,9].iter().any(|i|toks[*i].kind!="STR") ||
+            toks[10].kind!="COMMA" || toks[n-2].kind!="ANSWER_AS" || toks[n-1].kind!="WORD" ||
+            !toks[3].is_word(&["on"]) || toks[5].kind!="BY" ||
+            !toks[7].is_word(&["ascending","descending"]) || !toks[8].is_word(&["with"]) {
+            return self.err(how);
+        }
+        let (table,db,sort,field)=(&toks[2].value,&toks[4].value,&toks[6].value,&toks[9].value);
+        let identifier=|s:&str| !s.is_empty() && s.len()<=63 &&
+            s.bytes().enumerate().all(|(i,b)| b.is_ascii_alphabetic() || b==b'_' || i>0 && b.is_ascii_digit());
+        if [table,sort,field].iter().any(|s|!identifier(s)) || db.is_empty() || db.contains('\0')
+            || db==":memory:" || ["file:","postgres://","postgresql://"].iter().any(|prefix| db.to_ascii_lowercase().starts_with(prefix)) {
+            return self.err("A page needs simple literal table and column names and a database pathname.");
+        }
+        let parts=split_top(&toks[11..n-2],&["COMMA"]);
+        if ![1,3].contains(&parts.len()) || parts.iter().any(|p|p.is_empty()) { return self.err(how); }
+        let (direction,op)=if toks[7].value=="ascending" {("ASC",">")} else {("DESC","<")};
+        let base=format!("SELECT * FROM \"{table}\" WHERE \"{field}\" = ? AND \"{sort}\" IS NOT NULL AND typeof(\"_id\") = 'integer'");
+        let base=format!("{base} AND typeof(\"{sort}\") IN ('integer','real','text') AND CASE WHEN typeof(\"{sort}\") = 'real' THEN abs(\"{sort}\") <= 1.7976931348623157e308 ELSE 1 END");
+        let order=format!(" ORDER BY \"{sort}\" {direction}, \"_id\" {direction} LIMIT ?");
+        let (first,later)=if parts.len()==3 {
+            (format!("{base} AND \"{sort}\" = ? AND \"_id\" {op} ?{order}"),
+             format!("{base} AND \"{sort}\" {op} ?{order}"))
+        } else {(format!("{base}{order}"),String::new())};
+        let mut args=vec![text(db),text(table),text(&first),text(&later)];
+        for part in parts { args.push(self.one_expr(part,"a page filter or cursor value")?); }
+        let target=self.define(&toks[n-1]);
+        Ok(self.at(St::Assign {target,expr:builtin("db_page",args)}))
     }
 
     /// run the query "select ..." on "app.db" [with a, b and c] [and remember the rows as rows]

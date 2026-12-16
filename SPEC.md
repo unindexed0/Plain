@@ -1683,6 +1683,9 @@ and deployment requirements. Local-file and standalone SQL behavior do not chang
 
 ### 9.8 Databases
 
+[Read-only SQLite pages](DATABASE-PAGES.md) filter, sort, and continue in SQLite
+without materializing a kept collection.
+
 Managed app tables journal successful automatic column additions in the
 same transaction as the row write. Explicit migration renames preserve
 values and SQLite index references without copying rows. Use the [SQLite backup procedure](SQLITE-BACKUP.md) to verify a separate restored copy before switching any app. See [Managed SQLite column migrations](MIGRATION-PREVIEW.md) for read-only schema preview and version semantics.
