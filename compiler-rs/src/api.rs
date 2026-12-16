@@ -2,7 +2,9 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::core::{stmt_exprs, walk, walk_expr, Ex, S};
+use crate::core::{stmt_exprs, walk, walk_expr, Ex, Spec, S};
+use crate::parser::Kinds;
+use std::collections::HashSet;
 use crate::syntax::{EngError, Res};
 use crate::types::{Ty, Types};
 
@@ -127,9 +129,77 @@ fn owned(paths: &mut Map<String,Value>, address: &str, edit: &str, workspace:boo
     }
 }
 
+pub fn request_contract(kinds:&Kinds,path:&str,p_kind:&str,q_kind:&str,b_kind:&str) -> Result<String,&'static str>{
+    fn name(s:&str)->bool{
+        let mut b=s.bytes();
+        b.next().is_some_and(|c| c.is_ascii_alphabetic()||c==b'_')&&
+            b.all(|c|c.is_ascii_alphanumeric()||c==b'_')
+    }
+    let invalid_path="A checked API path uses /api/ and literal parts or whole {field} parts.";
+    let mut placeholders=HashSet::new();
+    let mut repeated=false;
+    for part in path.strip_prefix("/api/").ok_or(invalid_path)?.split('/') {
+        if let Some(field)=part.strip_prefix('{').and_then(|s|s.strip_suffix('}')).filter(|s|name(s)){
+            repeated|=!placeholders.insert(field);
+        }else if part.is_empty()||!part.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')){
+            return Err(invalid_path);
+        }
+    }
+    let mut values=Vec::new();
+    let mut wire=HashSet::new();
+    let mut at_path=HashSet::new();
+    for (location,k) in [("path",p_kind),("query",q_kind),("body",b_kind)]{
+        if k.is_empty()&&location!="body"{continue;}
+        let kind=kinds.by_name.get(k).filter(|k|k.parent.is_empty()&&k.members.is_empty()&&!k.fields.is_empty())
+            .ok_or("A checked request needs a plain, nonempty kind for each declared part.")?;
+        for key in &kind.fields{
+            let field=kind.field_display[key].replace(' ',"_");
+            let specs=kind.field_specs.borrow();
+            let invalid="Checked fields need identifier names and an explicit number, text or yes/no type.";
+            if !name(&field){return Err(invalid);}
+            let typ=match specs.get(key){Some(Spec::Int)=>"integer",Some(Spec::Text)=>"string",Some(Spec::Bool)=>"boolean",_=>return Err(invalid)};
+            if location!="body"&&!wire.insert(field.clone()){return Err("Checked path and query fields must have distinct names.");}
+            if location=="path"{at_path.insert(field.clone());}
+            values.push((location,field,typ));
+        }
+    }
+    if repeated||!at_path.iter().map(String::as_str).collect::<HashSet<_>>().eq(&placeholders){
+        return Err("The checked path kind must name each path placeholder exactly once.");
+    }
+    if values.len()>128{return Err("A checked request can have at most 128 fields.");}
+    Ok(serde_json::to_string(&values).expect("static request contract"))
+}
+
+fn typed_operation(access:&str,encoded:&str)->Value{
+    let mut parameters=vec![json!({"name":"X-Plain-CSRF","in":"header","required":true,"schema":{"type":"string"}})];
+    let mut properties=Map::new();
+    for (loc,field,kind) in serde_json::from_str::<Vec<(String,String,String)>>(encoded).expect("static request contract"){
+        let mut schema=json!({"type":kind});
+        if kind=="integer"{
+            schema["format"]=json!("int64");
+            schema["minimum"]=json!(-999999999999999999_i64);
+            schema["maximum"]=json!(999999999999999999_i64);
+            schema["x-plain-integer-token"]=json!(true);
+        }
+        if loc=="body"{properties.insert(field,schema);}
+        else{parameters.push(json!({"name":field,"in":loc,"required":true,"schema":schema}));}
+    }
+    let required:Vec<_>=properties.keys().collect();
+    let err=json!({"type":"object","properties":{"error":{"type":"string"},
+        "in":{"type":"string","enum":["path","query","body"]},"field":{"type":"string"}},"required":["error"]});
+    let problem=|description:&str|response(description,err.clone());
+    json!({"responses":{"default":{"description":"The authored handler's response."},
+        "400":problem("Invalid request input."),"403":problem("Forbidden."),
+        "413":problem("The JSON object is too large."),"415":problem("Expected application/json.")},
+        "x-plain-access":access,"parameters":parameters,
+        "requestBody":{"required":true,"content":{"application/json":{"schema":
+            {"type":"object","properties":properties,"required":required,"additionalProperties":false}}}}})
+}
+
 pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
     let mut components = Map::new();
     let mut paths = Map::new();
+    let mut checked = Map::new();
     for st in walk(prog) {
         for expr in stmt_exprs(&st) {
             let mut all = Vec::new();
@@ -139,6 +209,11 @@ pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
                 if matches!(name.as_str(),"api_owned"|"api_workspace") {
                     let (Ex::Text(path),Ex::Text(edit)) = (&args[0].k,&args[1].k) else { unreachable!() };
                     if !paths.contains_key(path) { owned(&mut paths,path,edit,name=="api_workspace"); }
+                    continue;
+                }
+                if name=="api_typed" {
+                    let (Ex::Text(encoded),Ex::Text(path),Ex::Text(access))=(&args[0].k,&args[1].k,&args[2].k) else {unreachable!()};
+                    checked.insert(path.clone(),typed_operation(access,encoded));
                     continue;
                 }
                 if name=="api_resource" {
@@ -173,6 +248,7 @@ pub fn openapi(prog: &[S], types: &Types) -> Res<String> {
             }
         }
     }
+    for (path,op) in checked { paths.entry(path).or_insert_with(||json!({}))["post"]=op; }
     Ok(json!({"openapi": "3.1.0", "info": {"title": "Plain app API", "version": "1"},
               "paths": paths, "components": {"schemas": components}}).to_string())
 }

@@ -1,0 +1,20 @@
+The app is called "Typed orders".
+
+A warehouse has a warehouse (number).
+A delivery has a priority (yes/no).
+An order has a reference (text) and parcels (number).
+
+run the query "create table if not exists orders (warehouse integer, priority text, reference text, parcels integer)" on "orders.db".
+
+On the "Home" screen
+  show a heading "Orders".
+That's all.
+
+The app checks "/api/orders/{warehouse}" with path "warehouse" query "delivery" and body "order".
+
+When someone posts to "/api/orders/{warehouse}"
+  set details to the body of the request as an order.
+  run the query "insert into orders values (?, ?, ?, ?)" on "orders.db" with the form field "warehouse" as a number, the form field "priority", the reference of details and the parcels of details.
+  reply with status 201.
+  reply details as json.
+That's all.

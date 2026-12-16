@@ -5721,6 +5721,16 @@ impl<'a> Parser<'a> {
             return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_owned",
                 args.into_iter().map(text).collect()))))));
         }
+        if w(0, &["app"]) && w(1, &["checks"]) {
+            if !matches!(n, 11 | 13) || [2,5,7,10].iter().any(|&i| k[i]!="STR")
+                || ![ (3,"with"),(4,"path"),(6,"query"),(8,"and"),(9,"body") ].iter().all(|&(i,s)| toks[i].value==s)
+                || (n==13 && (!w(11,&["for"]) || k[12]!="STR" || toks[12].value.is_empty())) {
+                return self.err("Write it like: the app checks \"/api/order/{id}\" with path \"order path\" query \"order query\" and body \"order body\".");
+            }
+            let mut args: Vec<E> = [2,5,7,10].iter().map(|&i| text(&toks[i].value)).collect();
+            args.push(text(if n==13 {&toks[12].value} else {""}));
+            return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_typed",args))))));
+        }
         if w(0, &["app"]) && w(1, &["serves"]) {
             if !matches!(n, 5 | 7) || k[2] != "STR"
                 || toks[3].value != "as" || toks[4].value != "resource"
@@ -6793,7 +6803,7 @@ impl<'a> Parser<'a> {
                     onlys.push(s.clone());
                     continue;
                 }
-                if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_owned").is_some() {
+                if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_owned").is_some() || app_marker(e, "app_typed").is_some() {
                     apis.push(s.clone());
                     continue;
                 }
@@ -6823,7 +6833,7 @@ impl<'a> Parser<'a> {
                 if app_marker(e, "app_only").is_some() {
                     return Err(fail("Who can open a screen or tap a button is said once for the whole app, outside screens, taps and commands: only someone signed in can open the \"Today\" screen.".into(), &st));
                 }
-                if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_owned").is_some() {
+                if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_owned").is_some() || app_marker(e, "app_typed").is_some() {
                     return Err(fail("An app API is declared outside screens, taps and commands.".into(), &st));
                 }
             }
@@ -6844,6 +6854,9 @@ impl<'a> Parser<'a> {
         let starts: Vec<S> = root.iter().filter(|s| is_app_handler(s) == Some("app_start")).cloned().collect();
         let rest: Vec<S> = root.iter().filter(|s| is_app_handler(s).is_none()).cloned().collect();
         if screens.is_empty() {
+            if let Some(node) = apis.iter().find(|s| matches!(&s.k, St::Eval(e) if app_marker(e,"app_typed").is_some())) {
+                return Err(fail("A checked API needs a Home screen.".into(),node));
+            }
             if let Some(node) = taps.iter().chain(starts.iter()).next() {
                 return Err(fail("An app needs at least one screen: on the \"Home\" screen ... that's all.".into(), node));
             }
@@ -7953,6 +7966,62 @@ impl<'a> Parser<'a> {
         if apis.is_empty() {
             return Ok(out);
         }
+        let mut links = String::new();
+        let mut typed_paths = HashSet::new();
+        for s in &apis {
+            let St::Eval(e)=&s.k else {unreachable!()};
+            let Some(args)=app_marker(e,"app_typed") else {continue};
+            let path=text_value(&args[0]);
+            let role=text_value(&args[4]);
+            let accounts=self.app.as_ref().unwrap().accounts.as_ref();
+            let encoded=crate::api::request_contract(self.kinds,&path,&text_value(&args[1]),
+                &text_value(&args[2]),&text_value(&args[3])).map_err(|e| fail(e.into(),s))?;
+            if !role.is_empty() && !accounts.is_some_and(|a| a.contains(&role)) {
+                return Err(fail("A checked API role must be declared by the app.".into(),s));
+            }
+            let overlaps=|other:&str| {
+                let a: Vec<_>=path.trim_matches('/').split('/').collect();
+                let b: Vec<_>=other.trim_matches('/').split('/').collect();
+                let wild=|x:&str| x.starts_with('{')&&x.ends_with('}');
+                a.len()==b.len()&&a.iter().zip(b).all(|(&x,y)|x==y||wild(x)||wild(y))
+            };
+            let candidates: Vec<_>=out.iter().enumerate().filter_map(|(i,r)| {
+                let St::Handler{cond,..}=&r.k else {return None};
+                let a=app_marker(cond,"web_is")?;
+                (matches!(text_value(&a[0]).as_str(),"POST"|"*")&&overlaps(&text_value(&a[1]))).then_some((i,a))
+            }).collect();
+            if typed_paths.contains(&path)||candidates.len()!=1||candidates[0].1.len()!=2
+                ||text_value(&candidates[0].1[0])!="POST"||text_value(&candidates[0].1[1])!=path {
+                return Err(fail("A checked API needs exactly one matching ordinary POST rule and no overlapping POST rule.".into(),s));
+            }
+            if apis.iter().any(|o| matches!(&o.k,St::Eval(e) if app_marker(e,"app_rest").is_some_and(|a|overlaps(&text_value(&a[0]))))) {
+                return Err(fail("A checked API cannot overlap a generated resource.".into(),s));
+            }
+            if apis.iter().any(|o| matches!(&o.k, St::Eval(e) if app_marker(e,"app_owned").is_some_and(|a| {
+                let base=text_value(&a[0]); overlaps(&base)||overlaps(&format!("{base}/{{_owned_key}}"))
+            }))) {
+                return Err(fail("A checked API cannot overlap a generated owned record route.".into(),s));
+            }
+            typed_paths.insert(path.clone());
+            let i=candidates[0].0;
+            let r=out[i].clone();
+            let St::Handler{body:action,..}=&r.k else {unreachable!()};
+            let access=if !role.is_empty(){format!("role: {role}")}else if accounts.is_some(){"signed-in".into()}else{"session".into()};
+            let meta=builtin("api_typed",vec![text(&encoded),text(&path),text(&access)]);
+            let check=cmp("==",piece("typed check",vec![meta,text(&path)]),text("ok"));
+            let mut guarded=vec![at(St::If{cond:check,then:action.clone(),else_:RefCell::new(None)},s)];
+            if accounts.is_some(){
+                let roles=if role.is_empty(){vec![]}else{vec![role]};
+                let cond=allowed(self,&roles);
+                let deny=at(St::Eval(piece("rest denied",vec![])),s);
+                let mut auth=self.account_refresh(s);
+                auth.push(at(St::If{cond,then:body(guarded),else_:RefCell::new(Some(vec![deny]))},s));
+                guarded=auth;
+            }
+            out[i]=at(St::Handler {cond:builtin("web_is",vec![text("POST"),text(&path),text("rest-header-token")]),
+                body:body(guarded)},&r);
+            links.push_str(&format!("<li>POST <a href=\"{path}\">{path}</a></li>"));
+        }
         let mut paths: Vec<(String, String)> = out.iter().filter_map(|s| {
             let St::Handler { cond, .. } = &s.k else { return None };
             let args = app_marker(cond, "web_is")?;
@@ -7978,9 +8047,9 @@ impl<'a> Parser<'a> {
             Ok(())
         };
         let reply = |value: E, src: &S| at(St::Reply { parts: vec![value], buttons: vec![] }, src);
-        let mut links = String::new();
         for s in &apis {
             let St::Eval(e) = &s.k else { unreachable!() };
+            if app_marker(e,"app_typed").is_some(){continue;}
             if let Some(args) = app_marker(e, "app_owned") {
                 let path = text_value(&args[0]);
                 let current = self.make_var(&text_value(&args[1]));

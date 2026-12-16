@@ -155,13 +155,14 @@ def roles(frontend, where):
         assert operator.call("GET")[2] == b'{"status":"owned"}'
 
 
-results = []
-for frontend in ("python", "rust", "reference"):
-    if REAL not in ("all", frontend):
-        continue
-    with tempfile.TemporaryDirectory() as d:
-        results.append(exercise(frontend, pathlib.Path(d)))
-    with tempfile.TemporaryDirectory() as d:
-        roles(frontend, pathlib.Path(d))
-    print(frontend, "CRUD, documented statuses, strict JSON, session and role denial OK")
-assert all(x == results[0] for x in results)
+if __name__ == "__main__":
+    results = []
+    for frontend in ("python", "rust", "reference"):
+        if REAL not in ("all", frontend):
+            continue
+        with tempfile.TemporaryDirectory() as d:
+            results.append(exercise(frontend, pathlib.Path(d)))
+        with tempfile.TemporaryDirectory() as d:
+            roles(frontend, pathlib.Path(d))
+        print(frontend, "CRUD, documented statuses, strict JSON, session and role denial OK")
+    assert all(x == results[0] for x in results)

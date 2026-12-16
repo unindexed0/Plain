@@ -25,7 +25,7 @@ impl NestedCancel {
 
 const DECLS: &str = include_str!("../../runtime/declarations.llvm"); // shared with plainc
 
-pub const RUNTIME: [(&str, &str); 32] = [
+pub const RUNTIME: [(&str, &str); 33] = [
     ("python.c", include_str!("../../runtime/python.c")),
     ("crypto.c", include_str!("../../runtime/crypto.c")),
     ("wasm/sjlj.c", include_str!("../../runtime/wasm/sjlj.c")),
@@ -35,6 +35,7 @@ pub const RUNTIME: [(&str, &str); 32] = [
     ("web.c", include_str!("../../runtime/web.c")),
     ("rest_api.h", include_str!("../../runtime/rest_api.h")),
     ("owned_records.h", include_str!("../../runtime/owned_records.h")),
+    ("typed_request.h", include_str!("../../runtime/typed_request.h")),
     ("db.c", include_str!("../../runtime/db.c")),
     ("workspace_cache.h", include_str!("../../runtime/workspace_cache.h")),
     ("postgres.h", include_str!("../../runtime/postgres.h")),
@@ -1579,7 +1580,7 @@ impl<'a> Gen<'a> {
                 let v = self.conv(a, at.as_ref().unwrap(), &fl);
                 self.call("ptr", "pl_decimals", &format!("double {}, i64 {}", v, vs[1]))
             }
-            "api_resource" | "api_owned" | "api_workspace" => a.clone(),
+            "api_resource" | "api_typed" | "api_owned" | "api_workspace" => a.clone(),
             "workspace_acl" => {
                 let signature = vec!["ptr";12].join(", ");
                 self.cdecls.insert("pl_workspace_acl".into(),format!("declare ptr @pl_workspace_acl({signature})"));

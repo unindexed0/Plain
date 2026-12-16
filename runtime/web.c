@@ -140,7 +140,7 @@ typedef struct {
     int live;                    /* the rule changed what every visitor shares: tell the pages that are open */
     Buf req, page;
     char *method, *path, *location, *cookie, *file_body;
-    const char *headers_end, *raw_body;
+    const char *headers_end, *raw_body, *raw_query;
     size_t raw_len;
     long long visitor;
     char nonce[33], token[65];
@@ -1252,6 +1252,7 @@ static int take_request(void) {
         target[sp2 - sp - 1] = 0;
         char *q = strchr(target, '?');
         if (q) *q = 0;
+        rq->raw_query = q ? q+1 : "";
         path = target;
         nfields = 0;
         keys = vals = NULL;
@@ -2664,11 +2665,13 @@ static void chart(Buf *b, const char *kind, List *l) {
 #undef nfields
 #include "owned_records.h"
 #define nfields (rq->nfields)
+#include "typed_request.h"
 
 char *pl_app_piece(const char *kind, List *l) {
     Buf b = {0};
     buf_puts(&b, "");
     kind = nz(kind);
+    if (!strcmp(kind, "typed check")) return typed_check(part(l, 0), part(l, 1));
     if (!strcmp(kind, "rest resource")) return rest_resource((char*)part(l, 0), part(l, 1));
     if (!strcmp(kind, "rest denied")) { rest_reply(403,"{\"error\":\"Forbidden\"}");return pl_strdup(""); }
     if (!strcmp(kind, "api json")) {

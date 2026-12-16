@@ -1168,7 +1168,7 @@ class Gen:
             self.cdecls["pl_owned_acl"] = "declare ptr @pl_owned_acl(ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr)"
             args = ", ".join(f"ptr {v}" for v in [*vs, self.desc(ts[0])])
             return self.call("ptr", "pl_owned_acl", args)
-        if n in ("api_resource", "api_owned", "api_workspace"):
+        if n in ("api_resource", "api_typed", "api_owned", "api_workspace"):
             return a
         if n in ("to_json", "api_data"):
             return self.call("ptr", "pl_to_json", f"i64 {self.to_slot(a, at)}, ptr {self.desc(at)}")

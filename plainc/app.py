@@ -158,6 +158,13 @@ def app_sentence(p, toks):
                 p.err("Workspace records need a distinct text field and a declared edit role.")
             args.extend((tenant,grants))
         return p.at(Eval(Builtin("app_owned", [Text(x) for x in args])))
+    if len(toks) >= 2 and is_word(toks[0], "app") and is_word(toks[1], "checks"):
+        if (len(toks) not in (11, 13) or any(k[i] != "STR" for i in (2, 5, 7, 10))
+                or [toks[i].value for i in (3, 4, 6, 8, 9)] != ["with", "path", "query", "and", "body"]
+                or (len(toks) == 13 and (toks[11].value != "for" or k[12] != "STR" or not toks[12].value))):
+            p.err('Write it like: the app checks "/api/order/{id}" with path "order path" query "order query" and body "order body".')
+        args = [Text(toks[i].value) for i in (2, 5, 7, 10)]
+        return p.at(Eval(Builtin("app_typed", args + [Text(toks[12].value if len(toks) == 13 else "")])))
     if len(toks) >= 2 and is_word(toks[0], "app") and is_word(toks[1], "serves"):
         if (len(toks) not in (5, 7) or k[2] != "STR" or
                 [t.value for t in toks[3:5]] != ["as", "resource"] or
@@ -1050,7 +1057,7 @@ def lower(root, p):
     for s in root:
         if isinstance(s, Eval) and is_app_marker(s.expr, "app_only"):
             onlys.append(s)
-        elif isinstance(s, Eval) and (is_app_marker(s.expr, "app_api") or is_app_marker(s.expr, "app_rest") or is_app_marker(s.expr, "app_owned")):
+        elif isinstance(s, Eval) and (is_app_marker(s.expr, "app_api") or is_app_marker(s.expr, "app_rest") or is_app_marker(s.expr, "app_owned") or is_app_marker(s.expr, "app_typed")):
             apis.append(s)
         elif isinstance(s, Eval) and is_app_marker(s.expr, "app_keeps"):
             for v in s.expr.args:
@@ -1091,7 +1098,7 @@ def lower(root, p):
         return out
 
     for st in walk_stmts(root):
-        if isinstance(st, Eval) and (is_app_marker(st.expr, "app_api") or is_app_marker(st.expr, "app_rest")):
+        if isinstance(st, Eval) and (is_app_marker(st.expr, "app_api") or is_app_marker(st.expr, "app_rest") or is_app_marker(st.expr, "app_typed") or is_app_marker(st.expr, "app_owned")):
             fail("An app API is declared outside screens, taps and commands.", st)
         if isinstance(st, Eval) and is_app_marker(st.expr, "app_keeps"):
             fail('What the app keeps is said once for the whole app, outside screens, taps and commands: '
@@ -1112,6 +1119,9 @@ def lower(root, p):
                                     s.cond.name in ("app_screen", "app_tap", "app_start"))]
 
     if not screens:
+        typed = next((s for s in apis if s.expr.name == "app_typed"), None)
+        if typed:
+            fail("A checked API needs a Home screen.", typed)
         node = (taps + starts)[0] if taps or starts else None
         if node is not None:
             fail('An app needs at least one screen: on the "Home" screen ... that\'s all.', node)
@@ -1673,8 +1683,49 @@ def lower(root, p):
             args.append(Text("rest-header-token"))
         out.append(at(Handler(Builtin("web_is", args), body), src))
 
+    from .typed_request import contract
     links = []
+    typed_paths = set()
     for s in apis:
+        if s.expr.name != "app_typed":
+            continue
+        address, path_kind, query_kind, body_kind, access_role = (a.value for a in s.expr.args)
+        try:
+            encoded = contract(p.kinds, address, path_kind, query_kind, body_kind)
+        except ValueError as err:
+            fail(str(err), s)
+        role_list = [access_role] if access_role else []
+        if access_role and (app["accounts"] is None or access_role not in app["accounts"]):
+            fail("A checked API role must be declared by the app.", s)
+        def overlaps(other):
+            a, b = address.strip("/").split("/"), other.strip("/").split("/")
+            return len(a) == len(b) and all(x == y or (x.startswith("{") and x.endswith("}")) or
+                                           (y.startswith("{") and y.endswith("}")) for x, y in zip(a, b))
+        targets = [r for r in out if isinstance(r, Handler) and is_app_marker(r.cond, "web_is")
+                   and r.cond.args[0].value in ("POST", "*") and overlaps(r.cond.args[1].value)]
+        if (address in typed_paths or len(targets) != 1 or len(targets[0].cond.args) != 2 or
+                [a.value for a in targets[0].cond.args] != ["POST", address]):
+            fail("A checked API needs exactly one matching ordinary POST rule and no overlapping POST rule.", s)
+        r = targets[0]
+        if any(other.expr.name == "app_rest" and overlaps(other.expr.args[0].value) for other in apis):
+            fail("A checked API cannot overlap a generated resource.", s)
+        for other in apis:
+            if other.expr.name == "app_owned":
+                base = other.expr.args[0].value
+                if overlaps(base) or overlaps(base + "/{_owned_key}"):
+                    fail("A checked API cannot overlap a generated owned record route.", s)
+        typed_paths.add(address)
+        access = "role: " + access_role if access_role else "signed-in" if app["accounts"] is not None else "session"
+        meta = Builtin("api_typed", [Text(encoded), Text(address), Text(access)])
+        guarded = [at(If(Cmp("==", piece("typed check", [meta, Text(address)]), Text("ok")), r.body), s)]
+        if app["accounts"] is not None:
+            guarded = refresh(s) + [at(If(allowed(role_list), guarded, [at(Eval(piece("rest denied", [])), s)]), s)]
+        r.body = guarded
+        r.cond.args.append(Text("rest-header-token"))
+        links.append(f'<li>POST <a href="{address}">{address}</a></li>')
+    for s in apis:
+        if s.expr.name == "app_typed":
+            continue
         if s.expr.name == "app_owned":
             address, name, key, owner, edit, required_role, *ws = s.expr.args
             current = p.make_var(name.value)

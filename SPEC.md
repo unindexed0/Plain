@@ -1480,8 +1480,46 @@ application/json and a JSON object. The maximum encoded object is 65,536 bytes, 
 unpaired Unicode surrogates or U+0000 strings) return 400, the wrong media type returns 415, and an
 oversized body or merged result returns 413. A refused write leaves the resource unchanged. Generated
 OpenAPI describes the methods, media types, headers and documented responses. Use a concrete path,
-not parameters or wildcards. Typed request fields, database-backed collections and generated IDs are
-not provided by this resource declaration.
+not parameters or wildcards. Database-backed collections and generated IDs are not provided by this
+resource declaration.
+
+#### Checked JSON POST rules
+
+An app can validate a handwritten POST rule before its first sentence runs. Declare one checked rule at
+the top level, with the very same address as an ordinary `when someone posts to` rule:
+
+    a warehouse has a warehouse (number).
+    a delivery has a priority (yes/no).
+    an order has a reference (text) and parcels (number).
+    the app checks "/api/orders/{warehouse}" with path "warehouse" query "delivery" and body "order".
+
+The quoted names refer to kinds. Use `""` when there are no path or query fields. The body kind is always
+present. Kinds are flat, nonempty and not inherited or sums. Every field must have the explicit type
+`number`, `text` or `yes/no`. Spaces in field names become underscores on the wire. Each template
+placeholder needs one path field; query and path names must be distinct. All fields are required and
+an unlisted query or body field is refused. Checked routes cannot overlap another POST, an any-method rule
+or a generated session resource, owned-record, or workspace record API. They do not change routing for
+other verbs or version APIs.
+
+The client first obtains a visitor cookie and the X-Plain-CSRF token, then sends it as a header with
+application/json. If the app has accounts, the caller must be signed in. Append `for "operator"` to require
+a declared role, checked on the server before validation. Path and query values are decoded independently,
+with UTF-8 percent escapes; duplicate query names are refused. A number is an optional minus sign and
+at most 18 decimal digits without leading zeroes (0 and -0 are allowed). A yes/no query or path value is
+`true` or `false`. JSON uses actual numbers, strings and booleans; quoted numbers, exponents, decimals,
+and null do not coerce. JSON has the same size and well-formedness limits as session resources.
+
+An invalid field returns HTTP 400 with e.g. `{"error":"Invalid request field","in":"body","field":"parcels"}`.
+The server does not run the POST body. Wrong media is 415, oversized JSON is 413, and access or CSRF denial
+is 403. After a successful check, the form field expression sees only the validated path/query fields
+(still as text), and the original JSON body can be read as the declared kind. The authored handler chooses
+its response status/body and can use bound SQLite queries. A rejected input cannot execute those queries.
+Successful handler failures or rollback are governed by the ordinary database rules.
+
+OpenAPI 3.1 publishes the parameters, required fields, body schema, and validation responses from the same
+contract; the x-plain-integer-token extension records the lexical restriction not expressible in standard
+JSON Schema numeric validation. The handler's own response is not inferred. See
+`examples/apps/typed-order.eng` for a successful insert and the HTTP acceptance test for error examples.
 
 #### Owner-bound records
 

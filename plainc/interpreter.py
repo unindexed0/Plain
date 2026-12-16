@@ -851,6 +851,9 @@ class Interpreter:
             from .uploads import keep
             return keep(self.ctx["chat"], self.ctx["uploads"][a], args[1], args[2])
         if n == "app_piece":
+            if a == "typed check":
+                from .typed_request import validate
+                return validate(self.ctx, *args[1], self.csrf())
             if a == "rest resource":
                 from .rest_api import resource
                 return resource(self.ctx, *args[1], self.csrf())
@@ -955,7 +958,7 @@ class Interpreter:
         if n == "owned_acl":
             from .owned_records import run
             return run(self.ctx, *args, self.csrf())
-        if n in ("api_resource", "api_owned", "api_workspace"):
+        if n in ("api_resource", "api_typed", "api_owned", "api_workspace"):
             return a
         if n in ("to_json", "api_data"):
             return json_text(a, self.T(e.args[0]))
@@ -1874,7 +1877,7 @@ class Interpreter:
         if sid is None:
             sid, new = secrets.randbits(62) + 1, True
         form = form_fields(query)
-        self.ctx = {"chat": sid, "method": method, "path": path, "form": form, "reply": [], "redirect": None,
+        self.ctx = {"chat": sid, "method": method, "path": path, "query": query, "form": form, "reply": [], "redirect": None,
                     "body": body, "headers": request_headers, "text": "", "name": "",
                     "nonce": secrets.token_hex(16), "submitted_token": "", "address": address}
         secure = "; Secure" if getattr(self, "tls", None) else ""

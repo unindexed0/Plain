@@ -1186,7 +1186,7 @@ class Checker:
             for t in ts[1:]:
                 self.eq(t, TEXT, "An owned record route uses text configuration.")
             return a0
-        if n in ("api_resource", "api_owned", "api_workspace"):
+        if n in ("api_resource", "api_typed", "api_owned", "api_workspace"):
             return TEXT
         if n in ("to_text", "to_json", "api_data"):
             self.rounded(a0)

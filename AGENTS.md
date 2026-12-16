@@ -679,6 +679,13 @@ the scalar, nested-cancel, channel, task-deadline, HTTP or parallel-debug previe
 
 For the opt-in [Linux mixed fixture preview](docs/mixed-fixture-preview.md), keep each case's port, file, SQLite state, and environment separate. Keep reports in source order and do not change ordinary fixture runs.
 
+To check an authored JSON POST before it can write data, declare the path, query and body kinds:
+`the app checks "/api/orders/{warehouse}" with path "warehouse" query "delivery" and body "order".`
+Match it with `when someone posts to "/api/orders/{warehouse}"`. Give fields explicit number,
+text or yes/no types. Read path/query with validated form fields and convert the original body to its
+kind inside the handler. Clients send application/json, the visitor cookie and X-Plain-CSRF.
+A bad field returns 400 and never runs the handler; /openapi.json publishes the request types.
+
 For a session-scoped untyped JSON object, write the app serves "/api/order" as a resource.
 Outside the app, clients must keep the visitor cookie and send X-Plain-CSRF on writes. Add
 for "operator" only for a declared account role. Do not treat this declaration as a public

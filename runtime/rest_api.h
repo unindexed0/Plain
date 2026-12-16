@@ -1,7 +1,7 @@
 /* Private JSON-object resource implementation, included only in web.c.
  * The bounded scanner retains exact input value bytes; no coercion or DB ABI. */
 enum { REST_BYTES = 65536, REST_FIELDS = 128, REST_DEPTH = 32 };
-typedef struct { const char *start,*end; char *name; } RestField;
+typedef struct { const char *start,*end,*value; char *name; } RestField;
 typedef struct { RestField entry[REST_FIELDS]; unsigned n; } RestFields;
 typedef struct { const unsigned char *p,*end; } RestScan;
 
@@ -80,8 +80,10 @@ static int rest_value(RestScan *s,unsigned depth,RestFields *top) {
                 }
                 rest_ws(s);if(!rest_take(s,':'))return 0;
             }
+            rest_ws(s);
+            const unsigned char *value=s->p;
             if(!rest_value(s,depth+1,NULL))return 0;
-            if(top)top->entry[top->n++]=(RestField){(const char *)start,(const char *)s->p,name};
+            if(top)top->entry[top->n++]=(RestField){(const char *)start,(const char *)s->p,(const char *)value,name};
             rest_ws(s);
             if(rest_take(s,close))return 1;
             if(!rest_take(s,','))return 0;

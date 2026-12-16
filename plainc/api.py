@@ -103,6 +103,7 @@ def openapi(prog, types):
                              **{c:response(errors[c],err) for c in ("403","409","503")}}}}
 
     paths = {}
+    checked = {}
     for st in walk_stmts(prog):
         for expr in stmt_exprs(st):
             for e in walk_expr(expr):
@@ -112,6 +113,11 @@ def openapi(prog, types):
                     address, edit = e.args
                     if address.value not in paths:
                         owned(paths, address.value, edit.value, e.name == "api_workspace")
+                    continue
+                if e.name == "api_typed":
+                    from .typed_request import operation
+                    encoded, address, access = e.args
+                    checked[address.value] = operation(access.value, encoded.value)
                     continue
                 if e.name == "api_resource":
                     address, access = e.args
@@ -134,6 +140,8 @@ def openapi(prog, types):
                     responses["404"] = response("The value is missing.", {"type": "object",
                                                 "properties": {"error": {"type": "string"}}, "required": ["error"]})
                 paths[path.value] = {"get": {"responses": responses}}
+    for address, op in checked.items():
+        paths.setdefault(address, {})["post"] = op
     return json.dumps({"openapi": "3.1.0", "info": {"title": "Plain app API", "version": "1"},
                        "paths": paths, "components": {"schemas": components}},
                       ensure_ascii=False, separators=(",", ":"))
