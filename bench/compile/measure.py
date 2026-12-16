@@ -115,6 +115,24 @@ def benchmark_env():
     return env
 
 
+def publish_report(report, output, first):
+    # Use a trusted output directory. A complete first snapshot claims the
+    # name without overwriting any entry, including a dangling symlink.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent,
+                                     prefix=".compile-report-", delete=False) as stream:
+        staged = Path(stream.name)
+        try:
+            json.dump(report, stream, indent=2)
+            stream.write("\n")
+            stream.close()
+            if first:
+                os.link(staged, output)
+            else:
+                os.replace(staged, output)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
 def benchmark(plain, parts, seed, timeout, output, profile=None, application_cache=False):
     plain = plain.resolve(strict=True)
     env = benchmark_env()
@@ -151,7 +169,7 @@ def benchmark(plain, parts, seed, timeout, output, profile=None, application_cac
             row = measure(cmd, work, dict(env, TMPDIR=str(cache)), timeout)
             row.update(name=name, lines=data.count(b"\n"), bytes=len(data), sha256=digest(data))
             report["scenarios"].append(row)
-            output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            publish_report(report, output, first=len(report["scenarios"]) == 1)
             if row["exit_code"] or row["timed_out"]:
                 return 1
     return 0
@@ -173,8 +191,13 @@ def main():
         parser.error("use 1..10000 parts and 1..3600 seconds")
     if args.output.exists() or args.output.is_symlink():
         parser.error("choose a new report file")
-    return benchmark(args.plain, args.parts, args.seed, args.timeout, args.output,
-                     args.profile, args.application_cache)
+    try:
+        return benchmark(args.plain, args.parts, args.seed, args.timeout, args.output,
+                         args.profile, args.application_cache)
+    except FileExistsError as exc:
+        if exc.filename2 != str(args.output):
+            raise
+        parser.error("choose a new report file")
 
 
 if __name__ == "__main__":

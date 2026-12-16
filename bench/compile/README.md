@@ -44,7 +44,9 @@ same Core IR, LLVM IR, explanations and errors for every example.
 
 Use a local release build of Plain, Python 3.9+, clang and Boehm GC development
 headers. The benchmark itself makes no requests. It never executes the generated
-application. Choose a new output filename each run.
+application. Choose a new output filename in a trusted local directory on a
+filesystem supporting hard links. Each finished scenario publishes a complete
+JSON snapshot. An interrupted update leaves the previous snapshot readable.
 
 ```bash
 cargo build --release --locked --manifest-path compiler-rs/Cargo.toml

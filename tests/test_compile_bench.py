@@ -157,6 +157,37 @@ else:
             self.assertEqual(rows[0]["exit_code"], 7)
             self.assertFalse(rows[0]["timed_out"])
 
+    def test_first_report_claim_does_not_overwrite_existing_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "report.json"
+            target = root / "absent"
+            output.symlink_to(target)
+            with self.assertRaises(FileExistsError):
+                measure.benchmark(Path("/bin/true"), 1, 2026, 10, output)
+            self.assertEqual(output.readlink(), target)
+            self.assertFalse(target.exists())
+            self.assertEqual(list(root.iterdir()), [output])
+
+    def test_interrupted_snapshot_keeps_previous_scenario(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "report.json"
+            encode = json.dump
+
+            def fail_later(data, stream, *args, **kwargs):
+                if len(data["scenarios"]) > 1:
+                    stream.write("{")
+                    raise OSError("interrupted report write")
+                return encode(data, stream, *args, **kwargs)
+
+            with patch.object(json, "dump", side_effect=fail_later):
+                with self.assertRaisesRegex(OSError, "interrupted report write"):
+                    measure.benchmark(Path("/bin/true"), 1, 2026, 10, output)
+            self.assertEqual([row["name"] for row in json.loads(output.read_bytes())["scenarios"]],
+                             ["check"])
+            self.assertEqual(list(root.iterdir()), [output])
+
     def test_nonexecutable_compiler_still_records_a_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "not executable"
