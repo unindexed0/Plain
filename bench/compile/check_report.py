@@ -9,6 +9,7 @@ import measure
 
 WORKLOADS = {"large-default": (3000, "default", 600),
              "large-200k-default": (6000, "default", 600),
+             "large-200k-debug": (6000, "debug", 600),
              "bounded-debug": (1000, "debug", 90)}
 
 

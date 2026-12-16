@@ -177,6 +177,7 @@ struct Gen<'a> {
     f: Fn,
     users: HashMap<String, usize>,
     globals: Vec<(String, String, Ty)>,
+    locals_by_owner: HashMap<String, IndexMap<String, Ty>>,
     main_locals: HashSet<String>,
     builders: HashSet<(String, String)>,
     extra: Vec<String>,
@@ -209,6 +210,11 @@ impl<'a> Gen<'a> {
         let all = walk(prog);
         let users = types.variables("user").into_iter().enumerate().map(|(k, (name, _, _))| (name, k)).collect();
         let mut globals = types.variables("global");
+        // Slot and debugger order follows type-checker insertion order within each owner.
+        let mut locals_by_owner: HashMap<String, IndexMap<String, Ty>> = HashMap::new();
+        for (name, owner, ty) in types.variables("local") {
+            locals_by_owner.entry(owner).or_default().insert(name, ty);
+        }
         let web = is_web(prog);
         let temp_list = if web { rule_temporaries(prog) } else { vec![] };
         let kinds = if web { rule_kinds(prog, &temp_list) } else { vec![] };
@@ -237,6 +243,7 @@ impl<'a> Gen<'a> {
             f: Fn::new(String::new()),
             users,
             globals,
+            locals_by_owner,
             main_locals: HashSet::new(),
             builders,
             extra: vec![],
@@ -2370,8 +2377,7 @@ impl<'a> Gen<'a> {
         self.f = Fn::new(header);
         self.f.volatile = walk(&sig.body.borrow()).iter().any(|s| matches!(s.k, St::Try { .. }));
         self.sig = Some((*sig).clone());
-        let local_types: IndexMap<String, Ty> =
-            self.types.variables("local").into_iter().filter(|(_, f, _)| f == &sig.name).map(|(n, _, t)| (n, t)).collect();
+        let local_types = self.locals_by_owner.get(&sig.name).cloned().unwrap_or_default();
         for (name, t) in &local_types {
             self.alloca(&format!("%l.{}", san(name)), llt(t));
         }
@@ -2417,8 +2423,7 @@ impl<'a> Gen<'a> {
         let header = format!("define internal {} @plain.{}(ptr %env{})", llt(&ret), san(name), ps);
         self.f = Fn::new(header);
         self.sig = None;
-        let local_types: IndexMap<String, Ty> =
-            self.types.variables("local").into_iter().filter(|(_, f, _)| f == name).map(|(n, _, t)| (n, t)).collect();
+        let local_types = self.locals_by_owner.get(name).cloned().unwrap_or_default();
         for (n, t) in &local_types {
             self.alloca(&format!("%l.{}", san(n)), llt(t));
         }
@@ -4312,4 +4317,42 @@ fn private_http_native_control() {
     assert_eq!(ir.matches("call ptr @pl_job_start_http_probe(").count(), if gen.http_probe { 2 } else { 0 });
     std::fs::write(dir.join("rust.ll"), &ir).unwrap();
     build_native(&p.prog, &ir, &dir.join("case"), false, None, None).unwrap();
+}
+
+
+#[cfg(test)]
+#[test]
+fn local_slot_index_preserves_owner_type_and_order() {
+    let src = r#"to find the zephyrcount of a number
+  set zebra to the number + 1.
+  set aardvark to zebra + 10.
+  give back aardvark.
+that's all.
+to find the zephyrdecorate of a text
+  set zebra to the text and then "!".
+  set aardvark to zebra and then "?".
+  give back aardvark.
+that's all.
+set amount to 2.
+set transform to a function that turns zebra into zebra + amount.
+say transform applied to 4.
+say the zephyrcount of 2.
+say the zephyrdecorate of "ok".
+"#;
+    let p = crate::compile_source(src, "locals.eng").unwrap();
+    let mut gen = Gen::new(&p.prog, &p.types, "locals.eng");
+    let old = p.types.variables("local");
+    let owners: HashSet<_> = old.iter().map(|(_, f, _)| f.as_str()).collect();
+    assert_eq!(owners.len(), 3);
+    assert_eq!(gen.locals_by_owner.len(), owners.len());
+    for owner in owners {
+        let slots = &gen.locals_by_owner[owner];
+        let expected: Vec<_> = old.iter().filter(|(_, f, _)| f == owner)
+            .map(|(n, _, t)| (n.as_str(), p.types.words(t))).collect();
+        let actual: Vec<_> = slots.iter().map(|(n,t)| (n.as_str(),p.types.words(t))).collect();
+        assert_eq!(actual, expected);
+    }
+    let ir = gen.module().unwrap();
+    assert!(ir.contains("%l.zebra = alloca i64"));
+    assert!(ir.contains("%l.zebra = alloca ptr"));
 }

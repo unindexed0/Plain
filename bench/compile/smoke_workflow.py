@@ -13,6 +13,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 EXPECTED = {"large-default": (3000, "default", 600),
             "large-200k-default": (6000, "default", 600),
+            "large-200k-debug": (6000, "debug", 600),
             "bounded-debug": (1000, "debug", 90)}
 
 
@@ -29,7 +30,7 @@ class WorkflowSmoke(unittest.TestCase):
         self.assertEqual(job["timeout-minutes"], 55)
         run, verify, upload = job["steps"][-3:]
         self.assertEqual(job["env"]["WORKLOAD"],
-                         "${{ github.event_name == 'schedule' && 'large-200k-default' || inputs.workload }}")
+                         "${{ github.event_name == 'schedule' && 'large-200k-debug' || inputs.workload }}")
         record, checkout, install, build = job["steps"][:-3]
         for step in (record, checkout, install, build, run, verify):
             self.assertNotIn("WORKLOAD", step.get("env", {}))
@@ -47,9 +48,9 @@ class WorkflowSmoke(unittest.TestCase):
             with self.subTest(workload=workload):
                 self.exercise(job, "workflow_dispatch", workload)
         self.exercise(job, "workflow_dispatch", choice["default"], fail=True)
-        self.exercise(job, "schedule", "large-200k-default")
-        self.exercise(job, "schedule", "large-200k-default", fail=True)
-        self.exercise(job, "schedule", "large-200k-default", setup_fail=True)
+        self.exercise(job, "schedule", "large-200k-debug")
+        self.exercise(job, "schedule", "large-200k-debug", fail=True)
+        self.exercise(job, "schedule", "large-200k-debug", setup_fail=True)
 
     def exercise(self, job, event, workload, fail=False, setup_fail=False):
         record, _, install, _, run, verify, _ = job["steps"]

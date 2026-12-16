@@ -138,13 +138,24 @@ Wednesday at 06:17 UTC. It records an independent Debug result with a
 105-second overall benchmark budget, including structured partial results.
 The report includes host/runner image identifiers where available, entry
 bytes and lines, per-entry and aggregate elapsed time, and max wait4 RSS.
-The separate **Large compiler benchmark** selects `large-200k-default`
-weekly on Thursday at 06:41 UTC (one 204,001-line project). Manual runs retain
-the existing three choices and their timeouts. The artifact includes the
-JSON report when available and a run log even if setup fails. A successful
-validation logs the report and compiler digests plus a completion marker.
-These digests help detect mixed files; confirm origin from the hosted run,
-not from the log alone.
+The separate **Large compiler benchmark** selects `large-200k-debug`
+weekly on Thursday at 06:41 UTC: one 204,001-line project, using the Debug
+native profile to bound optimizer work. It measures checking, clean build,
+warm build, and build after one deterministic edit. Reproduce the scheduled
+input and profile locally with a new output path:
+
+```bash
+python3 bench/compile/measure.py --parts 6000 --profile debug --seed 2026 --timeout 600 --output results-debug.json
+python3 bench/compile/check_report.py large-200k-debug results-debug.json
+```
+
+The optimized default-profile 102,001- and 204,001-line workloads remain
+separate manual choices. On one local Linux run, the 102,001-line
+default check passed, but its optimized clean build hit the 600-second
+scenario timeout before warm/edited builds. This local observation is not a
+hosted result or a timing comparison with Debug. Failed runs still preserve
+available JSON and the log; expect the completion footer only upon validation.
+The workflow definition alone does not establish hosted measurements.
 
 The multi-app report records SHA-256 digests of the part generator and
 the partition/edit harness under `generator`. These complement the input

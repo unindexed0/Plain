@@ -11,6 +11,7 @@ name: Large compiler benchmark
         options:
           - large-default
           - large-200k-default
+          - large-200k-debug
           - bounded-debug
 
 permissions:
@@ -21,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     env:
-      WORKLOAD: ${{ github.event_name == 'schedule' && 'large-200k-default' || inputs.workload }}
+      WORKLOAD: ${{ github.event_name == 'schedule' && 'large-200k-debug' || inputs.workload }}
     steps:
       - name: Record selected workload
         run: printf 'event=%s\nworkload=%s\ncommit=%s\nref=%s\n' "$GITHUB_EVENT_NAME" "$WORKLOAD" "$GITHUB_SHA" "$GITHUB_REF" > "$RUNNER_TEMP/compile-run.log"
@@ -42,6 +43,7 @@ jobs:
           case "$WORKLOAD" in
             large-default) args=(--parts 3000 --timeout 600) ;;
             large-200k-default) args=(--parts 6000 --timeout 600) ;;
+            large-200k-debug) args=(--parts 6000 --profile debug --timeout 600) ;;
             bounded-debug) args=(--parts 1000 --profile debug --timeout 90) ;;
             *) echo "Unknown benchmark workload" >&2; exit 2 ;;
           esac
