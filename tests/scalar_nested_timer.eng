@@ -1,0 +1,13 @@
+to find the delayed of a number
+  wait 2000 milliseconds.
+  give back the number.
+that's all.
+to find the parent of a number
+  set child to the delayed of the number, in the background.
+  give back (the result of child) + the number.
+that's all.
+set seed to 12.
+set waiting to the parent of seed, in the background.
+set other to seed + 1, in the background.
+say the result of other.
+say the result of waiting.

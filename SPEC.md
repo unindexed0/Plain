@@ -483,6 +483,8 @@ wait for job.
 - The interpreter `engc.py run` does the work at once; the built program does it in a thread. The interpreter has no pending queue: cancellation is a no-op there. Queue outcomes and the moment the work reads files or the network can differ.
 - `the result of x` is read this way only when `result` is not a name, table or the start of a function of your own.
 
+The [experimental scalar steps mode](SCALAR-STEPS-PREVIEW.md) can release a native Linux worker during a supported nested wait. Ordinary builds and unsupported job forms keep the behavior above.
+
 ### 5.5.3 Byte buffers
 
 A byte buffer is a fixed-size value, not a list or text. It starts with zeroes.

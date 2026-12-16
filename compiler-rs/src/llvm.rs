@@ -124,6 +124,7 @@ struct Gen<'a> {
     imported_readings: HashMap<(String, u32), String>,
     cpu: bool,
     cpu_physical_probe: bool,
+    scalar_resume_probe: bool,
     timer_enabled: bool,
     timers: IndexMap<String, i64>,
     coverage: Option<(String, Vec<TracePoint>)>,
@@ -176,6 +177,7 @@ impl<'a> Gen<'a> {
             imported_readings: HashMap::new(),
             cpu: false,
             cpu_physical_probe: false,
+            scalar_resume_probe: false,
             timer_enabled: cfg!(target_os = "linux") && !web && !is_bot(prog)
                 && std::env::var("PLAIN_EXPERIMENTAL_TIMER").as_deref() == Ok("1"),
             timers: IndexMap::new(),
@@ -2151,7 +2153,7 @@ impl<'a> Gen<'a> {
         );
         self.f = Fn::new(header);
         self.f.volatile = walk(&sig.body.borrow()).iter().any(|s| matches!(s.k, St::Try { .. }));
-        self.sig = Some(sig.clone());
+        self.sig = Some((*sig).clone());
         let local_types: IndexMap<String, Ty> =
             self.types.variables("local").into_iter().filter(|(_, f, _)| f == &sig.name).map(|(n, _, t)| (n, t)).collect();
         for (name, t) in &local_types {
@@ -2307,10 +2309,16 @@ impl<'a> Gen<'a> {
 
     /// Background work, as the runtime calls it from its thread: the result as a slot.
     fn job_function(&mut self, lam: &E) -> String {
-        let name = match &lam.k {
-            Ex::Lambda { name, .. } => san(name),
-            _ => unreachable!(),
-        };
+        let Ex::Lambda { name, .. } = &lam.k else { unreachable!() };
+        if self.scalar_resume_probe && self.profile_line.is_none() && !self.cpu
+            && self.debug.is_none() && self.coverage.is_none() && self.coverage_preview.is_none()
+            && !self.timers.contains_key(name) && !is_web(&self.prog) && !is_bot(&self.prog)
+        {
+            if let Some(shape) = scalar_tail_shape::check(lam, self.types, &self.timers) {
+                return self.scalar_job_function(name, shape);
+            }
+        }
+        let name = san(name);
         let ret = self.ty(lam).arg(0).clone();
         self.f = Fn::new(format!("define internal i64 @plain.{}.job(ptr %env)", name));
         let r = self.t();
@@ -2318,6 +2326,24 @@ impl<'a> Gen<'a> {
         let out = self.to_slot(r, &ret);
         self.term(format!("ret i64 {}", out));
         self.f.text()
+    }
+
+    fn scalar_job_function(&mut self, name: &str, shape: scalar_tail_shape::Shape) -> String {
+        if !self.cdecls.contains_key("pl_scalar_tail") {
+            self.cdecls.insert("pl_scalar_tail".into(),
+                "declare i64 @pl_scalar_tail(ptr, ptr, i64, i32, i32)".into());
+            self.extra.push("define internal i64 @plain.scalar_finish(i64 %value, i64 %live) {\n  %sum = add i64 %value, %live\n  ret i64 %sum\n}".into());
+        }
+        let scalar_tail_shape::Shape { leaf, start, end, delay } = shape;
+        let args = format!("ptr @plain.{leaf}, ptr @plain.scalar_finish, i64 %live, i32 {start}, i32 {end}");
+        let call = if let Some(ms) = delay {
+            self.cdecls.insert("pl_scalar_timer_tail".into(),
+                "declare i64 @pl_scalar_timer_tail(ptr, ptr, i64, i32, i32, i64)".into());
+            format!("@pl_scalar_timer_tail({args}, i64 {ms})")
+        } else {
+            format!("@pl_scalar_tail({args})")
+        };
+        format!("define internal i64 @plain.{}.job(ptr %env) {{\n  %capture = getelementptr inbounds i64, ptr %env, i64 1\n  %live = load i64, ptr %capture\n  %result = call i64 {call}\n  ret i64 %result\n}}", san(name))
     }
 
     /// The work for one item, as the runtime calls it from a thread: the item and the result as slots.
@@ -2759,8 +2785,25 @@ fn background_lambdas(prog: &[S]) -> Vec<E> {
     out
 }
 
+const SCALAR_PREVIEW_ENV: &str = "PLAIN_EXPERIMENTAL_SCALAR_STEPS";
+
+fn scalar_preview(prog: &[S], file: &str, unsupported: bool) -> Res<bool> {
+    let enabled = match std::env::var(SCALAR_PREVIEW_ENV).as_deref() {
+        Ok("1") => true,
+        Ok("0") | Err(std::env::VarError::NotPresent) => false,
+        _ => return Err(EngError::new(format!("{SCALAR_PREVIEW_ENV} must be 0 or 1."), 0, file)),
+    };
+    if enabled && (unsupported || !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog)) {
+        return Err(EngError::new("Scalar steps preview requires an uninstrumented native Linux console build.", 0, file));
+    }
+    Ok(enabled)
+}
+
 pub fn emit(prog: &[S], types: &Types, file: &str) -> Res<String> {
-    Gen::new(prog, types, file).module()
+    let mut gen = Gen::new(prog, types, file);
+    let list_profile = std::env::var_os("PLAIN_LIST_PROFILE_LINE").is_some_and(|p| !p.is_empty());
+    gen.scalar_resume_probe = scalar_preview(prog, file, list_profile)?;
+    gen.module()
 }
 
 // ───────────── building ─────────────
@@ -2875,9 +2918,40 @@ fn native_flags(tc: &Toolchain, profile: Option<&str>) -> NativeFlags {
     flags
 }
 
-fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py: bool, debug: bool,
-                   profile: Option<&str>, flags: &NativeFlags) -> Res<Vec<PathBuf>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeRuntime {
+    Stock,
+    ScalarSteps,
+}
+
+impl NativeRuntime {
+    fn flags(self) -> &'static [&'static str] {
+        match self {
+            Self::Stock => &[],
+            Self::ScalarSteps => &["-DPLAIN_PRIVATE_SCALAR_STEPS"],
+        }
+    }
+
+    fn extra_source(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Stock => None,
+            Self::ScalarSteps => Some(("scalar_step.h", include_str!("../../runtime/scalar_step.h"))),
+        }
+    }
+}
+
+// One plan drives both cache fingerprinting and C compilation. A default
+// rebuild is intentional: RUNTIME's embedded core.c contains the guarded
+// implementation, even though its preprocessed stock code is unchanged.
+fn runtime_mode_sources(mode: NativeRuntime) -> Vec<(&'static str, &'static str)> {
     let mut runtime = RUNTIME.to_vec();
+    runtime.extend(mode.extra_source());
+    runtime
+}
+
+fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py: bool, debug: bool,
+                   profile: Option<&str>, flags: &NativeFlags, mode: NativeRuntime) -> Res<Vec<PathBuf>> {
+    let mut runtime = runtime_mode_sources(mode);
     if profile == Some("cpu") {
         runtime.push(("cpu_profile.c", include_str!("../../runtime/cpu_profile.c")));
     } else if profile == Some("cpu-physical") {
@@ -2886,6 +2960,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     let mut parts: Vec<&str> = runtime.iter().flat_map(|(n, s)| [*n, *s]).collect();
     parts.push(profile.unwrap_or("default"));
     parts.extend(flags.runtime.iter().copied());
+    parts.extend(mode.flags().iter().copied());
     let key = tc.key();
     parts.push(&key);
     let cache = std::env::temp_dir().join(format!("plain-runtime-rs-{}", hash(&parts)));
@@ -2929,7 +3004,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
         if !obj.exists() {
             let tmp = cache.join(format!("{}.{}.tmp", &name[..name.len() - 2], std::process::id()));
             let mut cmd = tc.command();
-            cmd.args(&flags.runtime);
+            cmd.args(&flags.runtime).args(mode.flags());
             cmd.args(["-c", "-DPLAIN_TELEGRAM"]).arg(cache.join(name)).arg("-o").arg(&tmp);
             run(&mut cmd)?;
             std::fs::rename(&tmp, &obj).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
@@ -3119,6 +3194,7 @@ fn build_for(ir: &str, target: &str, output: &Path) -> Res<()> {
 }
 
 pub fn build_target(prog: &[S], types: &Types, file: &str, output: &Path, target: &str) -> Res<()> {
+    scalar_preview(prog, file, true)?;
     let mut gen = Gen::new(prog, types, file);
     gen.timer_enabled = false;
     build_for(&gen.module()?, target, output)
@@ -3134,6 +3210,7 @@ pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profi
         gen.timer_enabled = false;
     }
     let list_profile = std::env::var_os("PLAIN_LIST_PROFILE_LINE").filter(|point| !point.is_empty());
+    gen.scalar_resume_probe = scalar_preview(prog, file, !matches!(profile, None | Some("release")) || list_profile.is_some())?;
     if matches!(profile, Some("cpu" | "cpu-physical")) {
         if !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog) {
             return Err(EngError::new("CPU profiling requires a native Linux console program.", 0, file));
@@ -3155,7 +3232,12 @@ pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profi
         gen.cdecls.insert("pl_profile_add".into(), "declare void @pl_profile_add(ptr, i64, ptr, i32)".into());
     }
     let ir = gen.module()?;
-    build_native(prog, &ir, output, false, profile, cache)
+    if gen.scalar_resume_probe {
+        // No sharing with ordinary application-cache entries in the preview.
+        build_native_mode(prog, &ir, output, false, profile, None, NativeRuntime::ScalarSteps)
+    } else {
+        build_native(prog, &ir, output, false, profile, cache)
+    }
 }
 
 // Declaration order preserves v1's else-before-then sorting.
@@ -3245,6 +3327,7 @@ pub(crate) type TracePoint = (String, (u32, u32), (u32, u32), TraceArm);
 
 pub(crate) fn build_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
                              marker: &str) -> Res<Vec<TracePoint>> {
+    scalar_preview(prog, file, true)?;
     let mut gen = Gen::new(prog, types, file);
     gen.coverage = Some((marker.to_string(), Vec::new()));
     gen.cdecls.insert("dprintf".into(), "declare i32 @dprintf(i32, ptr, ...)".into());
@@ -3255,6 +3338,7 @@ pub(crate) fn build_coverage(prog: &[S], types: &Types, file: &str, output: &Pat
 
 pub(crate) fn build_statement_coverage(prog: &[S], types: &Types, file: &str, output: &Path,
                              marker: &str, preview: CoveragePreview) -> Res<Vec<TracePoint>> {
+    scalar_preview(prog, file, true)?;
     let mut gen = Gen::new(prog, types, file);
     gen.coverage_preview = Some(preview);
     gen.coverage = Some((marker.to_string(), Vec::new()));
@@ -3265,6 +3349,7 @@ pub(crate) fn build_statement_coverage(prog: &[S], types: &Types, file: &str, ou
 }
 
 pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: &Path) -> Res<()> {
+    scalar_preview(prog, file, true)?;
     let mut lines: Vec<_> = source.split('\n').map(|s| (s.trim().to_string(), String::new())).collect();
     let mut gen = Gen::new(prog, types, file);
     // Preserve full paths: two modules may share a basename and line number.
@@ -3291,6 +3376,24 @@ pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: 
 }
 
 fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>, _cache: Option<&str>) -> Res<()> {
+    build_native_mode(prog, ir, output, debug, profile, _cache, NativeRuntime::Stock)
+}
+
+// Explicit mode for tests without setting a process-global environment variable.
+#[cfg(test)]
+fn build_private_scalar(prog: &[S], types: &Types, file: &str, output: &Path, timer: bool) -> Res<()> {
+    if !cfg!(target_os = "linux") || is_web(prog) || is_bot(prog) {
+        return Err(EngError::new("Private scalar steps are limited to Linux console builds.", 0, file));
+    }
+    let mut gen = Gen::new(prog, types, file);
+    gen.scalar_resume_probe = true;
+    gen.timer_enabled = timer;
+    // Do not involve the application-object cache in the private preview.
+    build_native_mode(prog, &gen.module()?, output, false, None, None, NativeRuntime::ScalarSteps)
+}
+
+fn build_native_mode(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Option<&str>,
+                     _cache: Option<&str>, mode: NativeRuntime) -> Res<()> {
     if cfg!(windows) {
         return build_windows(&platform_ir(ir, "windows")?, output, debug);
     }
@@ -3304,7 +3407,7 @@ fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Optio
     let web = is_web(prog);
     let db = ir.contains("call ptr @pl_db_query(") || ir.contains("call ptr @pl_db_rows(");
     let py = ir.contains("call i64 @pl_py_call(");
-    let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags)?;
+    let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags, mode)?;
     let mut cmd = tc.command();
     #[cfg(target_os = "linux")]
     let ll = _cache.filter(|_| tc.gc.is_none() && !debug).and_then(|inputs| {
@@ -3345,6 +3448,147 @@ fn build_native(prog: &[S], ir: &str, output: &Path, debug: bool, profile: Optio
 
 // Deliberately narrow timer preview for background lambdas after type checking. A match returns milliseconds; the result is always
 // the sole copied Int capture (environment slot 1), never a fresh evaluation.
+mod scalar_tail_shape {
+    use super::*;
+
+    pub(super) struct Shape {
+        pub(super) leaf: String,
+        pub(super) start: u32,
+        pub(super) end: u32,
+        pub(super) delay: Option<i64>,
+    }
+
+    fn local(expr: &E, owner: &str, name: &str) -> bool {
+        expr.var().is_some_and(|v| v.scope == "local" && v.func == owner && v.name == name)
+    }
+
+    fn direct(lam: &E, types: &Types) -> Option<Sig> {
+        let Ex::Lambda { name, params, captures, body } = &lam.k else { return None };
+        let [(inner, outer)] = captures.as_slice() else { return None };
+        let Ex::Call { func, args } = &body.k else { return None };
+        let [arg] = args.as_slice() else { return None };
+        let sig = func.borrow();
+        if !params.is_empty() || !local(arg, name, &inner.var()?.name)
+            || types.of(outer).name() != "Int" || sig.params.len() != 1 || !sig.returns
+            || sig.dispatch.is_some() || !sig.member_of.borrow().is_empty()
+            || sig.part || sig.uses_bot.get() || types.ret_type(&sig).name() != "Int"
+            || types.param_types(&sig)[0].name() != "Int" {
+            return None;
+        }
+        Some((*sig).clone())
+    }
+
+    pub(super) fn check(lam: &E, types: &Types, timers: &IndexMap<String, i64>) -> Option<Shape> {
+        let parent = direct(lam, types)?;
+        let stmts = parent.body.borrow();
+        let [first, last] = stmts.as_slice() else { return None };
+        let St::Assign { target, expr } = &first.k else { return None };
+        let Ex::Background(child) = &expr.k else { return None };
+        let St::Return(Some(result)) = &last.k else { return None };
+        let Ex::Bin(op, await_expr, live) = &result.k else { return None };
+        let Ex::Await(job) = &await_expr.k else { return None };
+        let target_name = &target.var()?.name;
+        if op != "+" || !local(target, &parent.name, target_name)
+            || !local(job, &parent.name, target_name) || !local(live, &parent.name, &parent.params[0])
+            || types.of(await_expr).name() != "Int" || types.of(result).name() != "Int" {
+            return None;
+        }
+        let leaf = direct(child, types)?;
+        let Ex::Lambda { name, captures, .. } = &child.k else { return None };
+        let [(_, outer)] = captures.as_slice() else { return None };
+        if !local(outer, &parent.name, &parent.params[0]) {
+            return None;
+        }
+        let delay = timers.get(name).copied();
+        if delay.is_none() {
+            let stmts = leaf.body.borrow();
+            let [stmt] = stmts.as_slice() else { return None };
+            let St::Return(Some(result)) = &stmt.k else { return None };
+            let Ex::Bin(op, left, right) = &result.k else { return None };
+            if op != "+" || !local(left, &leaf.name, &leaf.params[0])
+                || !matches!(&right.k, Ex::Num(_)) || types.of(right).name() != "Int" {
+                return None;
+            }
+        }
+        Some(Shape { leaf: leaf.name.clone(), start: first.line, end: last.line, delay })
+    }
+
+    #[cfg(test)]
+    fn fixture(src: &str, scalar: bool, timer: bool) -> String {
+        let p = crate::compile_source(src, "scalar_nested_timer.eng").unwrap();
+        let mut gen = Gen::new(&p.prog, &p.types, "scalar_nested_timer.eng");
+        gen.scalar_resume_probe = scalar;
+        gen.timer_enabled = timer;
+        gen.module().unwrap()
+    }
+
+    #[test]
+    fn worker_only_fixture() {
+        let src = include_str!("../../tests/scalar_nested_timer.eng");
+        let ordinary = fixture(src, false, true);
+        let stepped = fixture(src, true, true);
+        assert_eq!(fixture(src, false, false), fixture(src, true, false));
+        assert!(!ordinary.contains("pl_scalar_tail") && !ordinary.contains("pl_scalar_timer_tail"));
+        assert!(stepped.matches("call i64 @pl_scalar_timer_tail(").count() == 1);
+        assert!(stepped.contains("i64 %live, i32 6, i32 7, i64 2000)"));
+        fn normal_parent(ir: &str) -> &str {
+            ir.split_once("define internal i64 @plain.parent").unwrap().1
+                .split_once("\n}").unwrap().0
+        }
+        assert_eq!(normal_parent(&ordinary), normal_parent(&stepped));
+        let twice = src.replacen("wait 2000 milliseconds.", "wait 1 millisecond.\n  wait 1 millisecond.", 1);
+        assert_eq!(fixture(&twice, false, true), fixture(&twice, true, true));
+        let immediate = src.replacen("wait 2000 milliseconds.\n  give back the number.",
+                                    "give back the number + 1.", 1);
+        assert_eq!(fixture(&immediate, true, false).matches("call i64 @pl_scalar_tail(").count(), 1);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "requires native clang, Boehm GC development files, and coreutils"]
+fn scalar_pool_original_acceptance() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let file = "scalar_pool_criterion.eng";
+    let p = crate::compile_source(include_str!("../../tests/scalar_pool_criterion.eng"), file).unwrap();
+    let dir = temp_dir("scalar-pool-acceptance");
+    let stock = dir.join("stock");
+    let preview = dir.join("preview");
+    let mut stock_gen = Gen::new(&p.prog, &p.types, file);
+    stock_gen.timer_enabled = true;
+    let stock_ir = stock_gen.module().unwrap();
+    assert!(!stock_ir.contains("call i64 @pl_scalar_timer_tail("));
+    build_native(&p.prog, &stock_ir, &stock, false, None, None).unwrap();
+    build_private_scalar(&p.prog, &p.types, file, &preview, true).unwrap();
+
+    let check = |binary: &Path| {
+        let start = Instant::now();
+        let mut child = Command::new("timeout")
+            .args(["9s", "stdbuf", "-oL"]).arg(binary)
+            .envs([("PLAIN_WORKERS", "1"), ("PLAIN_QUEUE_LIMIT", "0"), ("GC_MARKERS", "1")])
+            .stdout(Stdio::piped()).spawn().unwrap();
+        let mut read = BufReader::new(child.stdout.take().unwrap());
+        let mut out = String::new();
+        read.read_line(&mut out).unwrap();
+        let first = start.elapsed();
+        read.read_to_string(&mut out).unwrap();
+        assert!(child.wait().unwrap().success(), "{binary:?}");
+        let printed: Vec<u32> = out.lines().map(|s| s.parse().unwrap()).collect();
+        let expected: Vec<u32> = std::iter::once(2001).chain(1..=1000)
+            .chain(std::iter::once(2000)).collect();
+        assert_eq!(printed, expected, "{binary:?}");
+        first
+    };
+    let first_stock = check(&stock);
+    let first_preview = check(&preview);
+    assert!(first_stock >= Duration::from_millis(1800), "stock unexpectedly deferred: {first_stock:?}");
+    assert!(first_preview < Duration::from_millis(1500), "preview did not run the ready sibling before the nested timer: {first_preview:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 mod timer_shape {
     use super::*;
 

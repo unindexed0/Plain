@@ -143,8 +143,56 @@ def _timer_delay(lam, types):
     return None
 
 
+def scalar_tail_shape(lam, types, timers):
+    def local(v, owner, name):
+        return isinstance(v, Var) and v.scope == "local" and v.func == owner.name and v.name == name
+
+    def direct(work):
+        if work.params or len(work.captures) != 1 or not isinstance(work.body, Call):
+            return None
+        f = work.body.func
+        if (len(f.params) != 1 or not f.returns or f.dispatch is not None
+                or f.member_of or f.part or f.uses_bot or types.ret_type(f).name != "Int"
+                or types.param_types(f)[0].name != "Int"):
+            return None
+        cap, outer = work.captures[0]
+        if (len(work.body.args) == 1 and local(work.body.args[0], work, cap.name)
+                and types.of(outer).name == "Int"):
+            return f
+        return None
+
+    parent = direct(lam)
+    if parent is None or len(parent.body) != 2:
+        return None
+    first, last = parent.body
+    if not (isinstance(first, Assign) and isinstance(first.expr, Background)
+            and isinstance(first.target, Var) and local(first.target, parent, first.target.name)
+            and isinstance(last, Return) and isinstance(last.expr, Bin)
+            and last.expr.op == "+" and isinstance(last.expr.left, Await)
+            and local(last.expr.left.job, parent, first.target.name)
+            and local(last.expr.right, parent, parent.params[0])
+            and types.of(last.expr.left).name == "Int" and types.of(last.expr).name == "Int"):
+        return None
+    child = first.expr.work
+    leaf = direct(child)
+    if leaf is None or not local(child.captures[0][1], parent, parent.params[0]):
+        return None
+    delay = timers.get(child.name)
+    if delay is not None:
+        return leaf, first.line, last.line, delay
+    if len(leaf.body) != 1:
+        return None
+    r = leaf.body[0]
+    if (isinstance(r, Return) and isinstance(r.expr, Bin) and r.expr.op == "+"
+            and local(r.expr.left, leaf, leaf.params[0]) and isinstance(r.expr.right, Num)
+            and types.of(r.expr.right).name == "Int"):
+        return leaf, first.line, last.line, None
+    return None
+
+
 class Gen:
     def __init__(self, prog, funcs, types, file):
+        self.scalar_resume_probe = False
         self.profile_line = None
         self.cpu = False
         self.cpu_physical_probe = False
@@ -1503,6 +1551,27 @@ class Gen:
 
     def job_function(self, lam):
         """Background work, as the runtime calls it from its thread: the result as a slot."""
+        shape = (scalar_tail_shape(lam, self.types, self.timers)
+                 if self.scalar_resume_probe and not self.profile_line and not self.cpu
+                 and lam.name not in self.timers and not is_web(self.prog) and not is_bot(self.prog) else None)
+        if shape:
+            leaf, start, end, delay = shape
+            if "pl_scalar_tail" not in self.cdecls:
+                self.cdecls["pl_scalar_tail"] = "declare i64 @pl_scalar_tail(ptr, ptr, i64, i32, i32)"
+                self.extra.append("""define internal i64 @plain.scalar_finish(i64 %value, i64 %live) {
+  %sum = add i64 %value, %live
+  ret i64 %sum
+}""")
+            call = f"@pl_scalar_tail(ptr @plain.{leaf.name}, ptr @plain.scalar_finish, i64 %live, i32 {start}, i32 {end})"
+            if delay is not None:
+                self.cdecls["pl_scalar_timer_tail"] = "declare i64 @pl_scalar_timer_tail(ptr, ptr, i64, i32, i32, i64)"
+                call = f"@pl_scalar_timer_tail(ptr @plain.{leaf.name}, ptr @plain.scalar_finish, i64 %live, i32 {start}, i32 {end}, i64 {delay})"
+            return f"""define internal i64 @plain.{san(lam.name)}.job(ptr %env) {{
+  %capture = getelementptr inbounds i64, ptr %env, i64 1
+  %live = load i64, ptr %capture
+  %result = call i64 {call}
+  ret i64 %result
+}}"""
         ret = self.T(lam).args[0]
         f = self.f = Fn(self, f"define internal i64 @plain.{san(lam.name)}.job(ptr %env)")
         r = f.t()
@@ -1746,7 +1815,9 @@ def walk_all(prog):
 
 
 def emit(prog, funcs, types, file=""):
-    return Gen(prog, funcs, types, file).module()
+    gen = Gen(prog, funcs, types, file)
+    gen.scalar_resume_probe = scalar_preview(prog, file, unsupported=bool(os.environ.get("PLAIN_LIST_PROFILE_LINE")))
+    return gen.module()
 
 
 # Link-time optimisation lets LLVM inline the runtime (list access, arithmetic helpers) into the program.
@@ -1764,7 +1835,21 @@ def native_flags(profile=None):
     return ["-O3", *LTO[:1]], ["-O2", *LTO[:1]], LTO[1:]
 
 
-def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None):
+_SCALAR_BUILD_ENV = "PLAIN_EXPERIMENTAL_SCALAR_STEPS"
+_SCALAR_RUNTIME_DEFINE = "-DPLAIN_PRIVATE_SCALAR_STEPS"
+
+
+def scalar_preview(prog, file, *, unsupported=False):
+    value = os.environ.get(_SCALAR_BUILD_ENV, "0")
+    if value not in ("0", "1"):
+        raise EngError(f"{_SCALAR_BUILD_ENV} must be 0 or 1.", 0, file)
+    enabled = value == "1"
+    if enabled and (unsupported or not sys.platform.startswith("linux") or is_web(prog) or is_bot(prog)):
+        raise EngError("Scalar steps preview requires an uninstrumented native Linux console build.", 0, file)
+    return enabled
+
+
+def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None, *, scalar_steps=False):
     """Compiled runtime, cached by the hash of its sources."""
     sources = CORE_SOURCES + (NET_SOURCES if net or bot or web else []) + (WEB_SOURCES if web else
                                                                          BOT_SOURCES if bot else []) + \
@@ -1775,6 +1860,8 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None)
         sources.append("cpu_physical.c")
     h = hashlib.sha256()
     for name in sorted(os.listdir(RUNTIME_DIR)):
+        if name == "scalar_step.h" and not scalar_steps:
+            continue
         if ((name == "cpu_profile.c" and profile != "cpu") or
             (name == "cpu_physical.c" and profile != "cpu-physical")):
             continue
@@ -1782,6 +1869,8 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None)
             with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
                 h.update(name.encode() + f.read())
     _, runtime_flags, _ = native_flags(profile)
+    if scalar_steps:
+        runtime_flags.append(_SCALAR_RUNTIME_DEFINE)
     h.update((profile or "default").encode() + b"\0" + " ".join(runtime_flags).encode())
     cache = os.path.join(tempfile.gettempdir(), f"plain-runtime-{h.hexdigest()[:16]}")
     os.makedirs(cache, exist_ok=True)
@@ -1897,10 +1986,13 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
     cpu_profile = profile in ("cpu", "cpu-physical")
     if profile and not cpu_profile and (target or sys.platform == "win32"):
         raise EngError("Profiles need a native build on a non-Windows host.", 0, file)
+    point = os.environ.get("PLAIN_LIST_PROFILE_LINE")
+    scalar_steps = scalar_preview(prog, file, unsupported=bool(
+        target or profile not in (None, "release") or point))
     gen = Gen(prog, funcs, types, file)
+    gen.scalar_resume_probe = scalar_steps
     if profile == "debug" or cpu_profile or target:
         gen.timer_enabled = False
-    point = os.environ.get("PLAIN_LIST_PROFILE_LINE")
     if cpu_profile:
         if not sys.platform.startswith("linux") or target or is_web(prog) or is_bot(prog):
             raise EngError("CPU profiling requires a native Linux console program.", 0, file)
@@ -1931,8 +2023,8 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         # libcurl and SQLite are loaded when first needed (runtime/libs.h)
         libs = ["-lgc", "-lm"] + (["-ldl"] if (bot or net or web or db) and sys.platform.startswith("linux") else []) + links
         app_flags, runtime_flags, link_flags = native_flags(profile)
-        objs = runtime_objects(bot and not web, net, web, db, py, profile)
-        if cache_cli and os.environ.get("PLAIN_OBJECT_CACHE"):
+        objs = runtime_objects(bot and not web, net, web, db, py, profile, scalar_steps=scalar_steps)
+        if not scalar_steps and cache_cli and os.environ.get("PLAIN_OBJECT_CACHE"):
             from .object_cache import application_input
             ll = application_input(ll, funcs.modules.cache_sources, profile, (app_flags, runtime_flags, link_flags), objs)
         subprocess.run(["clang", *app_flags, *link_flags, "-Wno-override-module", ll] +

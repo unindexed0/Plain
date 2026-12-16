@@ -1,0 +1,26 @@
+to find the lingering of a number
+  wait 2000 milliseconds.
+  give back the number.
+that's all.
+to find the parent of a number
+  set child to the lingering of the number, in the background.
+  give back (the result of child) + the number.
+that's all.
+to find the delayed of a number
+  wait 500 milliseconds.
+  give back the number.
+that's all.
+set seed to 0.
+set jobs to an empty list.
+repeat 1000 times
+  add 1 to seed.
+  set task to the delayed of seed, in the background.
+  add task to jobs.
+that's all.
+set nested to the parent of seed, in the background.
+set ready to seed + 1001, in the background.
+say the result of ready.
+for each ticket in jobs
+  say the result of ticket.
+that's all.
+say the result of nested.

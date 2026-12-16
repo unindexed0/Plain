@@ -68,3 +68,5 @@ With Clang and the Boehm GC development files installed, run
 This checks both frontends, the default path, a background join, and a
 foreground join while the only worker is occupied. The 1,000-task case
 checks all returned values on one and four workers.
+
+See the [scalar steps preview](SCALAR-STEPS-PREVIEW.md) for the separate opt-in that can park a supported nested timer child.
