@@ -389,6 +389,8 @@ The separate [nested timer cancellation preview](NESTED-CANCEL-PREVIEW.md) is op
 
 The opt-in [task deadline preview](TASK-DEADLINE-PREVIEW.md) charges queue time and both literal waits against one deadline. It reports timeout distinctly from cancelled and does not interrupt arbitrary blocking code.
 
+The [native background HTTP preview](HTTP-GET-PREVIEW.md) applies only to eligible loopback GET tasks. Foreground fetches and ordinary builds keep their existing behavior.
+
 ## Files, JSON, the network
 
 ```plain

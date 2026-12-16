@@ -35,6 +35,9 @@ for key,prefix in frontends.items():
  a=invoke(prefix,"ir",ordinary,flags=off);b=invoke(prefix,"ir",ordinary)
  assert a.returncode==b.returncode==0 and a.stdout==b.stdout
  p=invoke(prefix,"ir",src);assert p.returncode==0
+ ambient=invoke(prefix,"ir",src,flags={**env,"PLAIN_EXPERIMENTAL_HTTP":"1"})
+ assert ambient.returncode==0 and ambient.stdout==p.stdout
+ assert b"pl_job_start_http_probe" not in ambient.stdout
  irs.append(p.stdout)
  assert b"pl_channel_new(i32 0, i64 1, ptr %close)" in p.stdout
  for name,bad,line,message in bad_cases:
@@ -46,7 +49,7 @@ for key,prefix in frontends.items():
    p=invoke(prefix,"build",path,"-o",out)
    assert p.returncode and not out.exists() and message.encode() in p.stderr
  out=root/(key+"-channel")
- p=invoke(prefix,"build",src,"-o",out);assert p.returncode==0,p.stderr
+ p=invoke(prefix,"build",src,"-o",out,flags={**env,"PLAIN_EXPERIMENTAL_HTTP":"1"});assert p.returncode==0,p.stderr
  p=subprocess.run([out],env=env,timeout=5,capture_output=True)
  assert p.returncode==0 and p.stdout==expect,(p.stdout,p.stderr)
  print(f"{key}: real CLI check/ir/build, 9 typed/ownership/syntax negatives, capacity 1 FIFO and EOF, stock ordinary IR unchanged")

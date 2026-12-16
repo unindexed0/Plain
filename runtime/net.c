@@ -1,4 +1,9 @@
 /* HTTP requests over libcurl: "fetch ... into page" and "send ... to ...". */
+#ifdef PL_HTTP_PRIVATE
+#define GC_THREADS
+#include <gc.h>
+#define PL_WITH_CURL_MULTI
+#endif
 #define PL_WITH_CURL
 #include "libs.h"
 #include <errno.h>
@@ -332,3 +337,7 @@ void pl_email(const char *to, const char *subject, const char *text) {
     if (url && *url) deliver_mail(url, from, to, &b);
     else write_outbox(&b);
 }
+
+#ifdef PL_HTTP_PRIVATE
+#include "http_preview.inc"
+#endif

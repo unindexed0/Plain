@@ -14,7 +14,7 @@ channel = "PLAIN_EXPERIMENTAL_CHANNELS"
 
 def check(frontend):
     env = dict(os.environ, PLAIN_WORKERS="1", PLAIN_QUEUE_LIMIT="0", PLAIN_NO_UPDATE_CHECK="1")
-    for name in (timer, deadline, channel, "PLAIN_EXPERIMENTAL_SCALAR_STEPS",
+    for name in (timer, deadline, channel, "PLAIN_EXPERIMENTAL_HTTP", "PLAIN_EXPERIMENTAL_SCALAR_STEPS",
                  "PLAIN_EXPERIMENTAL_NESTED_CANCEL", "PLAIN_OBJECT_CACHE", "PLAIN_LIST_PROFILE_LINE"):
         env.pop(name, None)
     with tempfile.TemporaryDirectory(prefix="deadline-native-") as tmp:
@@ -45,9 +45,14 @@ def check(frontend):
             ({deadline: "100"}, b"requires a native Linux timer build"),
             ({timer: "1", deadline: "60001"}, b"whole number from 1 to 60000"),
             ({timer: "1", deadline: "100", channel: "1"}, b"cannot be combined"),
+            ({timer: "1", deadline: "100", "PLAIN_EXPERIMENTAL_HTTP": "1"}, b"Task deadline and HTTP previews cannot be combined."),
         ]:
             error = cli("ir", opts, succeeds=False)
             assert expected in error.stderr and not error.stdout, (frontend, opts, error)
+            if "PLAIN_EXPERIMENTAL_HTTP" in opts:
+                rejected = work / "rejected-http-deadline"
+                build_error = cli("build", opts, "-o", str(rejected), succeeds=False)
+                assert expected in build_error.stderr and not rejected.exists(), (frontend, build_error)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,6 @@
+to find the page at an address
+  fetch the address into page.
+  give back page.
+that's all.
+set job to the page at "http://127.0.0.1:8123/held", in the background.
+say the result of job.

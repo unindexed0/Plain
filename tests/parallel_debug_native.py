@@ -16,13 +16,13 @@ base=os.environ|{"PATH":str(plain.parent)+":"+os.environ["PATH"],"PLAIN_WORKERS"
                  "PLAIN_QUEUE_LIMIT":"0","GC_MARKERS":"1","PLAIN_NO_UPDATE_CHECK":"1"}
 for key in ("PLAIN_EXPERIMENTAL_SCALAR_STEPS","PLAIN_EXPERIMENTAL_TIMER",
             "PLAIN_EXPERIMENTAL_NESTED_CANCEL","PLAIN_LIST_PROFILE_LINE",
-            "PLAIN_EXPERIMENTAL_CHANNELS","PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS","PLAIN_UNIT_COVERAGE"):
+            "PLAIN_EXPERIMENTAL_CHANNELS","PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS","PLAIN_EXPERIMENTAL_HTTP","PLAIN_UNIT_COVERAGE"):
  base.pop(key,None)
 prompt=b"(plain) "
 
 class Terminal:
- def __init__(self,command,flag,workers="3"):
-  self.proc=subprocess.Popen(command,cwd=fixture,env=base|{"PLAIN_EXPERIMENTAL_PARALLEL_DEBUG":flag,"PLAIN_WORKERS":workers},
+ def __init__(self,command,flag,workers="3",extra=None):
+  self.proc=subprocess.Popen(command,cwd=fixture,env=base|{"PLAIN_EXPERIMENTAL_PARALLEL_DEBUG":flag,"PLAIN_WORKERS":workers}|(extra or {}),
           stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
   self.parts=bytearray()
   self.sel=selectors.DefaultSelector()
@@ -87,7 +87,7 @@ def parallel(command,label):
  finally:t.close()
 
 native=[str(plain),"debug","main.eng"]
-t=Terminal(native,"0")
+t=Terminal(native,"0",extra={"PLAIN_EXPERIMENTAL_HTTP":"1"})
 try:
  t.until();t.send("continue");end=t.finish()
  assert not re.search(rb"task \d+ ",end),end
@@ -105,7 +105,7 @@ parallel(reference,"Python delegated native")
 for frontend in (native,reference):
  for flag,value in (("PLAIN_EXPERIMENTAL_SCALAR_STEPS","1"),("PLAIN_EXPERIMENTAL_TIMER","1"),
                     ("PLAIN_EXPERIMENTAL_CHANNELS","1"),("PLAIN_EXPERIMENTAL_NESTED_CANCEL","parent-only"),
-                    ("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS","5"),("PLAIN_LIST_PROFILE_LINE","2"),
+                    ("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS","5"),("PLAIN_EXPERIMENTAL_HTTP","1"),("PLAIN_LIST_PROFILE_LINE","2"),
                     ("PLAIN_UNIT_COVERAGE","1")):
   p=subprocess.run(frontend,cwd=fixture,
       env=base|{"PLAIN_EXPERIMENTAL_PARALLEL_DEBUG":"1",flag:value},

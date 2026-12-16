@@ -313,6 +313,7 @@ def main(argv):
                               "PLAIN_EXPERIMENTAL_CHANNELS", "PLAIN_EXPERIMENTAL_NESTED_CANCEL")
                 if (any(os.environ.get(flag, "0") != "0" for flag in task_flags)
                         or "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS" in os.environ
+                        or os.environ.get("PLAIN_EXPERIMENTAL_HTTP") == "1"
                         or any(os.environ.get(flag) for flag in ("PLAIN_LIST_PROFILE_LINE", "PLAIN_UNIT_COVERAGE"))):
                     raise EngError("Parallel debugging preview does not combine with other task or instrumentation previews.", 0, path)
                 import shutil

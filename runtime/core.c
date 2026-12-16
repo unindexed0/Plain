@@ -925,6 +925,12 @@ List *pl_par_map(List *items, void *venv, SlotFn vfn, void *kenv, SlotFn kfn, co
 #endif
 
 typedef int64_t (*JobFn)(void *env);
+#if defined(PL_HTTP_PRIVATE) && defined(PLAIN_PRIVATE_PARALLEL_DEBUG)
+#error "HTTP owner and parallel debugger require distinct runtime modes."
+#endif
+#ifdef PL_HTTP_PRIVATE
+#include "http_preview.h"
+#endif
 #if defined(PLAIN_PRIVATE_CHANNEL_STEPS) && !defined(PLAIN_PRIVATE_SCALAR_STEPS)
 #error "Channel steps require the scalar-step scheduler."
 #endif
@@ -970,6 +976,9 @@ typedef struct BgJob {
     struct BgJob *next, *prev;
     int queued, cancelled;
     int done, failed;
+#ifdef PL_HTTP_PRIVATE
+    const HttpFailure *http_failure;
+#endif
     int64_t value;
     char *err;
     int64_t *err_payload;
@@ -1096,6 +1105,14 @@ static _Thread_local BgJob *scalar_current;
 #endif
 #endif
 
+#ifdef PL_HTTP_PRIVATE
+typedef struct { BgJob *active; int abandon; } HttpPoolSlot;
+static HttpPoolSlot slots[PL_HTTP_SLOTS];
+static void abandon_locked(HttpPoolSlot *s){
+ if(s->active)s->abandon=1;
+}
+#endif
+
 /* pool_mu is held. After pool_stop detaches the queue, retained handles
  * can still carry queued links; those jobs are no longer members. */
 static int pool_withdraw_pending(BgJob *j) {
@@ -1166,6 +1183,15 @@ void pl_job_cancel(void *job, const char *what) {
     BgJob *j = job;
     if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
     pthread_mutex_lock(&pool_mu);
+#ifdef PL_HTTP_PRIVATE
+    for (int i=0;i<PL_HTTP_SLOTS;i++) {
+        if (slots[i].active==j) {
+            abandon_locked(&slots[i]);
+            pthread_mutex_unlock(&pool_mu);
+            return;
+        }
+    }
+#endif
 #if defined(PLAIN_PRIVATE_SCALAR_STEPS) && PL_TIMER_CLOCK
     if (nested_cancel_parked_parent(j)) {
         pthread_mutex_unlock(&pool_mu);
@@ -1476,6 +1502,9 @@ static void *pool_worker(void *unused) {
 static void pool_stop(void) {
     pthread_mutex_lock(&pool_mu);
     pool_stopping = 1;
+#ifdef PL_HTTP_PRIVATE
+    for(int i=0;i<PL_HTTP_SLOTS;i++)abandon_locked(&slots[i]);
+#endif
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
     scalar_stop();
 #ifdef PLAIN_PRIVATE_CHANNEL_STEPS
@@ -1746,6 +1775,58 @@ int64_t pl_scalar_timer_tail(ScalarLeaf leaf, ScalarFinish finish, int64_t live,
 
 static int64_t *copy_record(int64_t *payload);
 
+#ifdef PL_HTTP_PRIVATE
+int pl_http_pool_ready(void) {
+    pthread_once(&pool_once, pool_start);
+    pthread_mutex_lock(&pool_mu);
+    int ready = pool_size && !pool_stopping && !queue_limit;
+    pthread_mutex_unlock(&pool_mu);
+    return ready;
+}
+
+void *pl_http_pool_reserve(unsigned i) {
+    if (i >= PL_HTTP_SLOTS) return NULL;
+    BgJob *j = pl_alloc(sizeof *j);
+    *j = (BgJob){0};
+    pthread_mutex_lock(&pool_mu);
+    HttpPoolSlot *s = &slots[i];
+    if (!pool_size || pool_stopping || queue_limit || s->active) j = NULL;
+    else {
+        s->active = j;
+        s->abandon = 0;
+    }
+    pthread_mutex_unlock(&pool_mu);
+    return j;
+}
+
+int pl_http_pool_abandoned(unsigned i, const void *job) {
+    if (i >= PL_HTTP_SLOTS) return 1;
+    pthread_mutex_lock(&pool_mu);
+    int stop = pool_stopping || slots[i].active != job || slots[i].abandon;
+    pthread_mutex_unlock(&pool_mu);
+    return stop;
+}
+
+int pl_http_pool_publish(unsigned i, void *job, char *body, const HttpFailure *failure) {
+    if (i >= PL_HTTP_SLOTS || !job || (body && failure)) return 0;
+    BgJob *j = job;
+    pthread_mutex_lock(&pool_mu);
+    HttpPoolSlot *s = &slots[i];
+    if (s->active != j) {
+        pthread_mutex_unlock(&pool_mu);
+        return 0;
+    }
+    if (s->abandon || pool_stopping || (!body && !failure)) j->cancelled = 1;
+    else if (failure) j->http_failure = failure;
+    else j->value = (int64_t)(intptr_t)body;
+    j->done = 1;
+    s->active = NULL;
+    pthread_cond_broadcast(pool_done);
+    pthread_mutex_unlock(&pool_mu);
+    return 1;
+}
+#endif
+
 int64_t pl_job_wait(void *job, const char *what) {
     BgJob *j = job;
     if (!j) pl_fail_kind("function", "\"%s\" holds no background work yet.", what);
@@ -1799,6 +1880,15 @@ int64_t pl_job_wait(void *job, const char *what) {
     if (tracked) pl_dbg_wait(j->debug_id,0);
 #endif
     if (j->cancelled) pl_fail_kind("cancelled", "The background work was cancelled.");
+#ifdef PL_HTTP_PRIVATE
+    if (j->http_failure) {
+        const HttpFailure *f=j->http_failure;
+        pl_line=f->line;pl_file=f->file;
+        if(f->kind==HTTP_PREPARE)pl_fail_kind("network","I couldn't prepare the request to %s.",f->url);
+        if(f->kind==HTTP_TRANSPORT)pl_fail_kind("network","I couldn't reach %s.",f->url);
+        pl_fail_kind("network","The request to %s failed with status %ld.",f->url,f->status);
+    }
+#endif
     if (j->failed) {
         pl_line = j->err_line;
         pl_file = j->err_file;

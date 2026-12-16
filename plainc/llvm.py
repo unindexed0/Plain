@@ -228,6 +228,31 @@ def scalar_tail_shape(lam, types, timers):
     return None
 
 
+def _probe_get(lam, types):
+    call = lam.body
+    if lam.captures or not isinstance(call, Call) or len(call.args) != 1:
+        return None
+    url = call.args[0]
+    if not isinstance(url, Text) or not re.fullmatch(r"http://127\.0\.0\.1:[1-9][0-9]{0,4}/[a-zA-Z0-9/_-]*", url.value):
+        return None
+    if int(url.value.split(":")[2].split("/")[0]) > 65535:
+        return None
+    fn = call.func
+    if (len(fn.params) != 1 or fn.dispatch or fn.member_of or fn.part or fn.uses_bot
+            or types.ret_type(fn) != TEXT or len(fn.body) != 2):
+        return None
+    a, b = fn.body
+    if not (isinstance(a, Assign) and isinstance(a.target, Var) and isinstance(b, Return)
+            and isinstance(b.expr, Var) and a.target.name == b.expr.name and a.target.scope == b.expr.scope == "local"
+            and a.target.func == b.expr.func == fn.name):
+        return None
+    e = a.expr
+    if not isinstance(e, Builtin) or e.name != "fetch" or len(e.args) != 1:
+        return None
+    v = e.args[0]
+    return (url.value, os.path.basename(a.file), a.line) if isinstance(v, Var) and v.scope == "local" and v.func == fn.name and v.name == fn.params[0] else None
+
+
 class Gen:
     def __init__(self, prog, funcs, types, file):
         self.scalar_resume_probe = False
@@ -237,6 +262,7 @@ class Gen:
         self.nested_cancel_name = None
         self.profile_line = None
         self.cpu = False
+        self.http_probe = os.environ.get("PLAIN_EXPERIMENTAL_HTTP") == "1"
         self.cpu_physical_probe = False
         self.prog = prog
         self.funcs = funcs
@@ -541,6 +567,13 @@ class Gen:
                 return self.call("ptr", "pl_job_start_timer",
                                  f"ptr @plain.{name}.job, ptr {env}, ptr @plain.{name}.timer_capture, "
                                  f"i64 {self.timers[lam.name]}")
+            url = (_probe_get(lam, self.types) if self.http_probe and self.deadline_ms is None and self.nested_cancel_policy == "legacy" and not self.cpu and not self.profile_line
+                   and sys.platform.startswith("linux") and not is_web(self.prog) and not is_bot(self.prog) else None)
+            if url is not None:
+                self.cdecls["pl_job_start_http_probe"] = "declare ptr @pl_job_start_http_probe(ptr, ptr, ptr, ptr, i32)"
+                url, site, line = url
+                return self.call("ptr", "pl_job_start_http_probe",
+                                 f"ptr @plain.{san(lam.name)}.job, ptr {env}, ptr {self.string(url)}, ptr {self.string(site)}, i32 {line}")
             return self.call("ptr", "pl_job_start", f"ptr @plain.{san(lam.name)}.job, ptr {env}")
         if isinstance(e, Await):
             j = self.expr(e.job)
@@ -1897,6 +1930,8 @@ def configure_deadline(gen, prog, file, unsupported=False):
         raise EngError("The deadline preview timeout is a whole number from 1 to 60000 milliseconds.",0,file)
     if unsupported or not gen.timer_enabled or gen.scalar_resume_probe or gen.nested_cancel_policy != "legacy":
         raise EngError("The deadline preview requires a native Linux timer build without other task previews.",0,file)
+    if gen.http_probe:
+        raise EngError("Task deadline and HTTP previews cannot be combined.", 0, file)
     from .cancel_effect_preview import check as check_cancel_effects
     check_cancel_effects(prog,file)
     gen.deadline_ms=int(ms)
@@ -1960,7 +1995,7 @@ def scalar_preview(prog, file, *, unsupported=False):
     return enabled
 
 
-def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None, *, scalar_steps=False, channel_steps=False, task_deadline=False):
+def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None, *, scalar_steps=False, channel_steps=False, task_deadline=False, _http_probe=False):
     """Compiled runtime, cached by the hash of its sources."""
     sources = CORE_SOURCES + (NET_SOURCES if net or bot or web else []) + (WEB_SOURCES if web else
                                                                          BOT_SOURCES if bot else []) + \
@@ -1971,6 +2006,8 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         sources.append("cpu_physical.c")
     h = hashlib.sha256()
     for name in sorted(os.listdir(RUNTIME_DIR)):
+        if name == "http_preview.h" and not _http_probe:
+            continue
         if name == "parallel_debug.h":
             continue  # native parallel debug is built by the Rust debugger entry
         if name == "channel_step.h" and not channel_steps:
@@ -1983,6 +2020,9 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         if name.endswith((".c", ".h")):
             with open(os.path.join(RUNTIME_DIR, name), "rb") as f:
                 h.update(name.encode() + f.read())
+    if _http_probe:
+        with open(os.path.join(RUNTIME_DIR, "http_preview.inc"), "rb") as f:
+            h.update(b"private-http-v2\0" + f.read())
     _, runtime_flags, _ = native_flags(profile)
     if scalar_steps or channel_steps:
         runtime_flags.append(_SCALAR_RUNTIME_DEFINE)
@@ -1998,7 +2038,8 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         obj = os.path.join(cache, name[:-2] + ".o")
         if not os.path.exists(obj):
             tmp = obj + f".{os.getpid()}.tmp"
-            subprocess.run(["clang", *runtime_flags, "-c", "-DPLAIN_TELEGRAM", os.path.join(RUNTIME_DIR, name),
+            private_flags = ["-DPL_HTTP_PRIVATE"] if _http_probe and name in ("core.c", "net.c") else []
+            subprocess.run(["clang", *runtime_flags, *private_flags, "-c", "-DPLAIN_TELEGRAM", os.path.join(RUNTIME_DIR, name),
                             "-o", tmp], check=True)
             os.replace(tmp, obj)
         objs.append(obj)
@@ -2101,7 +2142,7 @@ def build_windows(ir, output):
                         "-static", "-lgc", "-lbcrypt", "-lpthread", "-lm", "-o", output], check=True)
 
 
-def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli=False):
+def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli=False, *, _http_probe=None):
     cpu_profile = profile in ("cpu", "cpu-physical")
     if profile and not cpu_profile and (target or sys.platform == "win32"):
         raise EngError("Profiles need a native build on a non-Windows host.", 0, file)
@@ -2110,6 +2151,9 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         target or profile not in (None, "release") or point))
     gen = Gen(prog, funcs, types, file)
     gen.scalar_resume_probe = scalar_steps
+    if _http_probe is not None:
+        gen.http_probe = _http_probe
+    gen.http_probe = gen.http_probe and not target and profile in (None, "release")
     configure_nested_cancel(gen, prog, file)
     if profile == "debug" or cpu_profile or target:
         gen.timer_enabled = False
@@ -2135,7 +2179,8 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         ll = os.path.join(d, "out.ll")
         with open(ll, "w", encoding="utf-8") as f:
             f.write(ir)
-        net = any(call in ir for call in ("call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("))
+        preview = "call ptr @pl_job_start_http_probe(" in ir
+        net = preview or any(call in ir for call in ("call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("))
         web = is_web(prog)
         db = "call ptr @pl_db_query(" in ir or "call ptr @pl_db_rows(" in ir
         py = "call i64 @pl_py_call(" in ir
@@ -2144,7 +2189,7 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         # libcurl and SQLite are loaded when first needed (runtime/libs.h)
         libs = ["-lgc", "-lm"] + (["-ldl"] if (bot or net or web or db) and sys.platform.startswith("linux") else []) + links
         app_flags, runtime_flags, link_flags = native_flags(profile)
-        objs = runtime_objects(bot and not web, net, web, db, py, profile, scalar_steps=scalar_steps, task_deadline=gen.deadline_ms is not None)
+        objs = runtime_objects(bot and not web, net, web, db, py, profile, scalar_steps=scalar_steps, task_deadline=gen.deadline_ms is not None, _http_probe=preview)
         if not scalar_steps and gen.deadline_ms is None and cache_cli and os.environ.get("PLAIN_OBJECT_CACHE"):
             from .object_cache import application_input
             ll = application_input(ll, funcs.modules.cache_sources, profile, (app_flags, runtime_flags, link_flags), objs)

@@ -1,0 +1,2 @@
+declare ptr @pl_job_start_http_probe(ptr, ptr, ptr, ptr, i32)
+call ptr @pl_job_start_http_probe(ptr @plain.

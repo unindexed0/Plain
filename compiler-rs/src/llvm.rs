@@ -111,6 +111,43 @@ impl Fn {
     }
 }
 
+// Private counterpart to plainc/llvm.py::_probe_get. No CLI or build flag.
+fn http_literal_job<'a>(work: &'a E, types: &Types) -> Option<(&'a str, String, u32)> {
+    let Ex::Lambda { body, captures, .. } = &work.k else { return None; };
+    if !captures.is_empty() { return None; }
+    let Ex::Call { func, args } = &body.k else { return None; };
+    let [arg] = args.as_slice() else { return None; };
+    let Ex::Text(url) = &arg.k else { return None; };
+
+    let (port, path) = url.strip_prefix("http://127.0.0.1:")?.split_once('/')?;
+    if port.is_empty() || port.len() > 5 || port.starts_with('0')
+        || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err()
+        || !path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-".contains(&b))
+    {
+        return None;
+    }
+
+    let sig = func.borrow();
+    let [parameter] = sig.params.as_slice() else { return None; };
+    if sig.dispatch.is_some() || !sig.member_of.borrow().is_empty() || sig.part
+        || sig.uses_bot.get() || !matches!(types.ret_type(&sig), Ty::C(t) if t.name == "Text" && t.args.is_empty())
+    {
+        return None;
+    }
+    let statements = sig.body.borrow();
+    let [assignment, returned] = statements.as_slice() else { return None; };
+    let St::Assign { target, expr } = &assignment.k else { return None; };
+    let St::Return(Some(value)) = &returned.k else { return None; };
+    let (Ex::Var(target), Ex::Var(value)) = (&target.k, &value.k) else { return None; };
+    let same_local = |v: &VarRef, name: &str| v.scope == "local" && v.func == sig.name && v.name == name;
+    if !same_local(target, &target.name) || !same_local(value, &target.name) { return None; }
+    let Ex::Builtin(builtin, operands) = &expr.k else { return None; };
+    if builtin != "fetch" { return None; }
+    let [operand] = operands.as_slice() else { return None; };
+    let Ex::Var(var) = &operand.k else { return None; };
+    same_local(var, parameter).then(|| (url.as_str(), basename(&assignment.file).to_string(), assignment.line))
+}
+
 struct Gen<'a> {
     deadline_ms: Option<i64>,
     deadline_shape: Option<(E, i64, i64)>,
@@ -142,6 +179,7 @@ struct Gen<'a> {
     nested_cancel: Option<NestedCancel>,
     nested_cancel_name: Option<String>,
     timer_enabled: bool,
+    http_probe: bool,
     timers: IndexMap<String, i64>,
     coverage: Option<(String, Vec<TracePoint>)>,
     coverage_preview: Option<CoveragePreview>,
@@ -202,6 +240,7 @@ impl<'a> Gen<'a> {
             timer_enabled: cfg!(target_os = "linux") && !web && !is_bot(prog)
                 && std::env::var("PLAIN_EXPERIMENTAL_TIMER").as_deref() == Ok("1"),
             timers: IndexMap::new(),
+            http_probe: std::env::var("PLAIN_EXPERIMENTAL_HTTP").as_deref() == Ok("1"),
             coverage: None,
             coverage_preview: None,
         };
@@ -676,6 +715,19 @@ impl<'a> Gen<'a> {
                     return Ok(self.call("ptr", "pl_job_start_timer", &format!(
                         "ptr @plain.{}.job, ptr {}, ptr @plain.{}.timer_capture, i64 {}",
                         san(&name), env, san(&name), ms)));
+                }
+                if self.http_probe && !self.parallel_debug && self.deadline_ms.is_none() && self.nested_cancel.is_none() && cfg!(target_os = "linux") && self.debug.is_none()
+                    && !self.cpu && self.profile_line.is_none() && self.coverage.is_none()
+                    && self.coverage_preview.is_none() && !is_web(&self.prog) && !is_bot(&self.prog)
+                {
+                    if let Some((url, site, line)) = http_literal_job(work, self.types) {
+                        let url = self.string(url);
+                        let site = self.string(&site);
+                        self.cdecls.insert("pl_job_start_http_probe".into(),
+                            "declare ptr @pl_job_start_http_probe(ptr, ptr, ptr, ptr, i32)".into());
+                        return Ok(self.call("ptr", "pl_job_start_http_probe", &format!(
+                            "ptr @plain.{}.job, ptr {}, ptr {}, ptr {}, i32 {}", san(&name), env, url, site, line)));
+                    }
                 }
                 self.call("ptr", "pl_job_start", &format!("ptr @plain.{}.job, ptr {}", san(&name), env))
             }
@@ -2904,6 +2956,9 @@ fn configure_deadline(gen: &mut Gen<'_>, prog: &[S], file: &str, unsupported: bo
     if unsupported || !gen.timer_enabled || gen.scalar_resume_probe || gen.nested_cancel.is_some() {
         return Err(EngError::new("The deadline preview requires a native Linux timer build without other task previews.",0,file));
     }
+    if gen.http_probe {
+        return Err(EngError::new("Task deadline and HTTP previews cannot be combined.", 0, file));
+    }
     cancel_effect::check(prog,file)?;
     gen.deadline_ms=ms;
     Ok(())
@@ -3072,8 +3127,14 @@ fn runtime_mode_sources(mode: NativeRuntime) -> Vec<(&'static str, &'static str)
 }
 
 fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py: bool, debug: bool,
-                   profile: Option<&str>, flags: &NativeFlags, mode: NativeRuntime) -> Res<Vec<PathBuf>> {
+                   profile: Option<&str>, flags: &NativeFlags, mode: NativeRuntime, http_probe: bool) -> Res<Vec<PathBuf>> {
     let mut runtime = runtime_mode_sources(mode);
+    if http_probe {
+        runtime.extend([
+            ("http_preview.h", include_str!("../../runtime/http_preview.h")),
+            ("http_preview.inc", include_str!("../../runtime/http_preview.inc")),
+        ]);
+    }
     if profile == Some("cpu") {
         runtime.push(("cpu_profile.c", include_str!("../../runtime/cpu_profile.c")));
     } else if profile == Some("cpu-physical") {
@@ -3081,6 +3142,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     }
     let mut parts: Vec<&str> = runtime.iter().flat_map(|(n, s)| [*n, *s]).collect();
     parts.push(profile.unwrap_or("default"));
+    if http_probe { parts.push("private-http-v2"); }
     parts.extend(flags.runtime.iter().copied());
     parts.extend(mode.flags().iter().copied());
     let key = tc.key();
@@ -3127,6 +3189,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
             let tmp = cache.join(format!("{}.{}.tmp", &name[..name.len() - 2], std::process::id()));
             let mut cmd = tc.command();
             cmd.args(&flags.runtime).args(mode.flags());
+            if http_probe && matches!(name, "core.c" | "net.c") { cmd.arg("-DPL_HTTP_PRIVATE"); }
             cmd.args(["-c", "-DPLAIN_TELEGRAM"]).arg(cache.join(name)).arg("-o").arg(&tmp);
             run(&mut cmd)?;
             std::fs::rename(&tmp, &obj).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
@@ -3318,6 +3381,7 @@ fn build_for(ir: &str, target: &str, output: &Path) -> Res<()> {
 pub fn build_target(prog: &[S], types: &Types, file: &str, output: &Path, target: &str) -> Res<()> {
     scalar_preview(prog, file, true)?;
     let mut gen = Gen::new(prog, types, file);
+    gen.http_probe = false;
     configure_deadline(&mut gen,prog,file,true)?;
     gen.timer_enabled = false;
     build_for(&gen.module()?, target, output)
@@ -3329,6 +3393,7 @@ pub fn build(prog: &[S], types: &Types, file: &str, output: &Path) -> Res<()> {
 
 pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profile: Option<&str>, cache: Option<&str>) -> Res<()> {
     let mut gen = Gen::new(prog, types, file);
+    gen.http_probe &= matches!(profile, None | Some("release"));
     if profile == Some("debug") {
         gen.timer_enabled = false;
     }
@@ -3488,6 +3553,7 @@ pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: 
             "PLAIN_EXPERIMENTAL_CHANNELS", NESTED_CANCEL_ENV];
         let active = task_flags.iter().any(|flag| std::env::var_os(flag).is_some_and(|v| v != "0"))
             || std::env::var_os("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS").is_some()
+            || std::env::var("PLAIN_EXPERIMENTAL_HTTP").as_deref() == Ok("1")
             || ["PLAIN_LIST_PROFILE_LINE","PLAIN_UNIT_COVERAGE"].iter()
                 .any(|flag| std::env::var_os(flag).is_some_and(|v| !v.is_empty()));
         if active {
@@ -3497,6 +3563,7 @@ pub fn build_debug(prog: &[S], types: &Types, file: &str, source: &str, output: 
     scalar_preview(prog, file, true)?;
     let mut lines: Vec<_> = source.split('\n').map(|s| (s.trim().to_string(), String::new())).collect();
     let mut gen = Gen::new(prog, types, file);
+    gen.http_probe = false;
     // Preserve full paths: two modules may share a basename and line number.
     for (path, _, _, rows) in crate::explain::readings(prog, types, file).0 {
         for (line, reading) in rows {
@@ -3601,11 +3668,12 @@ fn build_native_mode(prog: &[S], ir: &str, output: &Path, debug: bool, profile: 
     let dir = temp_dir("build");
     let ll = dir.join("out.ll");
     std::fs::write(&ll, &ir).map_err(|e| EngError::new(e.to_string(), 0, ""))?;
-    let net = ["call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("].iter().any(|call| ir.contains(call));
+    let preview = ir.contains("call ptr @pl_job_start_http_probe(");
+    let net = preview || ["call ptr @pl_fetch", "call ptr @pl_post", "call void @pl_email("].iter().any(|call| ir.contains(call));
     let web = is_web(prog);
     let db = ir.contains("call ptr @pl_db_query(") || ir.contains("call ptr @pl_db_rows(");
     let py = ir.contains("call i64 @pl_py_call(");
-    let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags, mode)?;
+    let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags, mode, preview)?;
     let mut cmd = tc.command();
     #[cfg(target_os = "linux")]
     let ll = _cache.filter(|_| tc.gc.is_none() && !debug).and_then(|inputs| {
@@ -3893,4 +3961,60 @@ fn private_physical_cpu_emit() {
         gen.cpu_physical_probe = physical;
         std::fs::write(dir.join(format!("{name}-rust.ll")), gen.module().unwrap()).unwrap();
     }
+}
+
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn private_http_literal_emit() {
+    let fixture = include_str!("../../tests/fixtures/http_literal_probe.eng");
+    let expected = include_str!("../../tests/fixtures/http_literal_probe.ir");
+    let verify = |source: &str, selected: bool, instrumented: bool| {
+        let p = crate::compile_source(source, "case.eng").unwrap();
+        let emit_with = |probe| {
+            let mut gen = Gen::new(&p.prog, &p.types, "case.eng");
+            gen.http_probe = probe;
+            if instrumented { gen.profile_line = Some(2); }
+            gen.module().unwrap()
+        };
+        let stock = emit_with(false);
+        let opted = emit_with(true);
+        if !selected {
+            assert_eq!(stock, opted);
+            return;
+        }
+        assert!(!stock.contains("pl_job_start_http_probe"));
+        let lines: Vec<_> = opted.lines().filter(|line| line.contains("pl_job_start_http_probe")).collect();
+        let abi: Vec<_> = expected.lines().collect();
+        assert_eq!(lines.len(), abi.len());
+        for (line, fragment) in lines.iter().zip(abi) { assert!(line.contains(fragment), "{line}"); }
+        if let Some(dir) = std::env::var_os("PLAIN_PRIVATE_PROBE_TEST_DIR") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::write(dir.join("http-stock-rust.ll"), stock).unwrap();
+            std::fs::write(dir.join("http-opt-rust.ll"), opted).unwrap();
+        }
+    };
+    verify(fixture, true, false);
+    verify(fixture, false, true);
+    verify(&fixture.replace(", in the background.", ".").replace("the result of job", "job"), false, false);
+    verify(&fixture.replace("127.0.0.1", "example.test"), false, false);
+    verify(&fixture.replace(":8123/", ":08123/"), false, false);
+    verify(&fixture.replace(":8123/", ":65536/"), false, false);
+    verify(&fixture.replace("into page.", "into page, trying 2 times."), false, false);
+    verify(&fixture.replace("into page.", "into page, with the header \"X-Test\" set to \"probe\"."), false, false);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn private_http_native_control() {
+    let Some(dir) = std::env::var_os("PLAIN_PRIVATE_HTTP_NATIVE_DIR") else { return; };
+    let dir = std::path::PathBuf::from(dir);
+    let src = std::fs::read_to_string(dir.join("case.eng")).unwrap();
+    let p = crate::compile_source(&src, "case.eng").unwrap();
+    let mut gen = Gen::new(&p.prog, &p.types, "case.eng");
+    gen.http_probe = std::env::var_os("PLAIN_PRIVATE_HTTP_NATIVE_ON").is_some();
+    let ir = gen.module().unwrap();
+    assert_eq!(ir.matches("call ptr @pl_job_start_http_probe(").count(), if gen.http_probe { 2 } else { 0 });
+    std::fs::write(dir.join("rust.ll"), &ir).unwrap();
+    build_native(&p.prog, &ir, &dir.join("case"), false, None, None).unwrap();
 }
