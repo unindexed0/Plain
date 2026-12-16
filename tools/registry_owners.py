@@ -214,6 +214,7 @@ def serve(path, port):
 
     class ReadOnlyRegistry(BaseHTTPRequestHandler):
         def do_GET(self):
+            etag = None
             with closing(open_existing(path)) as db:
                 db.execute("BEGIN")  # One read snapshot across names and versions.
                 if self.path == "/index.json":
@@ -229,15 +230,18 @@ def serve(path, port):
                     if not m or m[1] != m[3]:
                         self.send_error(404)
                         return
-                    result = db.execute("SELECT body FROM release WHERE package=? AND version=? AND body IS NOT NULL",
+                    result = db.execute("SELECT body,sha256 FROM release WHERE package=? AND version=? AND body IS NOT NULL",
                                         (m[1], m[2])).fetchone()
                     if not result:
                         self.send_error(404)
                         return
-                    data, media = result[0], "text/plain; charset=utf-8"
+                    data, etag = result
+                    media = "text/plain; charset=utf-8"
             self.send_response(200)
             self.send_header("Content-Type", media)
             self.send_header("Content-Length", str(len(data)))
+            if etag is not None:
+                self.send_header("ETag", f'"{etag}"')
             self.end_headers()
             self.wfile.write(data)
 

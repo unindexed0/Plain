@@ -135,3 +135,9 @@ name and preserves its versions, URLs and checksums. Owners do not claim these n
 `assign-legacy NAME PUBLISHER` once for each already verified publisher, following independent ownership evidence.
 The operator cannot replace an existing assignment using this command. The ordinary static registry and
 `plain publish` entry generator are unchanged.
+
+Concurrent publications of the same version use that same ownership registry.
+The write transaction covers the permission check and the one immutable insert;
+only one writer can commit a given name and version. The loopback download
+reports the stored SHA-256 as its ETag. An identical retry is refused just
+like a different upload for that version; the previous bytes remain readable.

@@ -6,6 +6,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from urllib.request import urlopen
 
@@ -103,6 +104,67 @@ class LocalOwnerRegistry(unittest.TestCase):
         self.assertIn(("bob", "publish", "refused"), phases)
         self.assertNotIn(invitation, self.db.read_bytes().decode("latin1"))
         self.assertNotIn(self.collab, self.db.read_bytes().decode("latin1"))
+
+    def test_concurrent_release_preserves_the_winning_bytes(self):
+        self.run_cli("claim", "algebra", token=self.owner)
+        invitation = self.run_cli("invite", "algebra", "bob", token=self.owner)
+        self.run_cli("accept", "algebra", token=self.collab, invitation=invitation)
+        for number in range(3):
+            version = f"2.0.{number}"
+            second = self.path / "alternate.eng"
+            second.write_bytes(PACKAGE.replace(b"return x + x.", b"return x + x + 1."))
+            inputs = (self.file.read_bytes(), second.read_bytes())
+            pids = []
+            try:
+                with sqlite3.connect(self.db) as gate:
+                    gate.execute("BEGIN IMMEDIATE")
+                    for path, token in ((self.file, self.owner), (second, self.collab)):
+                        cmd = [PY, str(ROOT / "tools/registry_owners.py"), "--db", str(self.db),
+                               "publish", "algebra", version, str(path)]
+                        env = {**os.environ, "PLAIN_REGISTRY_TOKEN": token}
+                        child = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
+                                                 stderr=subprocess.PIPE, text=True)
+                        pids.append(child)
+                    time.sleep(0.15)
+                    self.assertTrue(all(child.poll() is None for child in pids))
+                    self.assertIsNone(gate.execute(
+                        "SELECT 1 FROM release WHERE package=? AND version=?", ("algebra", version)).fetchone())
+                outcome = [child.communicate(timeout=10) for child in pids]
+            finally:
+                for child in pids:
+                    if child.poll() is None:
+                        child.kill()
+                        child.communicate(timeout=10)
+            statuses = [child.returncode for child in pids]
+            self.assertEqual(sorted(statuses), [0, 2], outcome)
+            winner = statuses.index(0)
+            content = inputs[winner]
+            digest = hashlib.sha256(content).hexdigest()
+            self.assertEqual(outcome[winner][0].strip(), digest)
+            self.assertIn("version is already immutable", outcome[1-winner][1])
+            with sqlite3.connect(self.db) as db:
+                self.assertEqual(db.execute(
+                    "SELECT body,sha256 FROM release WHERE package=? AND version=?", ("algebra", version)).fetchall(),
+                    [(content, digest)])
+            server_cmd = [PY, str(ROOT / "tools/registry_owners.py"), "--db", str(self.db), "serve"]
+            for restart in range(2):
+                server = subprocess.Popen(server_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                try:
+                    index_url = server.stdout.readline().strip()
+                    self.assertTrue(index_url.startswith("http://127.0.0.1:"))
+                    with urlopen(index_url, timeout=5) as response:
+                        release = json.load(response)["packages"]["algebra"]["versions"][version]
+                    self.assertEqual(release["sha256"], digest)
+                    for _ in range(2):
+                        with urlopen(release["url"], timeout=5) as response:
+                            self.assertEqual(response.getheader("ETag"), f'"{digest}"')
+                            downloaded = response.read()
+                        self.assertEqual((downloaded, hashlib.sha256(downloaded).hexdigest()), (content, digest))
+                finally:
+                    server.terminate()
+                    server.communicate(timeout=10)
+            for path in (self.file, second):
+                self.run_cli("publish", "algebra", version, path, token=self.owner, status=2)
 
     def test_only_verified_actor_and_current_invitation(self):
         self.assertIn("Invalid publisher credential.",
