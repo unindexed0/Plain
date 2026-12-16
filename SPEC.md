@@ -942,6 +942,10 @@ use the package "colours".
   are reserved on import and assigned to verified publishers by the operator. Version contents and checksums
   remain immutable, and the read-only loopback index uses the same format and lock rules.
 
+For local maintenance, the [package compatibility report](registry/PACKAGE-COMPAT.md)
+compares standalone module call signatures and known callers using both
+edition-2026 compilers. It does not change language or package resolution.
+
 ## 8. Comparisons
 
 | Meaning | Forms |

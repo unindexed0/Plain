@@ -1,0 +1,6 @@
+use export score.
+use export rating.
+use private uplift.
+to find uplift of a number, give back the number plus 1.
+to find rating of a number, give back the number times 2.
+to find score of a number, give back uplift of the number.

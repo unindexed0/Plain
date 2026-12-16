@@ -215,3 +215,9 @@ It checks SHA-256 and writes `plain.lock` as usual. The existing
 `plain publish FILE --name N --version V --url URL` still only prints index JSON;
 setting `PLAIN_REGISTRY` alone never enables publication. The owner service
 remains read-only over HTTP unless started with `--allow-publish`.
+
+## Comparing versions
+
+Use the [local callable compatibility report](PACKAGE-COMPAT.md) to compare
+two standalone module versions and check known caller files in both CLIs.
+It works offline and leaves the registry and lockfiles unchanged.

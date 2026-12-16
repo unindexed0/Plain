@@ -885,3 +885,7 @@ lock and cache on failure with a loopback registry; compare both CLI lock files.
 For [organization-private packages](registry/README.md#organization-private-packages-local-registry),
 use the exact registry scope and an independently issued read-only credential. Never put credentials in
 URLs, source, lockfiles or logs. Keep private packages' lockfiles and cached source private.
+
+Before treating an additive package version as compatible, use the
+[local callable compatibility report](registry/PACKAGE-COMPAT.md) with
+known clients. Only opt into running examples when their code is trusted.

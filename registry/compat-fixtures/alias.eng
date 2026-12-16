@@ -1,0 +1,2 @@
+use "package.eng" only score as points.
+say points of 41.
