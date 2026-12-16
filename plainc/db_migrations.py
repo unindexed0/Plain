@@ -37,7 +37,11 @@ def apply_columns(con, table, columns):
     # lock. No journal row is visible if ALTER, row writes or COMMIT fail.
     if not columns:
         return
-    journal(con, create=True)
+    receipts = journal(con, create=True)
+    from .db_renames import history, retired
+    unavailable = retired(receipts, history(con, receipts), table)
+    if any(column.translate(ASCII) in unavailable for column in columns):
+        raise sqlite3.OperationalError("Cannot re-add a renamed column")
     for column in columns:
         con.execute(f"ALTER TABLE {quoted(table)} ADD COLUMN {quoted(column)}")
         con.execute(f'INSERT INTO "{TABLE}" (version,table_name,column_name) '
@@ -58,6 +62,8 @@ def preview(specs):
             with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as con:
                 con.execute("BEGIN")
                 rows = journal(con)
+                from plainc.db_renames import history
+                renames = history(con, rows)
                 kind = con.execute("SELECT type FROM main.sqlite_master WHERE name=? COLLATE NOCASE "
                                    "AND type IN ('table','view')", (table,)).fetchone()
                 if kind is not None and kind != ("table",):
@@ -66,11 +72,13 @@ def preview(specs):
                 if cols and not {"_id", "_order"} <= {c[1].translate(ASCII) for c in cols}:
                     raise sqlite3.OperationalError("The table does not have managed storage metadata")
         else:
-            rows, cols = [], []
+            rows, cols, renames = [], [], {}
         have = {c[1].translate(ASCII) for c in cols} | {"_id", "_order"}
         applied = [[version, column] for version, target, column in rows
                    if target.translate(ASCII) == table.translate(ASCII)]
-        if any(column.translate(ASCII) not in have for _, column in applied):
+        from plainc.db_renames import retired
+        gone = retired(rows, renames, table)
+        if any(column.translate(ASCII) not in have and column.translate(ASCII) not in gone for _, column in applied):
             raise sqlite3.OperationalError("A recorded migration column is missing")
         adds = []
         for name in declared:
@@ -78,7 +86,11 @@ def preview(specs):
             if folded not in have:
                 have.add(folded)
                 adds.append(name)
-        plans.append(dict(database=file, table=table, create_table=not cols, applied=applied, add=adds))
+        plan = dict(database=file, table=table, create_table=not cols, applied=applied, add=adds)
+        names = [[version, renames[version], target] for version, target in applied if version in renames]
+        if names:
+            plan["renames"] = names
+        plans.append(plan)
     return plans
 
 
@@ -110,8 +122,17 @@ if __name__ == "__main__":
     # this process never compiles or runs authored app statements.
     import sys
 
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    request = None
     try:
-        print_preview(json.load(sys.stdin))
+        request = json.load(sys.stdin)
+        if isinstance(request,list):
+            print_preview(request)
+        else:
+            from plainc.db_renames import rename
+            print(json.dumps(rename(request["tables"], *request["rename"], apply=request["apply"]),
+                             ensure_ascii=False,separators=(",",":")))
     except (OSError, ValueError, sqlite3.Error) as exc:
-        print(f"Migration preview: {exc}.", file=sys.stderr)
+        operation = "rename" if isinstance(request,dict) and request.get("apply") else "preview"
+        print(f"Migration {operation}: {exc}.", file=sys.stderr)
         sys.exit(1)

@@ -1590,7 +1590,8 @@ and deployment requirements. Local-file and standalone SQL behavior do not chang
 ### 9.8 Databases
 
 Managed app tables journal successful automatic column additions in the
-same transaction as the row write. See [Managed SQLite column migrations](MIGRATION-PREVIEW.md) for read-only schema preview and version semantics.
+same transaction as the row write. Explicit migration renames preserve
+values and SQLite index references without copying rows. See [Managed SQLite column migrations](MIGRATION-PREVIEW.md) for read-only schema preview and version semantics.
 
 ```text
 run the query "create table if not exists notes (id integer primary key, text text)" on "notes.db".

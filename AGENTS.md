@@ -680,6 +680,10 @@ For old app databases, use migration-preview FILE before exercising the
 managed write path. Do not edit the reserved migration journal; failed
 writes roll back both their added columns and version receipts.
 
+For a managed column rename, update the app field declaration, preview the
+explicit rename, then apply while app writers are stopped. Do not emulate
+a rename by adding a field or editing recorded migration receipts.
+
 For PostgreSQL queries and app collections, use a PostgreSQL URI and numbered SQL
 parameters bound by `with`. Keep credentials in libpq configuration, not Plain
 source. PostgreSQL collections use ordered JSONB rows. See [POSTGRESQL.md](POSTGRESQL.md).

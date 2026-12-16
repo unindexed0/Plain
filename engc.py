@@ -2,7 +2,8 @@
 """engc: compiler for Plain, a programming language written as plain English.
 
 Usage:
-    engc.py migration-preview FILE  inspect managed SQLite additions without writing
+    engc.py migration-preview FILE [--rename TABLE OLD NEW] inspect managed SQLite changes
+    engc.py migration-rename FILE TABLE OLD NEW  apply one managed column rename
     engc.py --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
     engc.py profile FILE [ARGS...]   native Linux CPU estimates (partial, main thread only)
     engc.py profile --physical FILE [ARGS...]  preview native Linux CPU stacks
@@ -300,15 +301,23 @@ def main(argv):
             print(check_report(path, EngError(f"I can't find the file {path}.", 0, path)))
         return 1
     try:
-        if cmd == "migration-preview":
+        if cmd in ("migration-preview","migration-rename"):
+            import json
             import sqlite3
             from plainc.db_migrations import manifest, print_preview
-            if len(argv) != 2 or as_json:
-                raise EngError("Use migration-preview with exactly one app file.", 0, path)
+            from plainc.db_renames import rename
+            apply = cmd == "migration-rename"
+            names = argv[2:] if apply else argv[3:] if argv[2:3] == ["--rename"] else None
+            if as_json or (names is None and len(argv) != 2) or (names is not None and len(names) != 3):
+                raise EngError("Use migration-preview FILE [--rename TABLE OLD NEW] or migration-rename FILE TABLE OLD NEW.",0,path)
             try:
-                print_preview(manifest(compile_file(path)))
+                specs = manifest(compile_file(path))
+                if names is None:
+                    print_preview(specs)
+                else:
+                    print(json.dumps(rename(specs,*names,apply=apply),ensure_ascii=False,separators=(",",":")))
             except (OSError, ValueError, sqlite3.Error) as exc:
-                raise EngError(f"Migration preview: {exc}.", 0, path) from None
+                raise EngError(f"Migration {'rename' if apply else 'preview'}: {exc}.", 0, path) from None
             return 0
         if cmd == "test":
             if "--mixed-fixtures-preview" in argv[2:]:

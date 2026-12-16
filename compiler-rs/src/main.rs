@@ -33,7 +33,8 @@ use crate::syntax::{EngError, Lexicon};
 const USAGE: &str = "plain: compiler for Plain, a programming language written as plain English.
 
 Usage:
-    plain migration-preview FILE    inspect managed SQLite additions without writing
+    plain migration-preview FILE [--rename TABLE OLD NEW]  inspect managed SQLite changes
+    plain migration-rename FILE TABLE OLD NEW  apply one managed column rename
     plain --edition 2026|2027 COMMAND FILE   check, run, build, ir, core or explain
     plain --version                 the version and the edition of the vocabulary
     plain update                    install the latest verified release
@@ -336,7 +337,7 @@ fn main() {
         }
         exit(1)
     };
-    if !["run", "profile", "build", "deploy", "test", "debug", "check", "ir", "core", "explain", "fmt", "get", "search", "publish", "migration-preview"].contains(&cmd) {
+    if !["run", "profile", "build", "deploy", "test", "debug", "check", "ir", "core", "explain", "fmt", "get", "search", "publish", "migration-preview", "migration-rename"].contains(&cmd) {
         println!("unknown command {}\n\n{}", cmd, USAGE);
         exit(2);
     }
@@ -410,12 +411,17 @@ fn main() {
     if cmd == "run" || cmd == "check" {
         update::notify();
     }
-    if cmd == "migration-preview" {
-        if args.len() != 2 || as_json {
-            report(EngError::new("Use migration-preview with exactly one app file.", 0, path));
-        }
+    if matches!(cmd,"migration-preview"|"migration-rename") {
+        let usage = || report(EngError::new("Use migration-preview FILE [--rename TABLE OLD NEW] or migration-rename FILE TABLE OLD NEW.",0,path));
+        if as_json { usage(); }
+        let operation = match (cmd,args.len()) {
+            ("migration-rename",5) => Some((&args[2..],true)),
+            ("migration-preview",2) => None,
+            ("migration-preview",6) if args[2]=="--rename" => Some((&args[3..],false)),
+            _ => usage(),
+        };
         let program = compile(path, vocabulary, strict).unwrap_or_else(|e| report(e));
-        migration_preview::show(&program).unwrap_or_else(|e| report(e));
+        migration_preview::show(&program,operation).unwrap_or_else(|e| report(e));
         return;
     }
     if cmd == "test" {

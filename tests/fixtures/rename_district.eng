@@ -1,0 +1,12 @@
+an order has a name, a district and a category.
+the app keeps orders in the database "orders.db".
+on the "Home" screen
+  show a button "Add".
+  for every order in the orders
+    say the name of order.
+    say the district of order.
+  that's all.
+that's all.
+when someone taps "Add"
+  add a new order with name "New", district "East" and category "new" to the orders.
+that's all.

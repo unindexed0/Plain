@@ -38,3 +38,39 @@ rollback/rename mechanism. Deleting receipts manually is not supported.
 The Rust source-checkout preview uses Python 3 with its standard sqlite3
 module to read the plan produced by the Rust checker. Native app execution
 does not need Python for migration journaling. No language/LLVM ABI changes.
+
+
+## Explicitly renaming a managed field
+
+Stop app writers and back up the database first. Update the app declaration
+to use the new field name, then run from the app's database directory:
+
+    plain migration-preview app.eng --rename orders zone district
+    plain migration-rename app.eng orders zone district
+
+The Python CLI supports the same commands. The first is read-only; the
+second applies exactly one operation. The checked app must own the
+managed table and declare the destination instead of the source. Source
+and destination must be simple literal identifiers, and neither can be
+the managed _id or _order columns. Case-only renames, generated columns,
+and occupied targets (including a different letter case) are refused.
+A recorded retired name cannot be reused. The DB must already be a
+regular local file, not a symlink or a URI.
+
+SQLite 3.26 or newer performs ALTER TABLE ... RENAME COLUMN inside a
+write transaction. Rows and indexes are not copied or rebuilt by Plain;
+SQLite updates dependent index definitions, views and triggers or rolls
+back on error. The planner checks the current schema under the same
+write lock before touching it. The migration and its two journal rows
+commit together; the companion __plain_schema_renames_v1 records the
+source at the same version as the ordinary receipt for the destination.
+Preview adds rename history only if there is some. Repeating precisely
+an applied migration is read-only; a target without a matching receipt
+does not count as an applied rename.
+
+Do not restart an older app after the operation. The managed writer
+refuses to add a recorded retired field back. This is not a way to
+rename arbitrary user SQL tables, rewrite live runtime state, or
+coordinate deployments. The Rust source-checkout commands use the
+same local Python sqlite3 helper as the 05.07 preview; compiled native
+app execution still has no Python dependency for the journal check.

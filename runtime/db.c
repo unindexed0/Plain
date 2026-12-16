@@ -426,10 +426,14 @@ static void plan_column(void *ctx, const char *key, J *v, const char *raw, size_
 }
 
 #include "db_migrations.h"
+#include "db_renames.h"
 
 /* Run fallible SQLite operations after releasing JSON iterator temporaries. */
 static void add_columns(Writing *w) {
-    if (w->ncols && !active_cap) migration_ready(w);
+    if (w->ncols && !active_cap) {
+        migration_ready(w);
+        migration_check_retired(w);
+    }
     for (int i = 0; i < w->ncols; i++) {
         Buf b = {0};
         buf_puts(&b, "ALTER TABLE ");

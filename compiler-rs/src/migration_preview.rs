@@ -2,7 +2,7 @@
 use crate::{core::{Ex, Spec, St}, syntax::EngError, Program};
 use std::{io::Write, path::Path, process::{Command, Stdio}};
 
-pub fn show(program: &Program) -> Result<(), EngError> {
+pub fn show(program: &Program, rename: Option<(&[String],bool)>) -> Result<(), EngError> {
     let invalid = || EngError::new("Unsupported managed database declaration.", 0, &program.file);
     let mut specs = Vec::new();
     for pair in program.prog.windows(2) {
@@ -23,7 +23,10 @@ pub fn show(program: &Program) -> Result<(), EngError> {
     let failed = |e| EngError::new(format!("Cannot run migration preview: {e}"), 0, &program.file);
     let mut child = Command::new("python3").arg("-I").arg(script)
         .stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
-    let written = child.stdin.take().unwrap().write_all(serde_json::Value::Array(specs).to_string().as_bytes());
+    let request = if let Some((names,apply))=rename {
+        serde_json::json!({"tables":specs,"rename":names,"apply":apply})
+    } else { serde_json::Value::Array(specs) };
+    let written = child.stdin.take().unwrap().write_all(request.to_string().as_bytes());
     let result = child.wait_with_output().map_err(failed)?;
     if !result.status.success() {
         return Err(EngError::new(String::from_utf8_lossy(&result.stderr).trim().to_owned(), 0, &program.file));
