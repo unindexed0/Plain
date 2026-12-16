@@ -1,5 +1,6 @@
 """A failed kept-table write does not poison the next write in the same process."""
 from contextlib import closing
+import json
 import os
 from pathlib import Path
 import selectors
@@ -56,12 +57,31 @@ int main(int argc, char **argv) {
 class KeptSQLiteRetry(unittest.TestCase):
     def test_query_rejects_wrong_binding_count_and_failed_binds_before_stepping(self):
         fixture = Path(__file__).with_name("sqlite_query_bindings.c")
+        runtime = ROOT / "runtime"
         with tempfile.TemporaryDirectory() as directory:
-            executable = Path(directory) / "bindings"
-            subprocess.run([os.environ.get("CC", "clang"), "-std=gnu11", "-O2", "-ffunction-sections", "-fdata-sections",
-                            "-I", ROOT / "runtime", "-Wl,--gc-sections", fixture, "-pthread", "-ldl",
-                            "-o", executable], check=True, timeout=10)
-            subprocess.run([executable], check=True, timeout=5)
+            root = Path(directory)
+            executable = root / "bindings"
+            subprocess.run(
+                [os.environ.get("CC", "clang"), "-std=gnu11", "-O2", "-ffunction-sections",
+                 "-fdata-sections", "-Wl,--gc-sections", "-I", runtime, fixture,
+                 *(runtime / name for name in ("core.c", "json.c", "list.c", "crypto.c")),
+                 "-lgc", "-ldl", "-lm", "-pthread", "-o", executable],
+                check=True, timeout=30,
+            )
+            env = dict(os.environ)
+            env.pop("PLAIN_TRACEPARENT", None)
+            env.pop("PLAIN_TRACE_FILE", None)
+            subprocess.run([executable], env=env, check=True, timeout=5)
+            trace = root / "query.jsonl"
+            trace.touch(mode=0o600)
+            parent = "00-" + "1" * 32 + "-" + "2" * 16 + "-01"
+            subprocess.run([executable], env=dict(env, PLAIN_TRACE_FILE=str(trace), PLAIN_TRACEPARENT=parent),
+                           check=True, timeout=5)
+            spans = [json.loads(line)["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+                     for line in trace.read_bytes().splitlines()]
+            self.assertEqual([span["status"]["code"] for span in spans], [2, 2, 2, 2, 0, 0, 0, 2])
+            self.assertTrue(all(span["name"] == "db.query" and span["parentSpanId"] == "2" * 16
+                                for span in spans))
 
     def test_kept_write_reads_live_schema_under_transaction(self):
         fixture = Path(__file__).with_name("sqlite_kept_live_schema.c")
