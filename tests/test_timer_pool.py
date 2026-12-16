@@ -13,7 +13,7 @@ class TimerPool(unittest.TestCase):
     def test_deadlines_and_cancelled_joiners(self):
         fixtures = Path(__file__).resolve().parent
         runtime = fixtures.parent / "runtime"
-        sources = [runtime / (name + ".c") for name in ("map", "list")]
+        sources = [runtime / (name + ".c") for name in ("map", "list", "crypto")]
         cases = (("timer_pool", 1, []), ("timer_pool", 1, ["clock", "failure"]),
                  ("timer_cancel_joiners", 2, []))
         with tempfile.TemporaryDirectory() as folder:

@@ -118,7 +118,7 @@ long long queuegate(long long action) {
         fixture = Path(__file__).with_name("timer_during_sqlite_busy.c")
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder) / "timer"
-            runtime = [root / "runtime" / (name + ".c") for name in ("map", "list", "json")]
+            runtime = [root / "runtime" / (name + ".c") for name in ("map", "list", "json", "crypto")]
             subprocess.run(["clang", "-O2", "-ffunction-sections", "-fdata-sections",
                             "-Wl,--gc-sections", fixture, *runtime, "-lgc", "-lm", "-ldl", "-o", exe],
                            check=True, timeout=60, capture_output=True)

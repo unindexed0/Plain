@@ -13,7 +13,7 @@ class DebugJob(unittest.TestCase):
     def test_nested_failure(self):
         fixture = Path(__file__).with_name("debug_job.c")
         runtime = fixture.parents[1] / "runtime"
-        sources = [runtime / (name + ".c") for name in ("list", "map", "text")]
+        sources = [runtime / (name + ".c") for name in ("list", "map", "text", "crypto")]
         with tempfile.TemporaryDirectory() as folder:
             exe = Path(folder) / "debug_job"
             subprocess.run(["cc", "-O2", "-ffunction-sections", "-fdata-sections",

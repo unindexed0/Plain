@@ -72,7 +72,7 @@ class KeptSQLiteRetry(unittest.TestCase):
             subprocess.run(
                 [os.environ.get("CC", "clang"), "-std=gnu11", "-O2", "-ffunction-sections",
                  "-fdata-sections", "-Wl,--gc-sections", "-I", runtime, fixture,
-                 *(runtime / name for name in ("core.c", "json.c", "list.c")),
+                 *(runtime / name for name in ("core.c", "json.c", "list.c", "crypto.c")),
                  "-lgc", "-ldl", "-lm", "-pthread", "-o", executable],
                 check=True, timeout=30,
             )
