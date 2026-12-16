@@ -2406,6 +2406,15 @@ For example, if `delivery` has a text field `courier`, `rider` is text and `coun
 `set the courier of delivery to` suggests `rider`, not `count`. An error on the next line
 does not affect this list. If the prefix cannot be checked, ordinary completion still applies.
 
+With the cursor on the field prefix in `set the contact n of delivery to "new"`, completion offers fields
+of the visible record type of `delivery`. It supports a simple receiver name and an empty or partial
+ASCII field prefix in a standalone assignment sentence, including a local variable in the current
+command and an assignment after another complete sentence on the same line. It reads only as far as the
+assignment to resolve scope. Selecting a field replaces only its prefix, preserving the receiver and
+everything to the right of the cursor. The range is in UTF-16 code units, even when an earlier sentence
+on that line contains non-ASCII text. An unresolved receiver or a receiver without fields returns no
+field suggestions.
+
 `check --json`, `explain`, `fmt`, `get`, the lock file and the answers of the two servers are the same for `plain` and the reference `engc.py`, whose `run` command uses its interpreter. The guide for AI agents is `AGENTS.md`. The tests check every example in it.
 
 On Linux and macOS, `plain update` fetches the latest stable GitHub release for an installation made with `install.sh` on the

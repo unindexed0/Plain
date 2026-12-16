@@ -9109,49 +9109,56 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Fields of a known receiver in a top-level "set the FIELD of NAME to".
+/// Typed fields of the visible receiver, with physical UTF-16 replacement coordinates.
 pub fn assignment_fields(src: &str, file: &str, line: usize, character: usize)
     -> Option<(usize, Vec<(String, String)>)>
 {
+    use crate::syntax::split_sentences_with_origins;
     use crate::types::{check, Ty};
     let row = src.split('\n').nth(line)?;
     let units: Vec<_> = row.encode_utf16().collect();
     let head = String::from_utf16(units.get(..character)?).ok()?;
     let tail = String::from_utf16(units.get(character..)?).ok()?;
-    let lower = head.to_ascii_lowercase();
+    let physical = split_sentences_with_origins(&head, file).ok()?;
+    let &(_, column) = physical.last()?.1.first()?.as_ref()?;
+    let byte = head.char_indices().nth(column as usize - 1)?.0;
+    let (before, candidate) = head.split_at(byte);
+    let lower = candidate.to_ascii_lowercase();
     let prefix = lower.strip_prefix("set the ")?;
     let field = prefix.strip_suffix(' ').unwrap_or(prefix);
-    if field.split(' ').any(|word| word.is_empty() || !word.bytes().all(|b| b.is_ascii_lowercase())) {
+    if (!prefix.is_empty() && field.is_empty()) ||
+       (!field.is_empty() && field.split(' ').any(|word| word.is_empty() || !word.bytes().all(|b| b.is_ascii_lowercase()))) {
         return None;
     }
     let lower_tail = tail.to_ascii_lowercase();
-    let (receiver, suffix) = lower_tail.strip_prefix(" of ")?.split_once(" to")?;
+    let raw_receiver = lower_tail.strip_prefix(" of ")?;
+    let boundary = raw_receiver.bytes().position(|b| !(b.is_ascii_alphanumeric() || b == b'_'))
+        .unwrap_or(raw_receiver.len());
+    let (receiver, suffix) = raw_receiver.split_at(boundary);
+    let suffix = suffix.strip_prefix(" to")?;
     if receiver.is_empty() || !receiver.as_bytes()[0].is_ascii_lowercase()
-        || !receiver.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        || !matches!(suffix.as_bytes().first(), None | Some(b' ' | b'.'))
-    {
+        || !matches!(suffix.as_bytes().first(), None | Some(b' ' | b'.')) {
         return None;
     }
+    let start = before.encode_utf16().count() + "set the ".len();
     let mut probe: String = src.split_inclusive('\n').take(line).collect();
-    probe.push_str(&format!("say {receiver}."));
-    let (mut prog, funcs) = parse_program(&probe, file, &mut Lexicon::load(), false).ok()?;
-    let types = check(&mut prog, &funcs).ok()?;
-    let expression = prog.iter().find_map(|s| match &s.k {
-        St::Print(parts) if s.file == file && s.line as usize == line + 1 && parts.len() == 1
-            && matches!(parts[0].k, Ex::Var(_)) => Some(&parts[0]),
-        _ => None,
-    })?;
-    let Ty::C(ty) = types.of(expression) else { return None };
-    let kind = types.kinds().get(ty.name.strip_prefix("Kind:")?)?;
-    if !kind.members.is_empty() {
-        return None;
-    }
-    let fields = types.kind_fields(kind).into_iter().filter_map(|(key, ty)| {
-        let label = kind.field_display.get(&key)?;
-        (label.is_ascii() && label.to_ascii_lowercase().starts_with(prefix))
-            .then(|| (label.clone(), types.words(&ty)))
-    }).collect();
-    Some(("set the ".len(), fields))
+    probe.push_str(&format!("{before}say {receiver}."));
+    let fields = (|| {
+        let (mut prog, funcs) = parse_program(&probe, file, &mut Lexicon::load(), false).ok()?;
+        let types = check(&mut prog, &funcs).ok()?;
+        let st = walk(&prog).into_iter().filter(|s| s.file == file && s.line as usize == line + 1 && matches!(s.k, St::Print(_))).last()?;
+        let St::Print(parts) = &st.k else { return None; };
+        if parts.len() != 1 || !matches!(parts[0].k, Ex::Var(_)) { return None; }
+        let Ty::C(ty) = types.of(&parts[0]) else { return None; };
+        let kind = types.kinds().get(ty.name.strip_prefix("Kind:")?)?;
+        if !kind.members.is_empty() { return None; }
+        Some(types.kind_fields(kind).into_iter().filter_map(|(key, ty)| {
+            let label = kind.field_display.get(&key)?;
+            (label.is_ascii() && label.to_ascii_lowercase().starts_with(prefix))
+                .then(|| (label.clone(), types.words(&ty)))
+        }).collect())
+    })().unwrap_or_default();
+    Some((start, fields))
 }
 
 /// Exact-type names after "set ... to". The cursor uses zero-based LSP UTF-16 offsets.

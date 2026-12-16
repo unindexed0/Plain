@@ -224,6 +224,10 @@ Write `set byte 2 of data to 128.` and read `say byte 2 of data.` The positions
 are 1-based, slices are inclusive, and invalid positions raise `buffer`.
 See `examples/byte_buffer.eng`. This is not Unicode text or a list.
 
+In an editor using `plain lsp`, field completion can fill the prefix in
+`set the contact n of delivery to "new".` for a visible record, including a local in a command.
+It changes only the field prefix, not the receiver or assigned value.
+
 ## Your own commands and functions
 
 ```plain

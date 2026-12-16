@@ -3065,8 +3065,9 @@ def parse_program(src, file="", lx=None, as_written=False, strict=False, *, auth
 
 
 def assignment_fields(src, file, line, character):
-    """Fields of a known receiver in a top-level 'set the FIELD of NAME to'."""
+    """Typed record fields at the physical cursor; never inspect code after the statement."""
     import re
+    from .syntax import split_sentences_with_origins
     from .types import check, Con, words
 
     rows = src.split("\n")
@@ -3078,31 +3079,42 @@ def assignment_fields(src, file, line, character):
             return None
         head = units[:2 * character].decode("utf-16-le")
         tail = units[2 * character:].decode("utf-16-le")
-        field = re.fullmatch(r"set the ([a-z]+(?: [a-z]+)* ?)", head, re.ASCII | re.IGNORECASE)
-        receiver = re.match(r" of ([a-z][a-z0-9_]*) to(?= |\.|$)", tail, re.ASCII | re.IGNORECASE)
+        # Read using the same quote-aware splitter as the parser. A period inside
+        # a string is not a physical sentence boundary.
+        sentences = split_sentences_with_origins(head, file)
+        if not sentences or not sentences[-1][1] or sentences[-1][1][0] is None:
+            return None
+        _, column = sentences[-1][1][0]
+        before, candidate = head[:column - 1], head[column - 1:]
+        field = re.fullmatch(r"set the ([a-z]+(?: [a-z]+)* ?|)", candidate, re.ASCII | re.IGNORECASE)
+        receiver = re.match(r" of ([a-z][a-z0-9_]*) to(?=[ .]|$)", tail, re.ASCII | re.IGNORECASE)
         if not field or not receiver:
             return None
-        probe = "\n".join(rows[:line] + ["say " + receiver[1] + "."])
+        start = len(head[:column - 1 + field.start(1)].encode("utf-16-le")) // 2
+    except (EngError, UnicodeError):
+        return None
+    try:
+        probe = "\n".join(rows[:line] + [before + "say " + receiver[1] + "."])
         prog, funcs = parse_program(probe, file)
         types = check(prog, funcs)
     except (EngError, UnicodeError, RecursionError):
-        return None
-    statement = next((s for s in prog if isinstance(s, Print) and s.file == file
-                      and s.line == line + 1 and len(s.parts) == 1
-                      and isinstance(s.parts[0], Var)), None)
-    if statement is None:
-        return None
+        return start, []
+    statements = [s for s in walk_stmts(prog) if isinstance(s, Print) and s.file == file
+                  and s.line == line + 1]
+    statement = statements[-1] if statements else None
+    if statement is None or len(statement.parts) != 1 or not isinstance(statement.parts[0], Var):
+        return start, []
     ty = types.of(statement.parts[0])
     if not isinstance(ty, Con) or not ty.name.startswith("Kind:"):
-        return None
+        return start, []
     kind = types.kinds.by_name.get(ty.name[5:])
     if kind is None or kind.members:
-        return None
+        return start, []
     prefix = field[1].lower()
     fields = [(kind.field_display[key], words(ty))
               for key, ty in types.kind_fields(kind) if kind.field_display[key].isascii()
               and kind.field_display[key].lower().startswith(prefix)]
-    return field.start(1), fields
+    return start, fields
 
 
 def assignment_values(src, file, line, character):
