@@ -918,3 +918,7 @@ the same words in another module. Save imports before navigating. See the
 Use Plain LSP [Find All References](editors/vscode/README.md#find-all-references)
 for checked usage locations in one project, not a text search of comments or
 quoted values. Deleted files are never indexed.
+
+For an unresolved exported call in an editor, [automatic import](editors/vscode/AUTO-IMPORTS.md)
+offers verified source choices. Choose one explicitly; do not replace a user's existing import
+or install a package automatically.

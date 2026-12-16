@@ -7,6 +7,7 @@ mod project_tests;
 mod core;
 mod dates;
 mod definition;
+mod auto_imports;
 mod deploy;
 mod explain;
 mod fmt;

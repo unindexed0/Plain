@@ -516,6 +516,7 @@ pub fn lsp() {
     let mut out = std::io::stdout();
     let mut ed = Editor { docs: indexmap::IndexMap::new(), phrases: phrases() };
     let mut definition_links = false;
+    let mut versions = std::collections::HashMap::new();
     let mut reference_root = None;
     while let Some(msg) = read_message(&mut inp) {
         let method = msg["method"].as_str().unwrap_or("").to_string();
@@ -536,11 +537,13 @@ pub fn lsp() {
                     params["contentChanges"].as_array().and_then(|c| c.last()).and_then(|c| c["text"].as_str())
                 };
                 ed.docs.insert(uri.clone(), text.unwrap_or("").to_string());
+                versions.insert(uri.clone(), params["textDocument"]["version"].as_i64());
                 ed.diagnose(&uri, &mut out);
             }
             "textDocument/didClose" => {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("").to_string();
                 ed.docs.shift_remove(&uri);
+                versions.remove(&uri);
                 write_message(&mut out, &json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
                                                "params": {"uri": uri, "diagnostics": []}}));
             }
@@ -548,9 +551,10 @@ pub fn lsp() {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
                 result = json!([]);
                 if ed.docs.contains_key(uri) && params["context"]["only"].as_array().map_or(true, |a| a.iter().any(|v| v == "quickfix")) {
-                    if let Some(fix) = ed.quickfix(uri, &params["range"]) {
-                        result = json!([fix]);
-                    }
+                    let mut fixes: Vec<_> = ed.quickfix(uri, &params["range"]).into_iter().collect();
+                    fixes.extend(crate::auto_imports::suggestions(&ed.docs[uri], &path_of(uri), uri,
+                        &params["range"], versions.get(uri).copied().flatten(), &ed.docs));
+                    result = Value::Array(fixes);
                 }
             }
             "textDocument/completion" => {

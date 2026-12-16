@@ -137,7 +137,7 @@ fn locate(src: &str, file: &str, line: u32, role: &str, name: &str) -> Option<(A
     if found.len() == 1 { found.pop() } else { None }
 }
 
-fn uri(file: &str) -> String {
+pub(crate) fn uri(file: &str) -> String {
     let mut out = String::from("file://");
     let path = parser::abspath(file);
     #[cfg(windows)]

@@ -57,6 +57,7 @@ class Server:
     def __init__(self, out):
         self.out = out
         self.docs = {}
+        self.versions = {}
         self.definition_links = False
         self.reference_root = None
 
@@ -222,10 +223,12 @@ class Server:
             doc = params["textDocument"]
             text = doc["text"] if method == "textDocument/didOpen" else params["contentChanges"][-1]["text"]
             self.docs[doc["uri"]] = text
+            self.versions[doc["uri"]] = doc.get("version")
             self.diagnose(doc["uri"])
         elif method == "textDocument/didClose":
             uri = params["textDocument"]["uri"]
             self.docs.pop(uri, None)
+            self.versions.pop(uri, None)
             self.notify("textDocument/publishDiagnostics", {"uri": uri, "diagnostics": []})
         elif method == "textDocument/codeAction":
             uri = params["textDocument"]["uri"]
@@ -233,6 +236,13 @@ class Server:
             if uri in self.docs and "quickfix" in params.get("context", {}).get("only", ["quickfix"]):
                 try:
                     result = self.quickfix(uri, params.get("range", {}))
+                except (EngError, RecursionError):
+                    pass
+                try:
+                    from .auto_imports import suggestions
+                    docs = {os.path.abspath(path_of(key)): value for key, value in self.docs.items() if key != uri}
+                    result += suggestions(self.docs[uri], path_of(uri), uri, params.get("range", {}),
+                                          self.versions.get(uri), docs)
                 except (EngError, RecursionError):
                     pass
         elif method == "textDocument/completion":

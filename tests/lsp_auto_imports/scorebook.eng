@@ -1,0 +1,4 @@
+use export score.
+use export record.
+to find score of a number, give back the number plus 2.
+to record a number, say the number.
