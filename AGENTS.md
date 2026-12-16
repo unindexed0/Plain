@@ -19,6 +19,8 @@ For independent type conflicts in simple assignment/display code, `plain check F
 reports separate errors when fresh inference can verify they are unrelated. Add `--json` for the
 same exact sentence ranges the LSP uses; see [type diagnostics](TYPE-ERRORS.md).
 
+Release numbers and vocabulary editions are independent; see [the version policy](VERSIONING.md).
+
 ## Local function modules
 
 For a local library of prefix functions, use `use export score.` and `use private bonus.` in the defining file. Select the public function with `use "math.eng" only score as points.` and call `points of 41`. Give each function a unique first word. See `examples/module_exports`. Keep ordinary `use` for legacy files and packages.

@@ -21,6 +21,8 @@ on:
       - compiler-rs/src/parser.rs
       - compiler-rs/src/pyfmt.rs
       - compiler-rs/src/update.rs
+      - tools/release_version.py
+      - lexicon.json
       - runtime/**
 
 permissions:
@@ -120,11 +122,19 @@ jobs:
           cp "compiler-rs/target/${{ matrix.rust }}/release/plain" "$name/bin/"
           mv zig "$name/lib/plain/zig"
           mv gc "$name/lib/plain/gc"
-          cp README.md AGENTS.md SPEC.md LICENSE-MIT LICENSE-APACHE "$name/"
+          cp README.md AGENTS.md SPEC.md COMPATIBILITY.md VERSIONING.md LICENSE-MIT LICENSE-APACHE "$name/"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            python3 tools/release_version.py stamp "$GITHUB_REF_NAME" "${{ matrix.target }}" "$name"
+          fi
           tar czf "$name.tar.gz" "$name"
           shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
           ls -la "$name.tar.gz"
           echo "NAME=$name" >> "$GITHUB_ENV"
+
+      - name: Verify tagged package version
+        if: startsWith(github.ref, 'refs/tags/') && matrix.cross != true
+        shell: bash
+        run: python3 tools/release_version.py verify "$GITHUB_REF_NAME" "${{ matrix.target }}" "$NAME.tar.gz"
 
       - name: Build and run the examples with the plain in the archive
         if: matrix.cross != true
@@ -211,9 +221,16 @@ jobs:
           cp compiler-rs/target/x86_64-pc-windows-msvc/release/plain.exe "$name/bin/"
           mv zig "$name/lib/plain/zig"
           mv gc "$name/lib/plain/gc"
-          cp README.md AGENTS.md SPEC.md LICENSE-MIT LICENSE-APACHE "$name/"
+          cp README.md AGENTS.md SPEC.md COMPATIBILITY.md VERSIONING.md LICENSE-MIT LICENSE-APACHE "$name/"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            python tools/release_version.py stamp "$GITHUB_REF_NAME" x86_64-windows "$name"
+          fi
           tar czf "dist/$VERSION/$name.tar.gz" "$name"
           (cd "dist/$VERSION" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
+
+      - name: Verify tagged Windows package version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: python tools/release_version.py verify "$GITHUB_REF_NAME" x86_64-windows "dist/$VERSION/plain-$VERSION-x86_64-windows.tar.gz"
 
       - name: Install and exercise Plain on Windows
         shell: powershell
@@ -255,8 +272,27 @@ jobs:
           name: x86_64-windows
           path: dist/${{ env.VERSION }}/*.tar.gz*
 
+  verify-macos-arm64:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: macos-15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v4
+        with:
+          name: aarch64-macos
+          path: tagged-package
+      - name: Verify the cross-built package on Apple silicon
+        shell: bash
+        run: python3 tools/release_version.py verify "$GITHUB_REF_NAME" aarch64-macos "tagged-package/plain-$VERSION-aarch64-macos.tar.gz"
+
   publish:
-    needs: [build, build-windows]
+    needs: [build, build-windows, verify-macos-arm64]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     steps:

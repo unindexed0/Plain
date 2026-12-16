@@ -76,6 +76,8 @@ A new phrase must not make any existing sentence read differently and must never
 say something ambiguous. If two readings are possible, the compiler must report both; it never picks
 one.
 
+Use the [version selection policy and archive checks](VERSIONING.md) when preparing a release.
+
 ## Editions
 
 The meaning of words is frozen per edition (`editions/2026.json`; see SPEC section 13). Within an

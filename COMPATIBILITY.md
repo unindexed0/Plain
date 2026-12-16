@@ -19,6 +19,8 @@ fixture bytes rather than fetching old binaries, mutable package URLs or release
     cargo build --release --manifest-path compiler-rs/Cargo.toml
     PLAIN_COMPAT_REQUIRE_RUST=1 python3 -m unittest discover -s tests -p test_compatibility_matrix.py -v
 
+The numeric release policy and tagged archive gate are documented in [VERSIONING.md](VERSIONING.md).
+
 ## Deprecate and migrate
 
 1. Maintain both behaviors by default while adding a replacement. In the first stable release
