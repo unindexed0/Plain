@@ -82,3 +82,18 @@ before selecting it. The action only edits that word and carries the document
 version so a compatible editor rejects it if the buffer has changed. No field
 action is offered for an unversioned buffer or version zero (some clients treat
 zero as unchecked); a subsequent positive-version edit enables the action.
+
+### Rename a project-local function
+
+With the same project-folder setup, invoke **Rename Symbol** (F2) on the
+first word of an ordinary `to find NAME` prefix function or its checked use.
+Enter one new lowercase ASCII word. Plain checks the entire candidate
+workspace before returning any edits; it does not write files. If the word
+already occurs in code, or the edited project would no longer check or resolve
+the same uses, the editor receives an explicit refusal without edits.
+Strings and comments are unchanged. Unsaved buffers are checked as written.
+
+This preview is deliberately conservative: it requires ordinary local imports
+and a uniquely referenced function. It does not rename import aliases,
+packages, fields, dynamically dispatched functions or other binding forms.
+Existing alias navigation and references remain available.

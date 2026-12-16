@@ -283,7 +283,7 @@ fn write_message(out: &mut impl Write, msg: &Value) {
 }
 
 /// The path of a file:// address (with %xx undone), or the address itself.
-fn path_of(uri: &str) -> String {
+pub(crate) fn path_of(uri: &str) -> String {
     let Some(rest) = uri.strip_prefix("file://") else { return uri.to_string() };
     let rest = rest.find('/').map(|i| &rest[i..]).unwrap_or(rest); // file://host/path
     let b = rest.as_bytes();
@@ -564,7 +564,7 @@ pub fn lsp() {
             "initialize" => {
                 reference_root = params["rootUri"].as_str().filter(|u| u.starts_with("file:///")).map(path_of);
                 definition_links = params["capabilities"]["textDocument"]["definition"]["linkSupport"].as_bool() == Some(true);
-                result = json!({"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": 1, "codeActionProvider": true, "hoverProvider": true, "definitionProvider": true, "referencesProvider": true, "completionProvider": {}},
+                result = json!({"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": 1, "codeActionProvider": true, "hoverProvider": true, "definitionProvider": true, "referencesProvider": true, "renameProvider": true, "completionProvider": {}},
                                 "serverInfo": {"name": "plain"}});
             }
             "textDocument/didOpen" | "textDocument/didChange" => {
@@ -602,6 +602,25 @@ pub fn lsp() {
                     result = json!({"isIncomplete": false, "items": ed.complete(uri, &params["position"])});
                 }
             }
+            "textDocument/rename" => {
+                let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
+                let p = &params["position"];
+                let edit = if let (Some(root), Some(line), Some(col)) = (&reference_root, p["line"].as_u64(), p["character"].as_u64()) {
+                    if ed.docs.contains_key(uri) {
+                        let docs = ed.docs.iter().filter(|(u,_)| u.starts_with("file:///"))
+                            .map(|(u,s)| (crate::parser::abspath(&path_of(u)), s.clone())).collect();
+                        crate::rename::rename(root, &crate::parser::abspath(&path_of(uri)), (line as usize,col as usize),
+                            params["newName"].as_str().unwrap_or(""), docs)
+                    } else { Err("Rename refused: open a checked project source file first.".into()) }
+                } else { Err("Rename refused: open a checked project source file first.".into()) };
+                match edit {
+                    Ok(value) => result = value,
+                    Err(message) => {
+                        write_message(&mut out, &json!({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32803,"message":message}}));
+                        continue;
+                    }
+                }
+            }
             "textDocument/references" => {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
                 let p = &params["position"];
@@ -611,7 +630,7 @@ pub fn lsp() {
                         let docs = ed.docs.iter().filter(|(u,_)| u.starts_with("file:///"))
                             .map(|(u,s)| (crate::parser::abspath(&path_of(u)), s.clone())).collect();
                         result = crate::definition::references(root, &crate::parser::abspath(&path_of(uri)),
-                            (line as usize,col as usize), std::rc::Rc::new(docs), params["context"]["includeDeclaration"].as_bool() == Some(true))
+                            (line as usize,col as usize), std::rc::Rc::new(docs), params["context"]["includeDeclaration"].as_bool() == Some(true), false)
                             .unwrap_or_else(|| json!([]));
                     }
                 }

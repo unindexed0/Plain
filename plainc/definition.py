@@ -152,19 +152,26 @@ def definition(src, file, cursor, links, documents=None):
         return None
 
 
-def references(root, file, cursor, documents, include_declaration):
+def project_paths(root):
+    paths = []
+    for visited, (folder, dirs, files) in enumerate(os.walk(root), 1):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ("target", "plain-packages", "node_modules"))
+        if visited > 512 or len(paths) > 256:
+            return None
+        paths.extend(Path(folder) / n for n in sorted(files) if n.endswith(".eng"))
+    if len(paths) > 256:
+        return None
+    return paths
+
+
+def references(root, file, cursor, documents, include_declaration, rename=False):
     """Rebuild a bounded checked snapshot per request; never return stale disk results."""
     root = Path(root)
     file = os.path.abspath(file)
     if not root.is_dir() or root.resolve() != root or not Path(file).is_relative_to(root):
         return []
-    paths = []
-    for visited, (folder, dirs, files) in enumerate(os.walk(root), 1):
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ("target", "plain-packages", "node_modules"))
-        if visited > 512 or len(paths) > 256:
-            return []
-        paths.extend(Path(folder) / n for n in sorted(files) if n.endswith(".eng"))
-    if len(paths) > 256:
+    paths = project_paths(root)
+    if paths is None:
         return []
     uses, declarations, selected = [], {}, set()
     for path in paths:
@@ -205,8 +212,11 @@ def references(root, file, cursor, documents, include_declaration):
     if len(selected) != 1:
         return []
     key = selected.pop()
+    if rename and key[2] != "header":
+        return []
     hits = {(path, span): src for identity, path, src, span in uses if identity == key}
     if include_declaration:
         hits[(key[0], key[1])] = declarations[key]
-    return [{"uri": Path(path).as_uri(), "range": as_range(hits[path, span], span)}
+    return [dict({"uri": Path(path).as_uri(), "range": as_range(hits[path, span], span)},
+                 **({"declaration": (path, span) == (key[0], key[1])} if rename else {}))
             for path, span in sorted(hits)]

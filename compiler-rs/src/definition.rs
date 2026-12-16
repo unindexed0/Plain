@@ -199,13 +199,7 @@ pub(crate) fn definition(
                  "targetRange": range(target_src, extent)?, "targetSelectionRange": selection}]))
 }
 
-pub(crate) fn references(
-    root: &str, file: &str, cursor: Point, docs: std::rc::Rc<indexmap::IndexMap<String, String>>,
-    include: bool,
-) -> Option<Value> {
-    use std::{collections::{BTreeMap, BTreeSet}, path::Path};
-    let root = Path::new(root);
-    if !Path::new(file).starts_with(root) || root.canonicalize().ok()?.as_path() != root { return None; }
+pub(crate) fn project_paths(root: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
     let mut queue = vec![root.to_path_buf()];
     let mut paths = Vec::new();
     let mut visited = 0;
@@ -225,6 +219,17 @@ pub(crate) fn references(
         }
     }
     paths.sort();
+    Some(paths)
+}
+
+pub(crate) fn references(
+    root: &str, file: &str, cursor: Point, docs: std::rc::Rc<indexmap::IndexMap<String, String>>,
+    include: bool, rename: bool,
+) -> Option<Value> {
+    use std::{collections::{BTreeMap, BTreeSet}, path::Path};
+    let root = Path::new(root);
+    if !Path::new(file).starts_with(root) || root.canonicalize().ok()?.as_path() != root { return None; }
+    let paths = project_paths(root)?;
     type Key = (String, (u32,u32), (u32,u32), &'static str);
     let mut declarations = BTreeMap::new();
     let mut uses = Vec::new();
@@ -260,14 +265,19 @@ pub(crate) fn references(
     }
     if selected.len() != 1 { return Some(json!([])); }
     let key = selected.pop_first()?;
+    if rename && key.3 != "header" { return None; }
     let mut hits = BTreeSet::new();
     for (identity,path,start,end) in uses {
-        if identity == key { hits.insert((path,start,end)); }
+        if identity == key { hits.insert((path,start,end,false)); }
     }
     if include {
         let (start,end) = declarations[&key];
-        hits.insert((key.0,start,end));
+        hits.insert((key.0,start,end,true));
     }
-    Some(Value::Array(hits.into_iter().map(|(path,start,end)| json!({"uri":uri(&path), "range":{
-        "start":{"line":start.0,"character":start.1},"end":{"line":end.0,"character":end.1}}})).collect()))
+    Some(Value::Array(hits.into_iter().map(|(path,start,end,declaration)| {
+        let mut value = json!({"uri":uri(&path), "range":{
+            "start":{"line":start.0,"character":start.1},"end":{"line":end.0,"character":end.1}}});
+        if rename { value["declaration"] = json!(declaration); }
+        value
+    }).collect()))
 }

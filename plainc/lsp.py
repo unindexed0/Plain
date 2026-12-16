@@ -258,7 +258,7 @@ class Server:
             self.reference_root = os.path.abspath(path_of(root)) if isinstance(root, str) and root.startswith("file:///") else None
             client = params.get("capabilities", {}).get("textDocument", {}).get("definition", {})
             self.definition_links = client.get("linkSupport") is True
-            result = {"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": 1, "codeActionProvider": True, "hoverProvider": True, "definitionProvider": True, "referencesProvider": True, "completionProvider": {}},
+            result = {"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": 1, "codeActionProvider": True, "hoverProvider": True, "definitionProvider": True, "referencesProvider": True, "renameProvider": True, "completionProvider": {}},
                       "serverInfo": {"name": "plain"}}
         elif method in ("textDocument/didOpen", "textDocument/didChange"):
             doc = params["textDocument"]
@@ -290,6 +290,20 @@ class Server:
             uri = params["textDocument"]["uri"]
             if uri in self.docs:
                 result = {"isIncomplete": False, "items": self.complete(uri, params.get("position"))}
+        elif method == "textDocument/rename":
+            from .rename import rename
+            try:
+                uri = params["textDocument"]["uri"]
+                if not self.reference_root or uri not in self.docs:
+                    raise EngError("Rename refused: open a checked project source file first.")
+                pos = params["position"]
+                docs = {os.path.abspath(path_of(u)): src for u, src in self.docs.items() if u.startswith("file:///")}
+                result = rename(self.reference_root, path_of(uri), (pos["line"], pos["character"]),
+                                params.get("newName"), docs, path_of)
+            except (EngError, OSError, UnicodeError, KeyError, TypeError, RecursionError) as exc:
+                message = exc.message if isinstance(exc, EngError) else "Rename refused: could not check the workspace."
+                write_message(self.out, {"jsonrpc": "2.0", "id": mid, "error": {"code": -32803, "message": message}})
+                return True
         elif method == "textDocument/references":
             from .definition import references
             uri = params["textDocument"]["uri"]

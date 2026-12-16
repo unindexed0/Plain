@@ -922,3 +922,7 @@ quoted values. Deleted files are never indexed.
 For an unresolved exported call in an editor, [automatic import](editors/vscode/AUTO-IMPORTS.md)
 offers verified source choices. Choose one explicitly; do not replace a user's existing import
 or install a package automatically.
+
+Use [LSP Rename Symbol](editors/vscode/README.md#rename-a-project-local-function)
+for a checked project-local prefix function. A rejected rename does not edit
+files; do not replace lexical lookalikes globally.
