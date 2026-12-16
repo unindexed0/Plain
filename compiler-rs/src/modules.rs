@@ -44,6 +44,7 @@ pub struct Template {
 pub struct Modules {
     pub cache_sources: Vec<String>,
     pub(crate) recipe_sources: Option<IndexMap<String, String>>,
+    pub named_entries: IndexSet<String>,
     pub declarations: IndexMap<String, IndexMap<String, (bool, u32)>>,
     pub edges: Vec<(Sentence, String, Option<Directive>)>,
     pub bindings: IndexMap<String, Names>,
@@ -71,7 +72,8 @@ impl Modules {
                 continue;
             }
             let name = match &sig.pattern[0] {
-                Pat::Lit { kind, value } if kind == "WORD" && sig.returns && !sig.adjective => value,
+                Pat::Lit { kind, value } if kind == "WORD" && !sig.adjective && (sig.returns || (self.named_entries.contains(&sig.file)
+                    && !sig.part && sig.dispatch.is_none() && sig.member_of.borrow().is_empty())) => value,
                 _ => return Err(EngError::new("Explicit modules support only prefix functions.", sig.line, &sig.file)),
             };
             let local = self.bindings.entry(sig.file.clone()).or_default();

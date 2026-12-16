@@ -889,3 +889,9 @@ URLs, source, lockfiles or logs. Keep private packages' lockfiles and cached sou
 Before treating an additive package version as compatible, use the
 [local callable compatibility report](registry/PACKAGE-COMPAT.md) with
 known clients. Only opt into running examples when their code is trusted.
+
+## Versioned library documentation
+
+Use `plain docs PACKAGE X.Y.Z` for pinned named packages with explicit prefix function or
+ordinary command exports. Document one caller sentence per `Example:` comment. Keep internal
+helpers unlisted and preserve the emitted lock with distributed examples.

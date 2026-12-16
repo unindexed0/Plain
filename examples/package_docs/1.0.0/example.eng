@@ -1,0 +1,4 @@
+use the package "scorebook" version "1.0.0".
+say score of 41.
+say tally of 39 increased by 5.
+record 7.

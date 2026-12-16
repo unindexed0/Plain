@@ -971,7 +971,7 @@ impl Funcs {
     fn prefix(&self, tok: &Tok, file: &str) -> Vec<Sig> {
         let mut found = self.lookup("prefix", tok);
         if let Some(sig) = self.modules.bindings.get(file).and_then(|m| m.get(&tok.value)) {
-            found.push(sig.clone());
+            if sig.returns { found.push(sig.clone()); }
         }
         found
     }
@@ -980,8 +980,14 @@ impl Funcs {
         self.lookup("postfix", tok)
     }
 
-    fn commands(&self, tok: &Tok) -> Vec<Sig> {
-        self.lookup("command", tok)
+    fn commands(&self, tok: &Tok, file: &str) -> Vec<Sig> {
+        let mut found = self.lookup("command", tok);
+        if tok.kind == "WORD" {
+            if let Some(sig) = self.modules.bindings.get(file).and_then(|m| m.get(&tok.value)) {
+                if !sig.returns { found.push(sig.clone()); }
+            }
+        }
+        found
     }
 
     fn first_words(&self, file: &str) -> HashSet<String> {
@@ -1013,7 +1019,10 @@ fn bind_templates(funcs: &mut Funcs, lx: &Lexicon, kinds: &Kinds) -> Res<()> {
             return Err(EngError::new("A template must keep the command's parameters in order.", s.line, &s.file));
         }
         let candidates: Vec<_> = funcs.callable().filter(|sig| sig.file == s.file && sig.pattern == original.pattern
-            && !sig.returns && !sig.part && sig.dispatch.is_none()).cloned().collect();
+            && !sig.returns && !sig.part && sig.dispatch.is_none()
+            && funcs.modules.declarations.get(&sig.file).map_or(true, |entries|
+                matches!(&sig.pattern[0], Pat::Lit { value, .. } if entries.get(value).is_some_and(|e| e.0))))
+            .cloned().collect();
         if candidates.len() != 1 {
             return Err(EngError::new(format!(r#"Expected one command "{}" in this package file."#, target), s.line, &s.file));
         }
@@ -4005,7 +4014,7 @@ impl<'a> Parser<'a> {
         let mut calls = Vec::new();
         let mut definitions = Vec::new();
         if k == "WORD" || k == "LP" {
-            for sig in self.funcs.commands(&toks[0]) {
+            for sig in self.funcs.commands(&toks[0], &self.file) {
                 let pattern = if k == "WORD" && scoped_command(&sig.pattern) { &sig.pattern[3..] } else { &sig.pattern[..] };
                 let before = calls.len();
                 for (args, j) in self.matches(pattern, toks, 0, vec![], false)? {
@@ -4049,8 +4058,8 @@ impl<'a> Parser<'a> {
             let job = self.one_expr(&toks[2..], "the background work to cancel")?;
             return Ok(self.at(St::Eval(builtin("cancel_pending", vec![job]))));
         }
-        if k == "WORD" && !self.funcs.commands(&toks[0]).is_empty() {
-            let forms = self.funcs.commands(&toks[0]).iter().map(|s| format!("\"{}\"", s.display)).collect::<Vec<_>>().join("; ");
+        if k == "WORD" && !self.funcs.commands(&toks[0], &self.file).is_empty() {
+            let forms = self.funcs.commands(&toks[0], &self.file).iter().map(|s| format!("\"{}\"", s.display)).collect::<Vec<_>>().join("; ");
             return self.err(format!(
                 "This doesn't match the command {}. Words in a command's first line are typed exactly as written; a value you pass in is introduced there with \"a\" or \"some\".",
                 forms
@@ -4684,7 +4693,7 @@ fn accounts_source(text: &str) -> Option<String> {
 
 /// All sentences of a file, with "use" lines replaced by the used file's sentences.
 /// main: the program's own file (packages live next to it); url: where this file was downloaded from.
-fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexicon, main: &str, url: Option<&str>, modules: &mut Modules, authored_through: Option<u32>, mut mock: Option<(&str, &str, &mut bool)>) -> Res<Vec<Sentence>> {
+fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexicon, main: &str, url: Option<&str>, named_entry: bool, modules: &mut Modules, authored_through: Option<u32>, mut mock: Option<(&str, &str, &mut bool)>) -> Res<Vec<Sentence>> {
     use crate::packages::{is_address, joined, locked_address, open_package};
     if std::env::var_os("PLAIN_OBJECT_CACHE").is_some() {
         modules.cache_sources.push(format!("{:?}", (file, url, crate::packages::sha256(src.as_bytes()))));
@@ -4709,9 +4718,10 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
             continue;
         }
         if let Some(Directive::Declare(name, visible)) = form {
-            if url.is_some() {
-                return Err(EngError::new("Explicit modules require local files.", s.line, &s.file));
+            if url.is_some() && !named_entry {
+                return Err(EngError::new("Explicit modules require local files or locked named package entries.", s.line, &s.file));
             }
+            if named_entry { modules.named_entries.insert(s.file.clone()); }
             modules.declare(&s, name, visible)?;
             continue;
         }
@@ -4731,17 +4741,26 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
         if form.is_some() && (url.is_some() || is_address(&target) || target.starts_with("package:")) {
             return Err(EngError::new("Selective imports require local files.", s.line, &s.file));
         }
-        if target.starts_with("package:") {
+        let named = target.starts_with("package:");
+        if named {
             target = locked_address(&dirname(&abspath(main)), main, &target, s.line, &s.file)?;
         }
         if is_address(&target) || url.is_some() {
             let address = if is_address(&target) { target.clone() } else { joined(url.unwrap(), &target) };
             modules.package_users.entry(address.clone()).or_default().insert(s.file.clone());
+            let root = dirname(&abspath(main));
+            let path = crate::packages::cached(&root, &address);
+            if named {
+                modules.edges.push((s.clone(), abspath(&path), None));
+            }
             if !seen.insert(address.clone()) {
+                if !named && modules.declarations.contains_key(&path) {
+                    return Err(EngError::new("Explicit modules require local files or locked named package entries.", s.line, &s.file));
+                }
                 continue;
             }
-            let (path, used) = open_package(&dirname(&abspath(main)), main, &address, s.line, &s.file)?;
-            out.extend(load_sentences(&used, &path, seen, lx, main, Some(&address), modules, None, None)?);
+            let (path, used) = open_package(&root, main, &address, s.line, &s.file)?;
+            out.extend(load_sentences(&used, &path, seen, lx, main, Some(&address), named, modules, None, None)?);
             continue;
         }
         let path = if file.is_empty() { target.clone() } else { join_path(&dirname(file), &target) };
@@ -4770,7 +4789,7 @@ fn load_sentences(src: &str, file: &str, seen: &mut HashSet<String>, lx: &Lexico
             std::fs::read_to_string(&path)
                 .map_err(|_| EngError::new(format!("I can't find the file \"{}\".", target), s.line, &s.file))?
         };
-        out.extend(load_sentences(&used, &path, seen, lx, main, None, modules, authored_through.map(|_| u32::MAX), None)?);
+        out.extend(load_sentences(&used, &path, seen, lx, main, None, false, modules, authored_through.map(|_| u32::MAX), None)?);
     }
     Ok(out)
 }
@@ -4864,7 +4883,7 @@ fn read_program(src: &str, file: &str, lx: &mut Lexicon, as_written: bool, stric
     modules.recipe_sources = record_recipes.then(IndexMap::new);
     let mut replaced = false;
     let mock = test_mock.map(|(name, body)| (name, body, &mut replaced));
-    let sentences = load_sentences(src, file, &mut seen, lx, file, None, &mut modules, authored_through, mock)?;
+    let sentences = load_sentences(src, file, &mut seen, lx, file, None, false, &mut modules, authored_through, mock)?;
     if let Some((name, _)) = test_mock {
         if !replaced {
             return Err(EngError::new(format!("Mock target \"{name}\" must be a direct local import not already loaded."), 0, file));
@@ -6227,7 +6246,7 @@ impl<'a> Parser<'a> {
         if k[0] == "PRINT" && n >= 2 && toks[0].value == "show" {
             // show a shard tile for shard
             let mut calls = Vec::new();
-            for sig in self.funcs.commands(&toks[0]) {
+            for sig in self.funcs.commands(&toks[0], &self.file) {
                 if !sig.part {
                     continue;
                 }

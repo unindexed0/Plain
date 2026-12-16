@@ -851,7 +851,7 @@ use "shapes.eng".
 
 Brings in the definitions and sentences of another file. The path is counted from the folder of the current file. Each file is brought in once; loops of `use` are safe. Error messages name the file where the error is.
 
-### Explicit exports in local function files
+### Explicit exports in function files
 
 A local file can opt into explicit exports. In `math.eng`:
 
@@ -871,7 +871,16 @@ say points of 41.
 
 This prints `42`. The caller can use `points of`, not `score of` or `bonus of`. The implementation still sees its own helper. `explain` shows the resolved function name. Leave off `as points` to keep the original word. Repeat the import to select another name. A plain `use "math.eng".` imports all exported functions into that file, without re-exporting them.
 
-Either visibility declaration opts the defining file in. Unlisted functions are then private. Each function must start with a unique word after the value marker, such as `score` after `to find`. An alias changes that word alone. These declarations cover prefix functions only, not commands, postfix functions, kinds or global data. They do not isolate top-level side effects. Selective imports require a local file with explicit exports. Files without visibility declarations retain the existing shared behavior.
+Either visibility declaration opts the defining file in. Unlisted functions are then private. Each function must start with a unique word after the value marker, such as `score` after `to find`. An alias changes that word alone. These declarations cover prefix functions only, not commands, postfix functions, kinds or global data. They do not isolate top-level side effects. Selective imports require a local file with explicit exports. A locked registry entry loaded by name
+may also declare prefix functions and ordinary unnamespaced commands with a unique first word.
+For example, `use export record.` exposes `to record a number, say the number.` as the statement
+`record 7.` in the importing file. The definition's own file can call its private commands;
+other files cannot, including sibling files that did not import the package. Local modules still
+support only prefix functions; package command aliases, dispatch families, parts and postfix functions
+are not introduced by this rule. A command template in an explicit package may refer only to an
+exported command (the alternate phrase itself is not another documentation entry).
+Direct address imports and relative URL imports cannot opt in. Files without visibility declarations
+retain the existing shared behavior.
 
 ### 7.1 Packages by address
 
@@ -903,6 +912,13 @@ After a direct `use` of that locked package by address or name, `welcome "Ana".`
 Both phrases are command headers without `to`, written with letters and spaces. Keep the same parameter names in the same order. The target must be one ordinary command in that package file, not a function, part or dispatch family. The compiler checks the original command's argument types and reports the original name in `explain`. Two imported templates with the same normalized words and slot positions conflict, even if their parameter names differ. Other competing interpretations are checked at the call.
 
 ### 7.2 The registry: packages by name and version
+
+`plain docs PACKAGE X.Y.Z` produces versioned API JSON for an exactly pinned named package.
+It includes the exported prefix functions and commands, their literal call phrases, ordered
+parameter types, result type (or `no value (command)`), contiguous preceding comments, and checked
+caller sentences from `Example:` comments. Examples are checked with the exact version import
+and matching lock, not run; any invalid example prevents the document from being emitted.
+
 
 ```text
 use the package "geometry" version "1.2".
@@ -2345,6 +2361,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain fmt FILE` | lays the program out the one standard way: two spaces for each level of the program's real structure, a long sentence's next lines one level deeper, comments with the sentence after them, no spaces at the ends of lines and no runs of empty lines. Words never change. If the Core IR would change, the file is left alone. `--check` only says whether `fmt` is needed (exit code 1) |
 | `plain get FILE` | downloads the packages the program uses and writes `plain.lock` (sections 7.1 and 7.2) |
 | `plain get --locked FILE` | restores a clean cache from the existing lock on GNU/Linux; never changes the lock |
+| `plain docs PACKAGE X.Y.Z` | prints versioned explicitly exported definitions, comments and checked runnable examples (section 7.2) |
 | `plain search WORD`, `plain publish FILE …` | the package registry (section 7.2) |
 | `plain profile FILE`, `engc.py profile FILE` | run a Linux console program with cooperative CPU estimates (partial) |
 | `plain build FILE --profile debug`, `plain build FILE --profile release` | native build with a separate output and a report of optimization flags |

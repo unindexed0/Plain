@@ -25,6 +25,7 @@ Usage:
     engc.py test  FILE --app-coverage         preview local app branch coverage (Linux)
     engc.py get   FILE                download the packages FILE uses; write plain.lock
     engc.py get   --locked FILE       restore a clean cache from plain.lock on GNU/Linux
+    engc.py docs PACKAGE X.Y.Z       print versioned package API documentation
     engc.py search WORD               find packages in the registry
     engc.py publish FILE --name N --version V --url U
                                       the registry entry for a file you have put online
@@ -117,6 +118,9 @@ def check_report(path, error=None):
 
 
 def main(argv):
+    if argv[:1] == ["docs"]:
+        from plainc.package_docs import main as docs
+        return docs(argv[1:])
     if argv[:1] == ["queue"]:
         from plainc.durable_queue_preview import main as queue
         return queue(argv[1:])

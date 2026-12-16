@@ -3447,6 +3447,16 @@ impl Types {
         self.c.vars.iter().filter(|(k, _)| k.0 == scope).map(|(k, t)| (k.2.clone(), k.1.clone(), self.c.deep(t))).collect()
     }
 
+    pub fn documentation_types(&self, sig: &FuncSig) -> (Vec<String>, String) {
+        let generic = || String::from("inferred at the call site");
+        let params = self.c.params.get(&sig.name).map(|types|
+            types.iter().map(|t| self.words(&self.c.deep(t))).collect())
+            .unwrap_or_else(|| (0..sig.params.len()).map(|_| generic()).collect());
+        let ret = if sig.returns { self.c.ret.get(&sig.name).map(|t| self.words(&self.c.deep(t))).unwrap_or_else(generic) }
+            else { "no value (command)".to_string() };
+        (params, ret)
+    }
+
     pub fn param_types(&self, sig: &FuncSig) -> Vec<Ty> {
         self.c.params[&sig.name].iter().map(|t| self.c.deep(t)).collect()
     }

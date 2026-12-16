@@ -24,6 +24,7 @@ class Modules:
         self.cache_sources = []
         self.record_sources = False
         self.declarations = {}
+        self.named_entries = set()
         self.edges = []
         self.bindings = {}
         self.package_users = {}
@@ -46,7 +47,8 @@ class Modules:
         for sig in sigs:
             if sig.file not in local:
                 continue
-            if sig.adjective or not sig.returns or sig.pattern[0][:2] != ("lit", "WORD"):
+            if (sig.adjective or sig.pattern[0][:2] != ("lit", "WORD")
+                    or not sig.returns and (sig.file not in self.named_entries or sig.part or sig.dispatch or sig.member_of)):
                 raise EngError("Explicit modules support only prefix functions.", sig.line, sig.file)
             name = sig.pattern[0][2]
             if name in local[sig.file]:

@@ -221,3 +221,48 @@ remains read-only over HTTP unless started with `--allow-publish`.
 Use the [local callable compatibility report](PACKAGE-COMPAT.md) to compare
 two standalone module versions and check known caller files in both CLIs.
 It works offline and leaves the registry and lockfiles unchanged.
+
+## Versioned API documentation
+
+An entry file may use the normal `use export` and `use private` visibility for prefix functions
+and ordinary commands when it is loaded by **named, locked** package import. A raw URL does not opt in to this
+mode, and aliases/selective imports still apply only to local modules. Definitions not explicitly
+exported stay out of the API, including when the caller imports by name. This does not add
+exports for postfix functions, kinds, global data or package template aliases.
+
+Use the same command with either compiler:
+
+```sh
+plain docs scorebook 1.0.0 > scorebook-1.0.0.json
+```
+
+`docs` requires an exact three-part version. Like `plain get`, it resolves the configured
+registry and checks the downloaded bytes against the registry digest, using a fresh temporary
+folder rather than changing the caller's lockfile. The result has the package name, exact
+version, URL and SHA-256, validated lock object and a sorted list of public definitions, each
+with its invocation, ordered parameters, result type (or no value for commands), comments and complete example programs.
+Signatures that need a call to determine their types are marked accordingly.
+
+Put contiguous comment lines above each definition. Each `Example:` comment contains one
+complete caller sentence, without an import:
+
+```plain
+use export score.
+# Add a point.
+# Example: say score of 41.
+to find score of a number, give back the number plus 1.
+```
+
+The command prepends the exact version's named import to every example and checks it against
+the resolved lock, without running it. Invalid examples prevent emitting documentation.
+Review public comments before distribution. To reproduce an example, copy one code string
+from `examples` to a new `.eng` file, use the emitted lock alongside it as `plain.lock` and
+run `plain get --locked example.eng` on GNU/Linux, or use ordinary `plain get` and compare the
+resolved lock. Then run `plain check` or `plain build`. There is no publication step in `docs`.
+
+The local fixture in `examples/package_docs` has two versions and changes the meaning of
+`score of 41`. The verification test serves both from an isolated loopback registry:
+```sh
+PLAIN_BIN="$PWD/compiler-rs/target/release/plain" PLAIN_DOCS_NATIVE=1 \
+  python -m unittest discover -s tests -p test_package_docs.py
+```

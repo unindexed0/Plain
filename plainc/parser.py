@@ -570,7 +570,8 @@ def bind_templates(funcs, lx, kinds):
         if alias.returns or original.returns or alias.params != original.params:
             raise EngError("A template must keep the command's parameters in order.", s.line, s.file)
         matches = [sig for sig in funcs.callable() if sig.file == s.file and sig.pattern == original.pattern
-                   and not (sig.returns or sig.part or sig.dispatch)]
+                   and not (sig.returns or sig.part or sig.dispatch)
+                   and (sig.file not in modules.declarations or modules.declarations[sig.file].get(sig.pattern[0][2], (False, 0))[0])]
         if len(matches) != 1:
             raise EngError(f'Expected one command "{target}" in this package file.', s.line, s.file)
         shape = tuple(el if el[0] == "lit" else ("param",) for el in alias.pattern)
@@ -624,13 +625,15 @@ class Funcs:
     def prefix(self, tok, file):
         global_sigs = self.lookup("prefix", tok)
         bound = self.modules.bindings.get(file, {}).get(tok.value)
-        return global_sigs + [bound] if bound else global_sigs
+        return global_sigs + [bound] if bound and bound.returns else global_sigs
 
     def postfix(self, tok):
         return self.lookup("postfix", tok)
 
-    def commands(self, tok):
-        return self.lookup("command", tok)
+    def commands(self, tok, file=None):
+        sigs = self.lookup("command", tok)
+        bound = self.modules.bindings.get(file, {}).get(tok.value) if tok.kind == "WORD" else None
+        return sigs + [bound] if bound and not bound.returns else sigs
 
     def first_words(self, file):
         return ({s.pattern[0][2] for s in self.sigs if s.pattern[0][0] == "lit" and s.file not in self.modules.declarations}
@@ -2431,7 +2434,7 @@ class Parser:
                 return stmt
         calls = []
         if k in ("WORD", "LP"):
-            for sig in self.funcs.commands(toks[0]):
+            for sig in self.funcs.commands(toks[0], self.file):
                 pattern = sig.pattern[3:] if k == "WORD" and scoped_command(sig.pattern) else sig.pattern
                 calls += [CallStmt(Call(sig, args)) for args, j in self.match(pattern, toks, 0, None, False)
                           if j == n]
@@ -2451,8 +2454,8 @@ class Parser:
         if n >= 3 and is_word(toks[0], "cancel") and is_word(toks[1], "pending"):
             job = self.one_expr(toks[2:], "the background work to cancel")
             return self.at(Eval(Builtin("cancel_pending", [job])))
-        if k == "WORD" and self.funcs.commands(toks[0]):
-            forms = "; ".join(f'"{sig.display}"' for sig in self.funcs.commands(toks[0]))
+        if k == "WORD" and self.funcs.commands(toks[0], self.file):
+            forms = "; ".join(f'"{sig.display}"' for sig in self.funcs.commands(toks[0], self.file))
             self.err(f'This doesn\'t match the command {forms}. Words in a command\'s first line are typed '
                      f'exactly as written; a value you pass in is introduced there with "a" or "some".')
         if k == "WORD":
@@ -2715,10 +2718,10 @@ def accounts_source(text):
     return src.replace("{first role}", roles[0]).replace("{role}", roles[-1]).replace("{unknown}", UNKNOWN_HASH)
 
 
-def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, authored_through=None, mock=None):
+def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, authored_through=None, mock=None, named_entry=False):
     """All sentences of a file, with "use" lines replaced by the used file's sentences.
     main: the program's own file (packages live next to it); url: where this file was downloaded from."""
-    from .packages import is_address, joined, open_package, locked_address
+    from .packages import cached, is_address, joined, open_package, locked_address
     from .app_tests import split_tests
     main = main or file
     modules = modules or Modules()
@@ -2742,8 +2745,10 @@ def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, au
             modules.template_headers.append((url, s, form[1], form[2]))
             continue
         if form and form[0] != "only":
-            if url:
-                raise EngError("Explicit modules require local files.", s.line, s.file)
+            if url and not named_entry:
+                raise EngError("Explicit modules require local files or locked named package entries.", s.line, s.file)
+            if named_entry:
+                modules.named_entries.add(s.file)
             modules.declare(s, form)
             continue
         target = use_target(s, lx)
@@ -2756,16 +2761,24 @@ def load_sentences(src, file, seen, lx, main=None, url=None, modules=None, *, au
             continue
         if form and (url or is_address(target) or target.startswith("package:")):
             raise EngError("Selective imports require local files.", s.line, s.file)
-        if target.startswith("package:"):
+        named = target.startswith("package:")
+        if named:
             target = locked_address(os.path.dirname(os.path.abspath(main)), main, target, s.line, s.file)
         if is_address(target) or url:
             address = target if is_address(target) else joined(url, target)
             modules.package_users.setdefault(address, {})[s.file] = None
+            root = os.path.dirname(os.path.abspath(main))
+            path = cached(root, address)
+            key = os.path.abspath(path)
+            if named:
+                modules.edges.append((s, key, None))
             if address in seen:
+                if not named and path in modules.declarations:
+                    raise EngError("Explicit modules require local files or locked named package entries.", s.line, s.file)
                 continue
             seen.add(address)
-            path, used = open_package(os.path.dirname(os.path.abspath(main)), main, address, s.line, s.file)
-            out += load_sentences(used, path, seen, lx, main, address, modules)
+            path, used = open_package(root, main, address, s.line, s.file)
+            out += load_sentences(used, path, seen, lx, main, address, modules, named_entry=named)
             continue
         path = os.path.join(os.path.dirname(file), target) if file else target
         key = os.path.abspath(path)

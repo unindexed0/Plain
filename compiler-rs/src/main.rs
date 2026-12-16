@@ -16,6 +16,7 @@ mod object_cache;
 mod modules;
 mod migration_preview;
 mod packages;
+mod package_docs;
 mod publish_local;
 mod parser;
 mod pattern;
@@ -60,6 +61,7 @@ Usage:
     plain core  FILE                print the Core IR
     plain get   FILE                download the packages FILE uses; write plain.lock
     plain get   --locked FILE       restore a clean cache from plain.lock on GNU/Linux
+    plain docs PACKAGE X.Y.Z        print versioned package API documentation
     plain search WORD               find packages in the registry
     plain publish FILE --name N --version V --url U
                                     the registry entry for a file you have put online
@@ -129,6 +131,13 @@ fn finish_incremental_build(program: &Program, out: &str, root: &std::path::Path
 
 fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
+    if all.first().is_some_and(|cmd| cmd == "docs") {
+        match package_docs::generate(&all[1..]) {
+            Ok(value) => println!("{}", serde_json::to_string_pretty(&value).unwrap()),
+            Err(why) => { eprintln!("Package documentation: {why}"); exit(1); }
+        }
+        return;
+    }
     if all.first().is_some_and(|cmd| cmd == "queue") {
         const QUEUE: &str = concat!(include_str!("../../plainc/local_trace.py"), "\n",
                                   include_str!("../../plainc/durable_queue_preview.py"));

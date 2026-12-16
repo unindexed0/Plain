@@ -1,0 +1,31 @@
+Note: scorebook: scoring examples with explicit public functions.
+
+use export score.
+use export tally.
+use private helper.
+
+# This comment is private and must never be published.
+to find helper bonus of a number, give back the number plus 1.
+
+to find hidden score of a number, give back the number plus 10.
+
+# Add a point to a number.
+Note: Example: say score of 41.
+to find score of a number, give back helper bonus of the number.
+
+# Combine a number and an offset.
+# Example: say tally of 39 increased by 5.
+to find tally of a number increased by an offset, give back the number plus the offset.
+
+use export record.
+use private whisper.
+
+to whisper a number
+  say the number.
+that is all.
+
+# Record a whole number to the output.
+# Example: record 7.
+to record a number
+  whisper the number plus 2.
+that is all.
