@@ -1031,6 +1031,10 @@ and optional port. HTTPS responses carry HSTS for one year and mark the visitor 
   `warn`, `error` and `off`, with `info` as the default. Responses in the 400s log at `warn`, responses in
   the 500s at `error` and other responses at `info`. `PLAIN_LOG_FORMAT=json` selects JSON lines, with
   readable single-line text as the default. A `say` inside an HTTP rule or scheduled job logs at `info`.
+- Linux operators can opt into the private [OpenTelemetry file capture](LOCAL-TRACING.md) with
+  `PLAIN_TRACE_FILE`. Fixed operation names, timings and span IDs relate a request to supported
+  database operations and background work without recording request data. No new language syntax
+  or network exporter is introduced.
 - `GET /health` responds with 200 and `ok` while the site is ready. It probes the first 64 distinct SQLite
   files opened by the program, in read-only mode. It responds with 503 and `Database unavailable.` when
   a probe fails. Temporary databases and in-memory databases are excluded.

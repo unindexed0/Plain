@@ -3,6 +3,7 @@
 #define PL_WITH_SQLITE
 #include "libs.h"
 #include <pthread.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -130,7 +131,7 @@ static void append_query_row(Buf *b, sqlite3_stmt *st, int row) {
     buf_putc(b, '}');
 }
 
-char *pl_db_query_at(const char *db, const char *sql, List *values, const char *descs,
+static char *db_query_at(const char *db, const char *sql, List *values, const char *descs,
                      const char *source, int32_t line) {
     QueryTrace trace = query_trace_start(source, line);
     if (pg_app_target && !pg_selected(nz(db))) {
@@ -200,11 +201,6 @@ failed:
     sqlite3_close(h);
     query_trace_end(&trace, 1);
     pl_fail_kind("database", "The database said: %s.", err);
-}
-
-/* Keep the existing runtime entry for already-emitted native modules. */
-char *pl_db_query(const char *db, const char *sql, List *values, const char *descs) {
-    return pl_db_query_at(db, sql, values, descs, NULL, 0);
 }
 
 /* ── Kinds kept in a database by themselves: "the app keeps shards in the database "ops.db"." ──
@@ -656,7 +652,7 @@ static void delete_row(Writing *w, int64_t id) {
 
 /* The rows of the table, as a JSON list of things in their order; "" when the table is new (the program's own
    first things are kept then). */
-char *pl_db_rows(const char *file, const char *table) {
+static char *db_rows(const char *file, const char *table) {
     if (pg_app_target && !pg_selected(nz(file)))
         pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
     if (pg_selected(nz(file))) {
@@ -829,7 +825,7 @@ static void writing_publish(Writing *w) {
 }
 
 /* Write what changed in the list since it was read or written last. */
-int64_t pl_db_keep(const char *file, const char *table, const char *json) {
+static int64_t db_keep(const char *file, const char *table, const char *json) {
     if (pg_app_target && !pg_selected(nz(file)))
         pl_fail_kind("database", "An app with shared memory cannot use SQLite.");
     if (pg_selected(nz(file))) {
@@ -873,7 +869,7 @@ int64_t pl_db_keep(const char *file, const char *table, const char *json) {
 
 /* Explicit authored pair: one database path, two already-initialized kept tables.
  * Prepared connection, rows, and failure handler stay private until COMMIT. */
-void pl_db_keep_pair(const char *file, const char *first, const char *first_json,
+static void db_keep_pair(const char *file, const char *first, const char *first_json,
                      const char *second, const char *second_json) {
     if (pg_app_target) pl_fail_kind("database", "Shared PostgreSQL memory cannot use paired SQLite writes.");
     file=nz(file); first=nz(first); second=nz(second);
@@ -918,6 +914,70 @@ void pl_db_keep_pair(const char *file, const char *first, const char *first_json
     sqlite3_close(g.h);
     writing_publish(&w[0]); writing_publish(&w[1]);
     pthread_mutex_unlock(&kept_lock);
+}
+
+void *pl_try_push(void);
+void pl_try_pop(void);
+_Noreturn void pl_fail_again(void);
+
+/* The operation implementation cleans up before raising; this outer trap only finalizes
+ * tracing and rethrows the original database error and its authored location. */
+#define TRACE_DB(OP, CALL, T) \
+    PlTrace trace = {0}; \
+    db_trace_begin(&trace, (OP), NULL); \
+    if (!trace.op) return CALL; \
+    jmp_buf *trap = (jmp_buf *)pl_try_push(); \
+    if (setjmp(*trap) != 0) { \
+        pl_trace_end(&trace, 1); \
+        pl_fail_again(); \
+    } \
+    T result = CALL; \
+    pl_try_pop(); \
+    pl_trace_end(&trace, 0); \
+    return result
+
+static void db_trace_begin(PlTrace *trace, PlTraceOp op, const char *remote) {
+#ifdef PL_INTERNAL_MIXED_FIXTURES
+    (void)trace; (void)op; (void)remote;
+#else
+    pl_trace_begin(trace, op, remote);
+#endif
+}
+
+char *pl_db_query_at(const char *file, const char *sql, List *values, const char *descs,
+                     const char *source, int32_t line) {
+    TRACE_DB(PL_TRACE_QUERY, db_query_at(file, sql, values, descs, source, line), char *);
+}
+/* Keep the existing runtime entry for already-emitted native modules. */
+char *pl_db_query(const char *db, const char *sql, List *values, const char *descs) {
+    return pl_db_query_at(db, sql, values, descs, NULL, 0);
+}
+
+char *pl_db_rows(const char *file, const char *table) {
+    TRACE_DB(PL_TRACE_LOAD, db_rows(file, table), char *);
+}
+int64_t pl_db_keep(const char *file, const char *table, const char *json) {
+    TRACE_DB(PL_TRACE_KEEP, db_keep(file, table, json), int64_t);
+}
+#undef TRACE_DB
+
+/* A paired write has one final outcome, including the outer commit. */
+void pl_db_keep_pair(const char *file, const char *first, const char *first_json,
+                     const char *second, const char *second_json) {
+    PlTrace trace = {0};
+    db_trace_begin(&trace, PL_TRACE_KEEP, NULL);
+    if (!trace.op) {
+        db_keep_pair(file, first, first_json, second, second_json);
+        return;
+    }
+    jmp_buf *trap = (jmp_buf *)pl_try_push();
+    if (setjmp(*trap) != 0) {
+        pl_trace_end(&trace, 1);
+        pl_fail_again();
+    }
+    db_keep_pair(file, first, first_json, second, second_json);
+    pl_try_pop();
+    pl_trace_end(&trace, 0);
 }
 
 #ifdef PL_INTERNAL_MIXED_FIXTURES

@@ -36,6 +36,18 @@ double pl_ratio_to_float(Ratio *a);
 Ratio *pl_ratio_from_text(const char *s);
 void pl_random_bytes(void *p, size_t n);
 
+typedef enum { PL_TRACE_NONE, PL_TRACE_SERVER, PL_TRACE_CLIENT, PL_TRACE_QUERY,
+               PL_TRACE_LOAD, PL_TRACE_KEEP, PL_TRACE_JOB } PlTraceOp;
+typedef struct {
+    PlTraceOp op;
+    uint64_t wall, mono;
+    char previous[56], context[56], parent[17];
+} PlTrace;
+int pl_trace_enabled(void);
+void pl_trace_begin(PlTrace *span, PlTraceOp op, const char *incoming);
+const char *pl_trace_context(void);
+void pl_trace_end(PlTrace *span, int error);
+
 extern _Thread_local int pl_line;
 extern _Thread_local const char *pl_file;
 extern void (*pl_debug_finished)(void), (*pl_debug_failed)(void), (*pl_debug_unwind)(int);

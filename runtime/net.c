@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -152,6 +153,22 @@ static char *request(const char *url, const char *body, const char *type, long t
     HttpResponse response = {0};
     HttpTransfer transfer = prepare_request(&response, url, body, type, timeout, name, value);
     CURL *c = transfer.easy;
+    PlTrace trace = {0};
+    pl_trace_begin(&trace, PL_TRACE_CLIENT, NULL);
+    /* Custom-header requests already refuse redirects. Add our context only
+     * on direct IPv4 loopback, never forward it through a proxy or override
+     * a traceparent the author deliberately supplied. */
+    if (trace.op && name && strcasecmp(name, "traceparent") &&
+        !strncmp(url, "http://127.0.0.1", 16) && loopback(url + 7) &&
+        curl_easy_setopt(c, CURLOPT_PROXY, "") == CURLE_OK) {
+        char header[80];
+        snprintf(header, sizeof header, "traceparent: %s", trace.context);
+        struct curl_slist *extended = curl_slist_append(transfer.headers, header);
+        if (extended) {
+            transfer.headers = extended;
+            curl_easy_setopt(c, CURLOPT_HTTPHEADER, extended);
+        }
+    }
     for (int attempt = 0; ; attempt++) {
         response.body.n = 0;
         if (response.body.p) response.body.p[0] = 0;
@@ -169,6 +186,7 @@ static char *request(const char *url, const char *body, const char *type, long t
         while (nanosleep(&pause, &pause) < 0 && errno == EINTR) {}
     }
     release_request(&transfer);
+    pl_trace_end(&trace, response.rc != CURLE_OK || response.status >= (name ? 300 : 400));
     return finish_response(&response, url, name != NULL);
 }
 

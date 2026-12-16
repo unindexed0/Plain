@@ -29,6 +29,7 @@ static long CORES(void) {
 #include <unistd.h>
 
 #include "plain_rt.h"
+#include "trace_runtime.h"
 
 /* Each thread has its own place in the program, its own "try" blocks and its own last error. */
 _Thread_local int pl_line;
@@ -48,6 +49,7 @@ static _Thread_local int main_errors;
 
 void pl_init(int argc, char **argv) {
     main_errors = 1;
+    trace_adopt_environment();
 #if defined(__linux__) && !defined(__wasi__)
     profile_main = pthread_self();
 #endif
@@ -985,6 +987,7 @@ typedef struct BgJob {
     const char *err_kind, *err_file, *file;
     int err_line, line;
     unsigned long long seed;
+    char traceparent[56];
 } BgJob;
 
 /* A scanned static queue roots pending jobs. Once dequeued the worker's stack
@@ -1026,6 +1029,8 @@ void pl_job_queue_metrics(Buf *out) {
 }
 
 static void run_job(BgJob *j) {
+    PlTrace trace = {0};
+    if (j->traceparent[0]) pl_trace_begin(&trace, PL_TRACE_JOB, j->traceparent);
     /* Debug mode runs jobs in the caller's error cell. Expose failures only at wait. */
     Caught saved_error = caught;
     const char *saved_kind = error_kind;
@@ -1065,6 +1070,7 @@ static void run_job(BgJob *j) {
     traps = t.prev;
     pl_line = line;
     pl_file = file;
+    pl_trace_end(&trace, j->failed);
 }
 
 static void *job_worker(void *arg) {
@@ -1596,6 +1602,8 @@ static void *nested_admit(JobFn fn, void *env, JobFn before_wait, int64_t ms, en
     j->line = pl_line;
     j->file = pl_file;
     j->seed = rng_state ^ 0xD1B54A32D192ED03ULL;
+    const char *trace = pl_trace_context();
+    if (*trace) memcpy(j->traceparent, trace, sizeof j->traceparent);
 #ifdef PLAIN_PRIVATE_PARALLEL_DEBUG
     if (pl_debug_depth) j->before_wait=NULL;
     if (pl_debug_depth || !in_background) {

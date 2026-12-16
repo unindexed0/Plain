@@ -13,6 +13,13 @@ import stat
 import sys
 import time
 
+# Rust embeds the same implementation and prepends these helpers.
+if "trace_span" not in globals():
+    if __package__:
+        from .local_trace import current_trace, trace_enabled, traceparent, trace_span
+    else:
+        from local_trace import current_trace, trace_enabled, traceparent, trace_span
+
 DB_NAME = "jobs.sqlite3"
 FORMAT = 1
 APP_ID = 1347504689  # PQJ1
@@ -69,8 +76,10 @@ def proposal(handler, job, timeout_ms):
     body = json.loads(job["payload"])
     request = canonical({"recipient":body["recipient"],"amount":body["amount_cents"],"category":job["kind"]})
     end=time.monotonic()+timeout_ms/1000
+    context = current_trace()
+    env = dict(os.environ, PLAIN_TRACEPARENT=context) if context else None
     with subprocess.Popen([handler],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL,start_new_session=True) as cmd:
+                          stderr=subprocess.DEVNULL,start_new_session=True,env=env) as cmd:
         failed=True
         try:
             cmd.stdin.write((request+"\n").encode())
@@ -195,16 +204,26 @@ class Queue:
                 self.db.execute("ROLLBACK")
             raise
 
-    def enqueue(self, kind, key, body, attempts, now):
+    def enqueue(self, kind, key, body, attempts, now, context=""):
         with self.tx():
-            self.db.execute("""INSERT INTO jobs(kind,idem,payload,state,max_attempts,available)
+            created = self.db.execute("""INSERT INTO jobs(kind,idem,payload,state,max_attempts,available)
                 VALUES (?,?,?,'ready',?,?) ON CONFLICT(idem) DO NOTHING""",
                 (kind,key,body,attempts,now))
             row = self.db.execute("SELECT id,kind,payload,max_attempts,state FROM jobs WHERE idem=?",
                                   (key,)).fetchone()
             if row["kind"] != kind or row["payload"] != body or row["max_attempts"] != attempts:
                 raise QueueError("This idempotency key already has different input or retry limits.")
+            if created.rowcount and traceparent(context):
+                self.db.execute("CREATE TABLE IF NOT EXISTS plain_queue_trace (job_id INTEGER PRIMARY KEY, parent TEXT NOT NULL)")
+                self.db.execute("INSERT INTO plain_queue_trace VALUES (?, ?)", (row["id"], context))
             return {"id":row["id"],"state":row["state"]}
+
+    def trace_parent(self, job_id):
+        if not trace_enabled() or not self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='plain_queue_trace'").fetchone():
+            return ""
+        row = self.db.execute("SELECT parent FROM plain_queue_trace WHERE job_id=?", (job_id,)).fetchone()
+        return traceparent(row[0]) if row else ""
 
     def claim(self, lease_ms, now=None):
         with self.tx():
@@ -316,11 +335,15 @@ def main(argv=None):
                 while True:
                     claim=q.claim(a.lease_ms)
                     if claim:
-                        receipt,reason=proposal(handler,claim,a.handler_timeout_ms)
-                        try:
-                            result=q.finish(claim,receipt,reason,a.retry_ms)
-                        except LeaseLost:
-                            result={"id":claim["id"],"state":"lease-lost"}
+                        with trace_span("queue.run", q.trace_parent(claim["id"])) as span:
+                            receipt,reason=proposal(handler,claim,a.handler_timeout_ms)
+                            span["error"] = receipt is None
+                            try:
+                                with trace_span("queue.db.commit"):
+                                    result=q.finish(claim,receipt,reason,a.retry_ms)
+                            except LeaseLost:
+                                span["error"] = True
+                                result={"id":claim["id"],"state":"lease-lost"}
                         print(canonical(result),flush=True)
                     elif a.once:
                         print(canonical({"id":None}))
@@ -328,7 +351,9 @@ def main(argv=None):
                     if not claim: time.sleep(a.poll_ms/1000)
                 return 0
             if a.cmd=="init": out={"initialized":True}
-            elif a.cmd=="enqueue": out=q.enqueue(a.kind,a.key,payload(a.payload),a.attempts,epoch_ms())
+            elif a.cmd=="enqueue":
+                with trace_span("queue.enqueue", os.environ.get("PLAIN_TRACEPARENT", "")):
+                    out=q.enqueue(a.kind,a.key,payload(a.payload),a.attempts,epoch_ms(),current_trace())
             elif a.cmd=="list": out=q.show(a.status)
             elif a.cmd=="replay-invoice": out=q.replay_invoice(a.key,epoch_ms())
             else: out=q.invoices()

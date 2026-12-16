@@ -27,6 +27,10 @@ Only in a locked package, use `use template "welcome someone" for "greet someone
 For a trusted Linux console program, `plain profile FILE` gives partial, cooperative main-thread
 CPU estimates on stderr. Use the hot lines as leads, not exact timings or inclusive stack costs.
 
+For a trusted Linux app, use the private [local trace capture](LOCAL-TRACING.md) to relate timed
+request, database and durable work spans. Do not add request values or authorization headers to the
+trace, and do not treat trace context as authentication.
+
 For deployment experiments with native shared PostgreSQL apps, use the private loopback
 [scaling rehearsal](LOCAL-SCALEOUT.md), not public traffic. Readiness stops new admissions
 to a draining replica; never retry a possibly committed write automatically.

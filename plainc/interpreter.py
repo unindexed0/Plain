@@ -24,6 +24,7 @@ from .core import (AddTo, Ask, Assign, Bin, Break, Builtin, Call, CallStmt, Cmp,
                    Lambda, Apply, IsKind, Parallel, ToMoney, Foreign, PY_RUNNER, spec_phrase, Background,
                    Await, stored_lists, is_as_one, as_one_names, rule_temporaries, is_job, job_timing, job_first_run,
                    rule_kinds)
+from .local_trace import current_trace, trace_span
 from .errors import EngError
 from . import values
 from .types import prune
@@ -448,7 +449,8 @@ class Interpreter:
         if isinstance(e, Background):
             fv, here = self.ev(e.work), (self.line, self.file)
             try:
-                return JobVal(self.call_value(fv, []), None)
+                with trace_span("job.run"):
+                    return JobVal(self.call_value(fv, []), None)
             except EngError as err:
                 return JobVal(None, err)
             finally:
@@ -1025,6 +1027,10 @@ class Interpreter:
         self.fail(f"internal: unknown builtin {n}")
 
     def http(self, e, args):
+        with trace_span("http.client"):
+            return self._http(e, args)
+
+    def _http(self, e, args):
         from http.client import HTTPResponse, IncompleteRead
         import ssl
 
@@ -1055,7 +1061,13 @@ class Interpreter:
                 def redirect_request(self, *args, **kwargs):
                     return None
 
-            open_url = urllib.request.build_opener(NoRedirect()).open
+            trace = current_trace()
+            if (trace and header[0].lower() != "traceparent"
+                    and re.match(r"http://127\.0\.0\.1(?::[0-9]+)?(?:[/?#]|$)", url)):
+                headers["traceparent"] = trace
+                open_url = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open
+            else:
+                open_url = urllib.request.build_opener(NoRedirect()).open
         for attempt in range(attempts):
             try:
                 req = urllib.request.Request(url, data=data, headers=headers)
@@ -1445,6 +1457,10 @@ class Interpreter:
             finish(self.slow_query_ns, start, file, line, failed)
 
     def db_query(self, e, args):
+        with trace_span("db.query"):
+            return self._db_query(e, args)
+
+    def _db_query(self, e, args):
         """A query with its values bound in place of ?, the rows as JSON text (the same as runtime/db.c)."""
         import sqlite3
         db, sql = args[0], args[1]
@@ -1528,6 +1544,10 @@ class Interpreter:
             con.close()
 
     def db_rows(self, file, table):
+        with trace_span("db.load"):
+            return self._db_rows(file, table)
+
+    def _db_rows(self, file, table):
         """The rows of the table as a JSON list of things in their order; "" when the table is new."""
         if file.startswith(("postgresql://", "postgres://")):
             from . import postgres
@@ -1568,7 +1588,11 @@ class Interpreter:
         finally:
             con.close()
 
-    def db_keep(self, file, table, text, *, con=None, staged=None):
+    def db_keep(self, file, table, text):
+        with trace_span("db.keep"):
+            return self._db_keep(file, table, text)
+
+    def _db_keep(self, file, table, text, *, con=None, staged=None):
         """Write what changed in the list since it was read or written last, in one transaction."""
         if file.startswith(("postgresql://", "postgres://")):
             from . import postgres
@@ -1653,6 +1677,10 @@ class Interpreter:
 
 
     def db_keep_pair(self, file, first, first_json, second, second_json):
+        with trace_span("db.keep"):
+            return self._db_keep_pair(file, first, first_json, second, second_json)
+
+    def _db_keep_pair(self, file, first, first_json, second, second_json):
         if file.startswith(("postgresql://", "postgres://")):
             self.fail_as("database", "Paired kept writes require SQLite.")
         import sqlite3
@@ -1664,8 +1692,8 @@ class Interpreter:
         staged = {}
         try:
             con.execute("BEGIN IMMEDIATE")
-            self.db_keep(file,first,first_json,con=con,staged=staged)
-            self.db_keep(file,second,second_json,con=con,staged=staged)
+            self._db_keep(file,first,first_json,con=con,staged=staged)
+            self._db_keep(file,second,second_json,con=con,staged=staged)
             con.execute("COMMIT")
         except sqlite3.Error as err:
             self.fail_as("database", f"The database said: {err}.")
@@ -1760,8 +1788,12 @@ class Interpreter:
                     with ops.lock:
                         ops.busy += 1
                     try:
-                        status, headers, text = interp.web_request(method, self.path, body, self.headers.get("Cookie", ""),
-                                                                   self.headers, self.client_address[0])
+                        incoming = self.headers.get_all("traceparent", [])
+                        with trace_span("http.server", incoming[0].strip(" \t") if len(incoming) == 1 else "") as trace:
+                            status, headers, text = interp.web_request(method, self.path, body, self.headers.get("Cookie", ""),
+                                                                       self.headers, self.client_address[0])
+                            trace["error"] = status >= 400
+                            ops.request(method, self.path, status, time.monotonic() - now, interp.ctx.get("rule_line", 0))
                     except ExitSignal:
                         self.close_connection = True
                         done.set()
@@ -1769,7 +1801,6 @@ class Interpreter:
                     finally:
                         with ops.lock:
                             ops.busy -= 1
-                    ops.request(method, self.path, status, time.monotonic() - now, interp.ctx.get("rule_line", 0))
                     headers = [(k, v) for k, v in headers if k not in ("Cache-Control", "X-Content-Type-Options")]
                     nonce, token = interp.ctx["nonce"], interp.csrf()
                     account_link_referrer = interp.ctx.get("account_link_referrer", False)

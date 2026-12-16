@@ -273,8 +273,17 @@ static void record_request(const char *verb, const char *target, int code, int l
     int level = code >= 500 ? 3 : code >= 400 ? 2 : 1;
     if (level < log_level) return;
     Buf record = start_log(level, "request");
-    log_value(&record, "method", verb, 1);
-    log_value(&record, "path", log_path(target), 1);
+    const char *context = pl_trace_context();
+    if (*context) {
+        char id[33], span[17];
+        memcpy(id, context + 3, 32); id[32] = 0;
+        memcpy(span, context + 36, 16); span[16] = 0;
+        log_value(&record, "trace_id", id, 1);
+        log_value(&record, "span_id", span, 1);
+    } else {
+        log_value(&record, "method", verb, 1);
+        log_value(&record, "path", log_path(target), 1);
+    }
     log_number(&record, "status", code);
     log_number(&record, "milliseconds", (long long)(elapsed * 1000));
     log_number(&record, "line", line);
@@ -1583,6 +1592,9 @@ static void *rule_thread(void *file) {
     rq = GC_MALLOC_UNCOLLECTABLE(sizeof *rq);
     client = -1;
     while (take_request()) {
+        PlTrace trace = {0};
+        if (pl_trace_enabled())
+            pl_trace_begin(&trace, PL_TRACE_SERVER, pl_request_header("traceparent"));
         pthread_mutex_lock(&visitor_locks[rq->stripe]);
         oidc_expire_session();
         pthread_mutex_lock(&metrics_lock);
@@ -1660,6 +1672,7 @@ static void *rule_thread(void *file) {
             app_files();
         }
         record_request(method, path, status, rq->rule_line, rq->started);
+        pl_trace_end(&trace, status >= 400);
         pthread_mutex_lock(&metrics_lock);
         rules_busy--;
         pthread_mutex_unlock(&metrics_lock);

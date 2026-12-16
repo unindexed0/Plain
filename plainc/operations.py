@@ -7,6 +7,7 @@ import sqlite3
 import threading
 from collections import Counter
 from pathlib import Path
+from .local_trace import current_trace
 
 
 BUCKETS = (0.005, 0.025, 0.1, 0.5, 1, 5)
@@ -48,9 +49,12 @@ class Operations:
             for i, bound in enumerate(BUCKETS):
                 self.durations[i] += int(seconds <= bound)
         level = "error" if status >= 500 else "warn" if status >= 400 else "info"
-        path = path.split("?", 1)[0].encode()[:512].decode(errors="ignore")
-        self.log(level, "request", method=method, path=path, status=status,
-                 milliseconds=int(seconds * 1000), line=rule)
+        ctx = current_trace()
+        if ctx:
+            names = {"trace_id": ctx[3:35], "span_id": ctx[36:52]}
+        else:
+            names = {"method": method, "path": path.split("?", 1)[0].encode()[:512].decode(errors="ignore")}
+        self.log(level, "request", **names, status=status, milliseconds=int(seconds * 1000), line=rule)
 
     def may_read_metrics(self, address, headers):
         if not self.token:

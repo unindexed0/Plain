@@ -129,7 +129,8 @@ fn finish_incremental_build(program: &Program, out: &str, root: &std::path::Path
 fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
     if all.first().is_some_and(|cmd| cmd == "queue") {
-        const QUEUE: &str = include_str!("../../plainc/durable_queue_preview.py");
+        const QUEUE: &str = concat!(include_str!("../../plainc/local_trace.py"), "\n",
+                                  include_str!("../../plainc/durable_queue_preview.py"));
         match Command::new("python3").args(["-I", "-c", QUEUE]).args(&all[1..]).status() {
             Ok(status) => exit(status.code().unwrap_or(1)),
             Err(e) => {
