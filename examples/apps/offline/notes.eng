@@ -1,0 +1,95 @@
+The app is called "Offline notes".
+The app has accounts.
+The navigation bar has "Home" and "Sign in".
+Remember everything in "offline-memory.json".
+Serve the files in the folder "public".
+
+A noteentry has a key (text), an owner (text), a content (text) and a revision (number).
+A receipt has an operation (text), an owner (text), an action (text), a key (text), a base (number) and a content (text).
+An offlinerequest has an action (text), a scope (text), an operation (text), a key (text), a base (number) and a content (text).
+A notecard has a key (text), a content (text) and a revision (number).
+An offlinereply has a scope (text), a result (text) and some notes (a list of notecards).
+
+The app keeps entries and receipts.
+
+On the "Home" screen
+  show a heading "Offline notes".
+  show a link "Open permitted offline notes" to "/offline/index.html".
+  show a link "Create a local account" to the "Sign up" screen.
+That's all.
+
+To deliver the offline notes with a result
+  set owned to every entry in the entries where the owner of entry is their email.
+  set cards to (a new notecard with key the key of entry, content the content of entry and revision the revision of entry) for every entry in owned.
+  reply (a new offlinereply with scope their email, result result and notes cards) as json.
+That's all.
+
+The app checks "/api/offline-notes" with path "" query "" and body "offlinerequest".
+
+When someone posts to "/api/offline-notes"
+  set request to the body of the request as an offlinerequest.
+  set action to the action of request.
+  set key to the key of request.
+  set operation to the operation of request.
+  set content to the content of request.
+  set base to the base of request.
+  set opvalid to 0.
+  set keyvalid to 0.
+  if operation matches the pattern "[a-f0-9]{32}", set opvalid to 1.
+  if key matches the pattern "[a-f0-9]{32}", set keyvalid to 1.
+  set validflag to 1.
+  if action is not "create" and action is not "edit", set validflag to 0.
+  if opvalid is 0 or keyvalid is 0, set validflag to 0.
+  if content is "", set validflag to 0.
+  if the number of letters in content is more than 240, set validflag to 0.
+  if action is "read"
+    deliver the offline notes with "ready".
+  otherwise, if the scope of request is not their email
+    reply with status 403.
+    reply "Account changed." as json.
+  otherwise, if validflag is 0
+    reply with status 400.
+    deliver the offline notes with "invalid".
+  otherwise
+    set saved to every receipt in the receipts where the owner of receipt is their email and the operation of receipt is operation.
+    if saved is not empty
+      set prior to item 1 of saved.
+      if the action of prior is action and the key of prior is key and the base of prior is base and the content of prior is content
+        deliver the offline notes with "applied".
+      otherwise
+        reply with status 400.
+        deliver the offline notes with "invalid".
+      that's all.
+    otherwise
+      set previous to every receipt in the receipts where the owner of receipt is their email.
+      set permitted to 0.
+      if the number of items in previous is less than 256, set permitted to 1.
+      set rows to every entry in the entries where the owner of entry is their email and the key of entry is key.
+      set wroteflag to 0.
+      if action is "create" and permitted is 1
+        if rows is empty and base is 0
+          set owned to every entry in the entries where the owner of entry is their email.
+          if the number of items in owned is less than 32
+            add a new noteentry with key key, owner their email, content content and revision 1 to the entries.
+            set wroteflag to 1.
+          that's all.
+        that's all.
+      that's all.
+      if action is "edit" and permitted is 1 and the number of items in rows is 1
+        set row to item 1 of rows.
+        if the revision of row is base
+          set the content of row to content.
+          set the revision of row to base plus 1.
+          set wroteflag to 1.
+        that's all.
+      that's all.
+      if wroteflag is 1
+        add a new receipt with operation operation, owner their email, action action, key key, base base and content content to the receipts.
+        deliver the offline notes with "applied".
+      otherwise
+        reply with status 409.
+        deliver the offline notes with "conflict".
+      that's all.
+    that's all.
+  that's all.
+That's all.

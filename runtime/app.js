@@ -1036,6 +1036,14 @@
     var form = e.target, button = e.submitter || pressed;
     var url = (button && button.getAttribute("formaction")) || form.getAttribute("action");
     if (e.defaultPrevented || form.method != "post" || !url) return;
+    if (["/tap/sign-in", "/tap/sign-out", "/tap/create-account"].includes(url)) {
+      try {
+        if (localStorage.getItem("plain:offline-enabled:v1") === "1") {
+          sessionStorage.removeItem("plain:offline-notes:v1");
+          localStorage.setItem("plain:offline-account:v1", String(Date.now()) + ":" + Math.random());
+        }
+      } catch (_) {}
+    }
     e.preventDefault();
     for (var box of form.querySelectorAll("input[data-file-limit]")) {
       var file = box.files[0], allowed = box.accept.split(",");

@@ -742,6 +742,12 @@ For PostgreSQL queries and app collections, use a PostgreSQL URI and numbered SQ
 parameters bound by `with`. Keep credentials in libpq configuration, not Plain
 source. PostgreSQL collections use ordered JSONB rows. See [POSTGRESQL.md](POSTGRESQL.md).
 
+### Offline notes
+
+Use [the local offline-notes example](examples/apps/offline/README.md) only for an expressly
+permitted nonsensitive collection. Keep account responses out of service-worker caches; preserve
+the operation ID on retry and ask the user to resolve a revision conflict.
+
 ### Owner-bound records
 
 To opt in, declare accounts, a shared in-memory list and a rule such as

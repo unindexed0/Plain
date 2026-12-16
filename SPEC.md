@@ -1113,6 +1113,14 @@ serve the files in the folder "public".
 
 ### 9.7.4 Apps
 
+An optional [offline notes reference app](examples/apps/offline/README.md) opts in a bounded,
+visitor-facing text collection through a static service-worker shell and an authenticated,
+checked endpoint. It queues permitted text per tab and account, retries the same operation ID after a lost
+acknowledgement, requires an explicit choice for revision conflicts, and fails closed on account changes.
+Only public shell files are cached by the worker. Arbitrary app actions and sensitive data are not eligible;
+this is not an automatic offline mode for Plain applications.
+
+
 An app is described the way a product is: what it is called, how it looks, its screens, what is on them and what a tap does. A program with at least one screen is an app; `examples/apps/fitness.eng`, `examples/apps/tip.eng` and `examples/apps/stratus.eng` (a console for computers) are whole apps.
 
 ```text
