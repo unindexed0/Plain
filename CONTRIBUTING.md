@@ -25,8 +25,8 @@ You can help by writing a Plain app, improving an example or the guide, or worki
 4. GitHub Actions runs the project's checks. A maintainer reviews the change and merges it when it
    is ready. Push any review fixes to the same branch to update the pull request.
 
-Use an issue to discuss larger changes to the language or compiler. Small examples and documentation
-fixes can go straight to a pull request.
+Use the [RFC process](rfcs/README.md) to discuss larger changes to the language and its
+editions. Small examples and documentation fixes can go straight to a pull request.
 
 ## Run checks
 

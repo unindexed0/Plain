@@ -2760,6 +2760,9 @@ The snapshot of the edition is `editions/2026.json`; the `Editions` test checks 
 
 See [the compatibility matrix](COMPATIBILITY.md) for CLI, library and data guarantees, the frozen release test gate, and deprecation or migration decisions.
 
+For discussion and decisions, see [language RFCs](rfcs/README.md) and the
+[worked boolean literal example](rfcs/examples/boolean-literals.md).
+
 ## 14. What is not there yet
 
 - sites, the network, databases and Python in WebAssembly and Windows programs (12.1);

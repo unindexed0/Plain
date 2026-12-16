@@ -1,0 +1,7 @@
+set enabled to true.
+if enabled, say "On".
+set enabled to false.
+if enabled, say "Off".
+say "true".
+say "false".
+say FALSE.

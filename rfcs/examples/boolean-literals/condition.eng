@@ -1,0 +1,2 @@
+set enabled to 1 is 1.
+if enabled, say "On".

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "rfcs/examples/boolean-literals"
 RUST = Path(os.environ.get("PLAIN_TEST_BINARY", ROOT / "compiler-rs/target/release/plain"))
 
 
@@ -46,6 +47,26 @@ class BooleanEdition(unittest.TestCase):
         self.cli('if "false", say "Off".', "--edition", "2027", "check", status=1)
         self.cli('if true, say "On".', "check", status=1)
         self.assertEqual(self.cli('set trueish to 7. say trueish.', "--edition", "2027", "run"), "7\n")
+
+    def test_documented_examples(self):
+        for name, edition in (
+            ("names", ()), ("names", ("--edition", "2026")),
+            ("preview", ("--edition", "2027")), ("condition", ("--edition", "2026")),
+            ("condition", ("--edition", "2027")),
+        ):
+            with self.subTest(name=name, edition=edition):
+                source = (EXAMPLES / f"{name}.eng").read_text(encoding="ascii")
+                expected = (EXAMPLES / f"{name}.expected").read_text(encoding="ascii")
+                self.assertEqual(self.cli(source, *edition, "run"), expected)
+
+    def test_documented_reservation_and_rename(self):
+        source = (EXAMPLES / "names.eng").read_text(encoding="ascii")
+        preview = ("--edition", "2027")
+        self.cli(source, *preview, "check", status=1)
+        migrated = (EXAMPLES / "renamed.eng").read_text(encoding="ascii")
+        expected = (EXAMPLES / "names.expected").read_text(encoding="ascii")
+        self.assertEqual(self.cli(migrated, "run"), expected)
+        self.assertEqual(self.cli(migrated, *preview, "run"), expected)
 
     def test_bad_selector(self):
         self.cli("", "--edition", "2099", "check", status=2)

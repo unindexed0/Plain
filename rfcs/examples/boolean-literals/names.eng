@@ -1,0 +1,4 @@
+set true to 5.
+set false to 6.
+say true.
+say false.

@@ -329,7 +329,7 @@ say the area of (a new square with side 2.0).
 
 Only a value whose type says `or nothing` (or a thing of a kind) can be nothing; use it through `defaulting to` or
 check `is nothing` / `is something`. A command for a one-of kind needs a version for every choice, or it does not
-compile. Kind names are single words. There are no yes/no literals: `set ok to 1 is 1.`
+compile. Kind names are single words. In the default 2026 edition, use a comparison for yes/no: `set ok to 1 is 1.`
 
 ## Functions as values
 
@@ -943,3 +943,6 @@ For long-running WASI calculations, use the checked `PLAIN_WASI_MEMORY=regions`
 subset only for closed, whole-number scratch work. Do not treat it as general
 GC or as authority to use host files. See [WASI memory and host
 capabilities](WASI-MEMORY.md) for the exact supported subset and host setup.
+
+For proposals that change syntax or meaning, see the [RFC process](rfcs/README.md).
+Selecting the 2027 preview does not change the default edition.

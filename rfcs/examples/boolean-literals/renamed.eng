@@ -1,0 +1,4 @@
+set final count to 5.
+set pending count to 6.
+say final count.
+say pending count.
