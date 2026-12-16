@@ -1,0 +1,59 @@
+/* Fail either header allocation on a real easy handle without sending a request. */
+#include "../runtime/core.c"
+#include "../runtime/net.c"
+#include <assert.h>
+
+static struct curl_slist *(*append_header)(struct curl_slist *, const char *);
+static void (*free_headers)(struct curl_slist *);
+static void (*close_handle)(CURL *);
+static int fail_at, additions, lists, handles;
+
+static struct curl_slist *allocate_header(struct curl_slist *list, const char *value) {
+    if (++additions == fail_at) return NULL;
+    return append_header(list, value);
+}
+
+static void release_headers(struct curl_slist *list) {
+    if (list) lists++;
+    free_headers(list);
+}
+
+static void release_handle(CURL *easy) {
+    assert(easy);
+    handles++;
+    close_handle(easy);
+}
+
+static CURLcode unexpected_transfer(CURL *easy) {
+    (void)easy;
+    abort(); /* An incomplete request must not be sent, even without a custom header. */
+}
+
+static void expect_setup_error(int allocation, const char *custom, const char *expected) {
+    fail_at = allocation;
+    additions = lists = handles = 0;
+    if (setjmp(*(jmp_buf *)pl_try_push()) == 0) {
+        pl_post_header("{}", "http://127.0.0.1/", 1, 1, 1, custom, "test");
+        abort();
+    }
+    assert(!strcmp(pl_error_kind(), "network"));
+    assert(!strcmp(pl_error_text(), expected));
+    assert(additions == allocation && lists == allocation - 1 && handles == 1);
+}
+
+int main(int argc, char **argv) {
+    pl_init(argc, argv);
+    pthread_once(&curl_once, net_start);
+    if (!have_curl) return 77;
+    append_header = pl_curl.slist_append;
+    free_headers = pl_curl.slist_free_all;
+    close_handle = pl_curl.easy_cleanup;
+    pl_curl.slist_append = allocate_header;
+    pl_curl.slist_free_all = release_headers;
+    pl_curl.easy_cleanup = release_handle;
+    pl_curl.easy_perform = unexpected_transfer;
+
+    expect_setup_error(1, NULL, "I couldn't prepare the request to http://127.0.0.1/.");
+    expect_setup_error(1, "Accept", "I couldn't finish the request with a custom header.");
+    expect_setup_error(2, "Accept", "I couldn't finish the request with a custom header.");
+}

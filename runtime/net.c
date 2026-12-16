@@ -97,6 +97,11 @@ static HttpTransfer prepare_request(HttpResponse *response, const char *url, con
         buf_puts(&header, "Content-Type: ");
         buf_puts(&header, type);
         h = curl_slist_append(NULL, header.p);
+        if (!h) {
+            curl_easy_cleanup(c);
+            if (name) pl_fail_kind("network", "I couldn't finish the request with a custom header.");
+            pl_fail_kind("network", "I couldn't prepare the request to %s.", url);
+        }
         curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
         curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, (long)strlen(body));
     }
