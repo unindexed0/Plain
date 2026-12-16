@@ -148,3 +148,11 @@ Both reports include a top-level `measurement_sha256` for the shared
 input hashes: the timeout or RSS implementation can change independently
 of the generated program. Older reports without this field have unknown
 measurement code provenance.
+
+## Local dispatch smoke test
+
+On Linux with Bash and PyYAML, run `python3 bench/compile/smoke_workflow.py` from a trusted
+checkout. It executes the workflow's measurement and verification shell snippets in temporary
+directories with real generated inputs but a stub compiler. It checks all dispatch choices,
+an unknown choice, a partial failure report and the artifact configuration. It does not run
+setup, compile programs, contact GitHub or verify hosted uploads. Discard these synthetic timings.
