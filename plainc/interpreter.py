@@ -609,18 +609,18 @@ class Interpreter:
                 self.fail_as("buffer", f"Binary field at position {i} needs {width} bytes.")
             first = i - 1
             last = first + width
-            fmt = ("<" if order == "little" else ">") + ("f" if width == 4 else "d")
+            encoding = ("<" if order == "little" else ">") + ("f" if width == 4 else "d")
             if n.startswith("buffer_read_"):
                 if not floating:
                     return int.from_bytes(a[first:last], order, signed=True)
-                result, = struct.unpack(fmt, a[first:last])
+                result, = struct.unpack(encoding, a[first:last])
                 if not math.isfinite(result):
                     self.fail_as("buffer", "Binary decimal must be finite and fit its width.")
                 return result
             if floating:
                 if not math.isfinite(args[4]) or (width == 4 and abs(args[4]) > float.fromhex("0x1.fffffep127")):
                     self.fail_as("buffer", "Binary decimal must be finite and fit its width.")
-                encoded = struct.pack(fmt, args[4])
+                encoded = struct.pack(encoding, args[4])
             else:
                 try:
                     encoded = args[4].to_bytes(width, order, signed=True)

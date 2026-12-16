@@ -69,6 +69,12 @@ INVALID = [
 
 
 class ByteBuffers(unittest.TestCase):
+    def test_formatting_builtins_keep_the_value_formatter(self):
+        text = 'say (1, 2 and 3) joined with "-".'
+        out = io.StringIO()
+        engc.run(engc.compile_source(text), out=out)
+        self.assertEqual(out.getvalue(), "1-2-3\n")
+
     def test_values(self):
         for text, expected in CASES:
             with self.subTest(text=text):
