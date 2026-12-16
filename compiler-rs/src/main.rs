@@ -27,6 +27,7 @@ mod pyfmt;
 mod servers;
 mod syntax;
 mod types;
+mod type_errors;
 mod update;
 
 use std::path::PathBuf;
@@ -58,7 +59,7 @@ Usage:
     plain test  FILE --statement-coverage-preview  report authored screenless RETURN, PRINT, variable and field SET, collection REMOVE, FAIL, counted REPEAT, collection FOR EACH, numeric FOR RANGE, explicit UNTIL, direct WHILE, direct file reads/writes/appends/copies/deletes, list and scalar numeric ADD, scalar DOUBLE/HALVE, loop BREAK/CONTINUE, list SORT/REVERSE, block TRY, command calls, timed WAIT, and CANCEL PENDING (Linux)
     plain queue --state DIR COMMAND  manage a local durable queue preview
     plain debug FILE [ARGS...]      build and step through the program sentence by sentence
-    plain check FILE [--strict] [--json]       only check the program, build nothing
+    plain check FILE [--strict] [--all-type-errors] [--json]       only check the program, build nothing
     plain ir    FILE                print the LLVM IR
     plain core  FILE                print the Core IR
     plain get   FILE                download the packages FILE uses; write plain.lock
@@ -106,6 +107,13 @@ fn compile_with_test_options(
     src: &str, path: &str, vocabulary: &str, strict: bool, authored_through: Option<u32>,
     test_mock: Option<(&str, &str)>,
 ) -> Result<Program, EngError> {
+    compile_with_options(src, path, vocabulary, strict, authored_through, test_mock, false)
+}
+
+fn compile_with_options(
+    src: &str, path: &str, vocabulary: &str, strict: bool, authored_through: Option<u32>,
+    test_mock: Option<(&str, &str)>, all_type_errors: bool,
+) -> Result<Program, EngError> {
     let mut lx = Lexicon::from_json(vocabulary);
     let (mut prog, funcs) = match (authored_through, test_mock) {
         (Some(last_line), None) => parser::parse_program_with_authored_ifs(src, path, &mut lx, strict, last_line)?,
@@ -113,7 +121,12 @@ fn compile_with_test_options(
         (None, Some((target, source))) => parser::parse_test_program(src, path, &mut lx, target, source)?,
         (Some(_), Some(_)) => return Err(EngError::new("Unset PLAIN_UNIT_COVERAGE before using --mock.", 0, path)),
     };
-    let types = types::check(&mut prog, &funcs)?;
+    let types = types::check(&mut prog, &funcs).map_err(|mut error| {
+        if all_type_errors && authored_through.is_none() && test_mock.is_none() {
+            type_errors::recover(src, path, vocabulary, strict, &mut error);
+        }
+        error
+    })?;
     if strict {
         presence::check(&prog)?;
     }
@@ -282,6 +295,11 @@ fn main() {
     }
     let incremental = matches!(args[0].as_str(), "check" | "build")
         && args[2..].iter().any(|a| a == "--incremental");
+    let all_type_errors = args[0] == "check" && args[2..].iter().any(|a| a == "--all-type-errors");
+    if all_type_errors && (incremental || args.iter().filter(|a| *a == "--all-type-errors").count() != 1) {
+        eprintln!("Use --all-type-errors once, after FILE, without --incremental.");
+        exit(2);
+    }
     if incremental {
         let flags: Vec<_> = args.iter().enumerate().filter(|(_, a)| *a == "--incremental").map(|(i, _)| i).collect();
         if flags.len() != 1 || flags[0] < 2 || matches!(args[flags[0] - 1].as_str(), "-o" | "--target") {
@@ -336,6 +354,10 @@ fn main() {
             return Ok((Program { prog, types, funcs, file: path.to_string() }, eligible));
         }
         if incremental { eprintln!("incremental check: stock fallback"); }
+        if all_type_errors {
+            let src = std::fs::read_to_string(path).map_err(|_| EngError::new(format!("I can't find the file {}.", path), 0, ""))?;
+            return Ok((compile_with_options(&src, path, vocabulary, strict, None, None, true)?, false));
+        }
         Ok((compile(path, vocabulary, strict)?, false))
     };
     let cmd = match args[0].as_str() {
@@ -407,13 +429,17 @@ fn main() {
             Err(e) => {
                 let one = |e: &EngError| {
                     let file = if e.file.is_empty() { name.clone() } else { pyfmt::basename(&e.file) };
-                    format!(
+                    let mut item = format!(
                         "\"file\": {}, \"line\": {}, \"message\": {}, \"ambiguous\": {}",
                         pyfmt::json_str(&file),
                         e.line,
                         pyfmt::json_str(&e.message),
                         e.ambiguity
-                    )
+                    );
+                    if let Some(range) = e.range {
+                        item += &format!(", \"range\": {}", type_errors::range_json(range));
+                    }
+                    item
                 };
                 let mut out = format!("{{\"ok\": false, {}", one(&e));
                 if !e.more.is_empty() {

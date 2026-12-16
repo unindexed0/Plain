@@ -1,0 +1,5 @@
+set stock to 10.
+set ready to "Packed".
+say "@@". set stock to "none". set ready to 3.
+say stock plus 1.
+say ready.

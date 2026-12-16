@@ -15,7 +15,7 @@ Usage:
     engc.py core  FILE                print the Core IR       (alias: --dump-core)
     engc.py explain FILE              show how each sentence was read, with brackets
     engc.py fmt   FILE [--check]      lay the program out the one standard way (the words stay)
-    engc.py check FILE [--strict] [--json]       only check the program
+    engc.py check FILE [--strict] [--all-type-errors] [--json]       only check the program
     engc.py test  [FILE|DIR]        run app or function tests with fresh state for each case
     engc.py test  FILE --fixtures JSON  run one test file with isolated fixtures
     engc.py test  FILE --update-snapshot NAME  refresh one named screen snapshot
@@ -61,18 +61,24 @@ class Program:
         return is_bot(self.prog)
 
 
-def compile_source(src, file="", lx=None, *, strict=False, authored_through=None, test_mock=None):
+def compile_source(src, file="", lx=None, *, strict=False, authored_through=None, test_mock=None, all_type_errors=False):
     prog, funcs = parse_program(src, file, lx, strict=strict, authored_through=authored_through, test_mock=test_mock)
-    types = check(prog, funcs)
+    try:
+        types = check(prog, funcs)
+    except EngError as error:
+        if all_type_errors and authored_through is None and test_mock is None:
+            from plainc.type_errors import recover
+            recover(src, file, lx, strict, error)
+        raise
     if strict:
         from plainc.presence import check_presence
         check_presence(prog)
     return Program(prog, funcs, types, file)
 
 
-def compile_file(path, lx=None, *, strict=False):
+def compile_file(path, lx=None, *, strict=False, all_type_errors=False):
     with open(path, encoding="utf-8") as f:
-        return compile_source(f.read(), path, lx, strict=strict)
+        return compile_source(f.read(), path, lx, strict=strict, all_type_errors=all_type_errors)
 
 
 def run(program, argv=(), out=sys.stdout, inp=sys.stdin):
@@ -110,8 +116,12 @@ def check_report(path, error=None):
     name = os.path.basename(path)
     if error is None:
         return json.dumps({"ok": True, "file": name}, ensure_ascii=False)
-    one = lambda e: {"file": os.path.basename(e.file or path), "line": e.line or 0, "message": e.message,
-                     "ambiguous": isinstance(e, AmbiguityError)}
+    def one(e):
+        item = {"file": os.path.basename(e.file or path), "line": e.line or 0, "message": e.message,
+                "ambiguous": isinstance(e, AmbiguityError)}
+        if e.range is not None:
+            item["range"] = e.range
+        return item
     out = {"ok": False, **one(error)}
     if error.more:
         out["errors"] = [one(e) for e in [error] + error.more]
@@ -208,6 +218,10 @@ def main(argv):
         print("The OIDC preview uses native ir or build without --incremental or --target.", file=sys.stderr)
         return 2
     incremental = cmd in ("check", "build") and "--incremental" in argv[2:]
+    all_type_errors = cmd == "check" and "--all-type-errors" in argv[2:]
+    if all_type_errors and (incremental or argv.count("--all-type-errors") != 1):
+        print("Use --all-type-errors once, after FILE, without --incremental.", file=sys.stderr)
+        return 2
     cache_root = None
     if incremental:
         i = argv.index("--incremental")
@@ -242,7 +256,7 @@ def main(argv):
         if cache_root is None:
             if incremental:
                 print("incremental check: stock fallback", file=sys.stderr)
-            return compile_file(path, lx, strict=strict)
+            return compile_file(path, lx, strict=strict, all_type_errors=all_type_errors)
         from plainc.closed_check import durable_check
         with open(path, encoding="utf-8") as source:
             prog, funcs = parse_program(source.read(), path, _record_sources=True)

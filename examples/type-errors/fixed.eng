@@ -1,0 +1,5 @@
+set stock to 10.
+set ready to "Packed".
+say "@@". set stock to 123456. set ready to "Shipped".
+say stock plus 1.
+say ready.

@@ -16,12 +16,13 @@ pub struct EngError {
     pub file: String,
     pub ambiguity: bool,
     pub token_span: Option<((u32, u32), (u32, u32))>,
+    pub range: Option<[u32; 4]>, // UTF-16 start line/column, end line/column, all zero-based
     pub more: Vec<EngError>, // the other problems found in the same program, after this one
 }
 
 impl EngError {
     pub fn new(message: impl Into<String>, line: u32, file: &str) -> EngError {
-        EngError { message: message.into(), line, file: file.to_string(), ambiguity: false, token_span: None, more: vec![] }
+        EngError { message: message.into(), line, file: file.to_string(), ambiguity: false, token_span: None, range: None, more: vec![] }
     }
 
     /// This problem and the others found with it, each with its file and line.

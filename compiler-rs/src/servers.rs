@@ -370,8 +370,19 @@ impl Editor {
 
     fn diagnose(&self, uri: &str, out: &mut impl Write) {
         let mut found = Vec::new();
-        if let Err(first) = crate::compile_with_authored_ifs(&self.docs[uri], &path_of(uri),
-                                                              syntax::LEXICON_JSON, false, Some(u32::MAX)) {
+        let text = &self.docs[uri];
+        let path = path_of(uri);
+        let checked = crate::compile_with_options(text, &path, syntax::LEXICON_JSON, false, None, None, true);
+        if let Err(mut first) = checked {
+            if first.range.is_none() {
+                if let Err(authored) = crate::compile_with_authored_ifs(text, &path, syntax::LEXICON_JSON, false, Some(u32::MAX)) {
+                    if first.message == authored.message && first.file == authored.file && first.more.len() == authored.more.len()
+                        && first.more.iter().zip(&authored.more).all(|(a, b)| a.message == b.message && a.file == b.file) {
+                        first.token_span = authored.token_span;
+                        for (e, known) in first.more.iter_mut().zip(&authored.more) { e.token_span = known.token_span; }
+                    }
+                }
+            }
             let lines: Vec<&str> = self.docs[uri].split('\n').collect();
             let here = crate::parser::abspath(&path_of(uri));
             for e in std::iter::once(&first).chain(first.more.iter()) {
@@ -396,7 +407,12 @@ impl Editor {
                         }
                     }
                 }
-                found.push(json!({"range": {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}},
+                let local = e.file.is_empty() || crate::parser::abspath(&e.file) == here;
+                let range = match (local, e.range) {
+                    (true, Some([sl, sc, el, ec])) => json!({"start":{"line":sl,"character":sc},"end":{"line":el,"character":ec}}),
+                    _ => json!({"start":{"line":line,"character":start},"end":{"line":line,"character":end}}),
+                };
+                found.push(json!({"range": range,
                                   "severity": 1, "source": "plain", "message": msg}));
             }
         }

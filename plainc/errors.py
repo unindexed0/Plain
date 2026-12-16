@@ -9,6 +9,7 @@ class EngError(Exception):
         self.line = line
         self.file = file
         self.token_span = None    # optional authored scalar span, for editor diagnostics only
+        self.range = None         # optional exact authored sentence range in LSP UTF-16 units
         self.more = []            # the other problems found in the same program, after this one
 
     def report(self, default_file=""):

@@ -59,9 +59,9 @@ class Server:
         self.docs = {}
         self.definition_links = False
 
-    def compile(self, uri):
+    def compile(self, uri, *, all_type_errors=False):
         import engc
-        return engc.compile_source(self.docs[uri], path_of(uri))
+        return engc.compile_source(self.docs[uri], path_of(uri), all_type_errors=all_type_errors)
 
     def quickfix(self, uri, selection):
         """Only edit an unambiguous sentence head that fixes the current document."""
@@ -105,8 +105,19 @@ class Server:
         import engc
         found = []
         try:
-            engc.compile_source(self.docs[uri], path_of(uri), authored_through=len(self.docs[uri].split("\n")))
+            self.compile(uri, all_type_errors=True)
         except EngError as first:
+            if first.range is None:
+                try:
+                    engc.compile_source(self.docs[uri], path_of(uri), authored_through=len(self.docs[uri].split("\n")))
+                except EngError as authored:
+                    original = [first] + first.more
+                    annotated = [authored] + authored.more
+                    if [(e.message, e.file) for e in original] == [(e.message, e.file) for e in annotated]:
+                        for error, known in zip(original, annotated):
+                            error.token_span = known.token_span
+                except RecursionError:
+                    pass
             lines = self.docs[uri].split("\n")
             for e in [first] + first.more:     # every problem found, each on its line
                 if e.file and os.path.abspath(e.file) != os.path.abspath(path_of(uri)):
@@ -124,7 +135,10 @@ class Server:
                             line = source_line - 1
                             start = len(raw[:lo - 1].encode("utf-16-le")) // 2
                             end = len(raw[:hi - 1].encode("utf-16-le")) // 2
-                found.append({"range": {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}},
+                exact = e.range if not e.file or os.path.abspath(e.file) == os.path.abspath(path_of(uri)) else None
+                span = exact if exact is not None else {
+                    "start": {"line": line, "character": start}, "end": {"line": line, "character": end}}
+                found.append({"range": span,
                               "severity": 1, "source": "plain", "message": msg})
         except RecursionError:
             pass

@@ -2382,6 +2382,7 @@ with a setting is a compile error. Supply values through the process environment
 | `plain update` | installs the latest stable release when using a release installed by `install.sh` |
 | `plain check FILE` | checks the program without building anything |
 | `… check FILE --json` | the same as one JSON line: `{"ok": false, "file": "a.eng", "line": 3, "message": "…", "ambiguous": true}` or `{"ok": true, "file": "a.eng"}`; exit code 0 or 1. When there are several problems, the first is given as before and `"errors"` lists all of them, each with `file`, `line`, `message` and `ambiguous` |
+| `plain check FILE --all-type-errors` | opt into additional [independent type diagnostics](TYPE-ERRORS.md). JSON and LSP share exact UTF-16 sentence ranges where recovery is proven; ordinary check and build are unchanged. |
 | `plain explain FILE` | each sentence as the compiler read it, with its line; brackets show what goes with what: `say (price times 3) and then ((price times 0.15) rounded).` |
 | `plain fmt FILE` | lays the program out the one standard way: two spaces for each level of the program's real structure, a long sentence's next lines one level deeper, comments with the sentence after them, no spaces at the ends of lines and no runs of empty lines. Words never change. If the Core IR would change, the file is left alone. `--check` only says whether `fmt` is needed (exit code 1) |
 | `plain get FILE` | downloads the packages the program uses and writes `plain.lock` (sections 7.1 and 7.2) |
