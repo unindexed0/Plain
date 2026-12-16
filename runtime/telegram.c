@@ -255,9 +255,10 @@ static void restore_memory(const char *image, int replace) {
     }
     for (int u = 0; us && us->type == J_OBJ && u < us->len; u++) {
         int64_t chat;
-        if (replace) {
-            /* Session IDs are 62-bit, not authored Plain numbers (which have an
-             * 18-digit parser bound). Preserve every canonical cookie ID. */
+        if (replace || !pl_match_int(us->keys[u], &chat)) {
+            /* Restore canonical secure 62-bit visitor IDs even from local memory.
+             * Keep accepting the existing authored-number range (including older
+             * signed chat IDs) for local storage. Shared memory stays canonical. */
             const char *id = us->keys[u];
             if (id[0] < '1' || id[0] > '9' || id[strspn(id, "0123456789")]) continue;
             char *end;
@@ -265,7 +266,7 @@ static void restore_memory(const char *image, int replace) {
             long long parsed = strtoll(id, &end, 10);
             if (errno || *end || parsed <= 0 || parsed > 0x3FFFFFFFFFFFFFFFLL) continue;
             chat = parsed;
-        } else if (!pl_match_int(us->keys[u], &chat)) continue;
+        }
         User *usr = user(chat);
         for (int k = 0; k < nslots; k++) {
             J *v = jget(us->items[u], slot_names[k]);

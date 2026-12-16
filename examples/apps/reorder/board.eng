@@ -1,0 +1,80 @@
+the app is called "Card Board".
+the app uses the style "board.css".
+serve the files in the folder "public".
+remember everything in "board.json".
+
+when someone opens the app
+  if their version is 0
+    set their queue to "Alpha", "Bravo" and "Charlie".
+    set their finishedcards to a list of "Delta".
+    set their version to 1.
+    set their receipt to "No moves yet.".
+  that's all.
+that's all.
+
+on the "Home" screen
+  show a heading "Card Board".
+  in two columns
+    show a stat "Board revision" with their version.
+    in a section "Queue" that opens and closes
+      for every card in their queue, show a card with card and "Queued".
+    that's all.
+    in a section "Done" that opens and closes
+      for every card in their finishedcards, show a card with card and "Done".
+    that's all.
+  that's all.
+  say their receipt.
+that's all.
+
+when someone posts to "/__plain_move/board"
+  set origin to the form field "source".
+  set destination to the form field "target".
+  set fromtext to the form field "source_position".
+  set totext to the form field "target_position".
+  set revision to the form field "revision".
+  set card key to the form field "key".
+  if revision is not their version as text
+    reply with status 409.
+    reply "Stale board.".
+  otherwise
+    set originallowed to origin is "queue" or origin is "done".
+    set targetallowed to destination is "queue" or destination is "done".
+    if originallowed and targetallowed and fromtext matches the pattern "^[1-9][0-9]{0,3}$" and totext matches the pattern "^[1-9][0-9]{0,3}$"
+      set fromindex to fromtext as a number.
+      set toindex to totext as a number.
+      set source cards to their queue.
+      if origin is "done", set source cards to their finishedcards.
+      set target cards to their queue.
+      if destination is "done", set target cards to their finishedcards.
+      set capacity to the number of items in target cards.
+      if origin is not destination, add 1 to capacity.
+      if fromindex <= the number of items in source cards and toindex <= capacity
+        if item fromindex of source cards is card key
+          remove item fromindex from source cards.
+          set reordered to an empty list.
+          set current to 1.
+          for every card in target cards
+            if current is toindex, add card key to reordered.
+            add card to reordered.
+            add 1 to current.
+          that's all.
+          if current is toindex, add card key to reordered.
+          if destination is "queue", set their queue to reordered.
+          if destination is "done", set their finishedcards to reordered.
+          set their receipt to card key and then ": " and then origin and then " " and then fromindex and then " -> " and then destination and then " " and then toindex.
+          add 1 to their version.
+          reply with status 204.
+        otherwise
+          reply with status 409.
+          reply "Card changed.".
+        that's all.
+      otherwise
+        reply with status 400.
+        reply "Position is outside the board.".
+      that's all.
+    otherwise
+      reply with status 400.
+      reply "Invalid lane or position.".
+    that's all.
+  that's all.
+that's all.

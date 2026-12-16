@@ -1432,6 +1432,38 @@ buttons keep a size made for reading. A group arranges the parts written in it, 
 | `in a section "Advanced" that opens and closes … that's all.` | a card with the name, closed at first; a click opens it to show the parts (and closes it again) |
 | `in a dialog "New shard" … that's all.` (`with the icon "plus"`) | a button with the name that opens a dialog with the name and the parts: in the middle of a computer's screen, at the bottom of a phone's. Close, Escape or a click outside it closes it; a button in it works as on the screen |
 
+**Reorderable card board.** An authored app can mark one `.cols` group on a screen
+with the stylesheet setting `--plain-reorder: move-slug`. Its direct children are a
+stat whose numeric value is the board revision, and at least two collapsible sections
+marked with distinct `--plain-reorder-lane` names. Each lane contains ordinary non-link
+cards; a card's first line is its immutable, unique key within the board (at most 128
+UTF-16 code units after trimming whitespace). Keys may
+also be shown as the card's title; don't include secrets. The stylesheet may hide
+the revision stat. A slug or lane name starts with an ASCII lowercase letter and has
+at most 48 lowercase letters, digits or hyphens.
+
+The app opens the lanes and gives each card a Move button. Drag the button to a slot
+with a mouse or touch between visible locations. With the keyboard, Tab to a Move button, use Space or Enter
+to pick up or drop, Up/Down to choose a position and Left/Right to choose a lane.
+Escape cancels a draft without sending any event; tabbing away also cancels.
+After an accepted move the app renders the new server order and puts focus back
+on the moved card. Dropping at its original position or outside the board sends nothing.
+The marker only previews a target; the browser does not reorder the actual cards
+until the server confirms the change.
+
+On drop the app sends a form POST to `/__plain_move/<move-slug>` with the normal
+CSRF token. It supplies `key`, `source`, `source_position`, `target`,
+`target_position`, and `revision`. Positions are one-based; the target is the
+final slot in its lane **after** taking the card out of the source lane. The author
+must check permissions, the revision, the key at the source position and all
+bounds before making any writes. The handler increments the revision and returns
+a success status after saving; an outdated or invalid request returns a non-2xx
+status. The browser then reads the current screen. If a save cannot be confirmed
+it does not retry automatically. Persistence is the app's responsibility; a
+`remember everything` board can keep its order across reloads. Without JavaScript,
+the lanes and cards remain readable, but the browser does not submit moves.
+See `examples/apps/reorder/board.eng` for a persisted visitor-owned board.
+
 A group on one line takes a comma: `side by side, for every s in their shards, show a card with the name of s.`
 
 Empty states. `when their shards are empty, say "No shards yet".` (an `if` or `when` whose condition is `… is empty`

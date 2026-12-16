@@ -19,6 +19,179 @@
     return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
   };
   // What each screen needs once it is shown: on the first page and again after every screen that comes without loading.
+  // An authored board supplies lanes, unique card keys, a revision and a CSRF-protected move rule.
+  var reorderBoard, reorderDraft, reorderPending = false;
+  var clearReorder = function () {
+    if (!reorderDraft) return;
+    reorderDraft.handle.removeAttribute("aria-pressed");
+    reorderDraft = null;
+    reorderBoard.root.querySelectorAll("[data-reorder-edge]").forEach(function (el) { delete el.dataset.reorderEdge; });
+  };
+  var setupReorder = function () {
+    if (typeof getComputedStyle !== "function") return;
+    reorderDraft = null;
+    reorderBoard = null;
+    var roots = Array.from(document.querySelectorAll("main .cols")).filter(function (root) {
+      return /^[a-z][a-z0-9-]{0,47}$/.test(getComputedStyle(root).getPropertyValue("--plain-reorder").trim());
+    });
+    if (roots.length !== 1) return;
+    var root = roots[0], event = getComputedStyle(root).getPropertyValue("--plain-reorder").trim();
+    var revision = root.querySelector(":scope > .stat b"), form = root.closest("form");
+    var token = form && form.querySelector('input[name="_csrf"]');
+    if (!revision || !/^\d{1,12}$/.test(revision.textContent.trim()) || !token) return;
+    var lanes = [], ids = new Set(), keys = new Set(), cards = [];
+    for (var lane of root.querySelectorAll(":scope > details.fold")) {
+      var id = getComputedStyle(lane).getPropertyValue("--plain-reorder-lane").trim();
+      if (!/^[a-z][a-z0-9-]{0,47}$/.test(id) || ids.has(id)) return;
+      ids.add(id);
+      var body = lane.querySelector(":scope > .fold-body");
+      if (!body) return;
+      var record = {id: id, fold: lane, body: body, cards: []};
+      lanes.push(record);
+      for (var item of body.querySelectorAll(":scope > .card:not(a)")) {
+        var strong = item.querySelector(":scope > strong"), key = strong && strong.textContent.trim();
+        if (!key || key.length > 128 || keys.has(key)) return;
+        keys.add(key);
+        var card = {node: item, key: key, lane: record, position: record.cards.length + 1};
+        record.cards.push(card);
+        cards.push(card);
+      }
+    }
+    if (lanes.length < 2 || !cards.length) return;
+    var announce = document.createElement("output");
+    announce.className = "reorder-status";
+    announce.setAttribute("role", "status");
+    root.after(announce);
+    reorderBoard = {root: root, route: "/__plain_move/" + event, revision: revision.textContent.trim(),
+      lanes: lanes, cards: cards, announce: announce, token: token.value};
+    lanes.forEach(function (lane) {
+      lane.fold.open = true;
+      lane.body.dataset.reorderLane = lane.id;
+    });
+    cards.forEach(function (card) {
+      var handle = document.createElement("button");
+      handle.type = "button";
+      handle.className = "reorder-handle";
+      handle.textContent = "Move";
+      handle.setAttribute("aria-label", "Move " + card.key);
+      card.node.append(handle);
+      card.handle = handle;
+    });
+  };
+  var reorderChoices = function (lane) {
+    return lane.cards.filter(function (card) { return card !== reorderDraft.card; });
+  };
+  var reorderPaint = function () {
+    var d = reorderDraft, options = reorderChoices(d.lane);
+    reorderBoard.root.querySelectorAll("[data-reorder-edge]").forEach(function (el) { delete el.dataset.reorderEdge; });
+    if (options[d.slot]) options[d.slot].node.dataset.reorderEdge = "before";
+    else if (options.length) options[options.length - 1].node.dataset.reorderEdge = "after";
+    else d.lane.body.dataset.reorderEdge = "empty";
+    reorderBoard.announce.textContent = d.card.key + ": " + d.lane.id + ", position " + (d.slot + 1) + ".";
+  };
+  var reorderStart = function (card) {
+    reorderDraft = {handle: card.handle, card: card, lane: card.lane, slot: card.position - 1};
+    card.handle.setAttribute("aria-pressed", "true");
+    reorderPaint();
+  };
+  var reorderSend = function () {
+    var d = reorderDraft, board = reorderBoard;
+    clearReorder();
+    if (d.card.lane === d.lane && d.card.position === d.slot + 1) {
+      board.announce.textContent = "Card not moved.";
+      return;
+    }
+    reorderPending = true;
+    var url = location.href;
+    var body = new URLSearchParams({key: d.card.key, source: d.card.lane.id, source_position: d.card.position,
+      target: d.lane.id, target_position: d.slot + 1, revision: board.revision});
+    fetch(board.route, {method: "POST", credentials: "same-origin", redirect: "error", body: body,
+      headers: {"X-Plain-CSRF": board.token}}).then(function (reply) {
+      if (!reply.ok || !board.root.isConnected || location.href !== url) throw Error("Move refused");
+      return fetch(url, {credentials: "same-origin", headers: {"Accept": "text/html"}});
+    }).then(function (next) {
+      if (!next.ok || !board.root.isConnected || location.href !== url) throw Error("Board unavailable");
+      return next.text().then(function (html) {
+        if (!show(html, next.url, "reorder", null, function () {
+          if (!reorderBoard) return;
+          var card = reorderBoard.cards.find(function (item) { return item.key === d.card.key; });
+          if (card) card.handle.focus({preventScroll: true});
+          reorderBoard.announce.textContent = "Card moved to " + d.lane.id + ", position " + (d.slot + 1) + ".";
+        })) throw Error("Board unavailable");
+      });
+    }).catch(function () {
+      if (board.root.isConnected) {
+        board.announce.textContent = "Move could not be confirmed. Reload the board before retrying.";
+        d.handle.focus();
+      }
+    }).finally(function () {
+      reorderPending = false;
+      if (typeof catchUp === "function") setTimeout(catchUp, 0);
+    });
+  };
+  var reorderCard = function (target) {
+    return reorderBoard && reorderBoard.cards.find(function (card) { return card.handle === target; });
+  };
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && reorderDraft) {
+      e.preventDefault();
+      var handle = reorderDraft.handle;
+      clearReorder();
+      handle.focus();
+      reorderBoard.announce.textContent = "Move canceled.";
+      return;
+    }
+    var card = reorderCard(e.target);
+    if (!card || reorderPending || (reorderDraft && reorderDraft.pointer !== undefined)) return;
+    if (e.key === " " || e.key === "Enter") {
+      e.preventDefault();
+      if (!reorderDraft) reorderStart(card);
+      else if (reorderDraft.card === card) reorderSend();
+    } else if (reorderDraft && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) {
+      e.preventDefault();
+      var d = reorderDraft;
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        var index = reorderBoard.lanes.indexOf(d.lane) + (e.key === "ArrowLeft" ? -1 : 1);
+        if (reorderBoard.lanes[index]) d.lane = reorderBoard.lanes[index];
+      } else d.slot += e.key === "ArrowUp" ? -1 : 1;
+      d.slot = Math.max(0, Math.min(d.slot, reorderChoices(d.lane).length));
+      reorderPaint();
+    } else if (reorderDraft && e.key === "Tab") clearReorder();
+  });
+  document.addEventListener("pointerdown", function (e) {
+    var card = reorderCard(e.target);
+    if (!card || reorderPending || reorderDraft || !e.isPrimary || e.button !== 0) return;
+    e.preventDefault();
+    card.handle.focus();
+    reorderStart(card);
+    reorderDraft.pointer = e.pointerId;
+    card.handle.setPointerCapture(e.pointerId);
+  });
+  var reorderPoint = function (e) {
+    var d = reorderDraft, over = document.elementFromPoint(e.clientX, e.clientY);
+    if (!over) return false;
+    var lane = reorderBoard.lanes.find(function (list) { return list.fold.contains(over); });
+    if (!lane) return false;
+    d.lane = lane;
+    d.slot = reorderChoices(lane).filter(function (card) {
+      var rect = card.node.getBoundingClientRect();
+      return e.clientY > rect.top + rect.height / 2;
+    }).length;
+    return true;
+  };
+  document.addEventListener("pointermove", function (e) {
+    if (reorderDraft && reorderDraft.pointer === e.pointerId && reorderPoint(e)) reorderPaint();
+  });
+  document.addEventListener("pointerup", function (e) {
+    if (!reorderDraft || reorderDraft.pointer !== e.pointerId) return;
+    if (reorderPoint(e)) reorderSend();
+    else clearReorder();
+  });
+  function reorderPointerCanceled(e) {
+    if (reorderDraft && reorderDraft.pointer === e.pointerId) clearReorder();
+  }
+  document.addEventListener("pointercancel", reorderPointerCanceled);
+  document.addEventListener("lostpointercapture", reorderPointerCanceled);
   var repeatVisibility = function () {
     document.querySelectorAll('fieldset[data-repeat-controller]').forEach(function (group) {
       var picker = group.form.elements.namedItem(group.dataset.repeatController);
@@ -234,6 +407,7 @@
   } else said.textContent = "";
   };
   start();
+  setupReorder();
   // Boxes that check themselves: a tap checks the boxes it uses (data-checks) before it is sent. A wrong box gets
   // its message under it, and the message goes as soon as the box is right. The program checks them again.
   var problem = function (box) {
@@ -448,7 +622,7 @@
     if (page.body.dataset.live) document.body.dataset.live = page.body.dataset.live;
     return true;
   };
-  var show = function (html, url, how, focus) {
+  var show = function (html, url, how, focus, after) {
     // DOMParser disables scripting. Keep authored table and roster fallback rows inert on soft navigation too.
     html = html.replace(/<noscript data-plain-records>([\s\S]*?)<\/noscript>/g, function (_, rows) {
       return '<script type="application/x-plain-rows">' + rows + '</' + 'script>';
@@ -463,6 +637,7 @@
         });
         if (retained) retained.focus({preventScroll: true});
       }
+      if (after) after();
       return true;
     }
     var change = function () {
@@ -475,6 +650,8 @@
       for (var i = 0; i < styles.length && i < sent.length; i++) {
         if (styles[i].textContent != sent[i].textContent) styles[i].textContent = sent[i].textContent;
       }
+      var focusedCard = same && how == "live" && reorderCard(document.activeElement);
+      var oldAnnouncement = focusedCard && reorderBoard.announce.textContent;
       document.querySelector("main").replaceWith(document.adoptNode(main));
       typed = false;
       var nav = document.querySelector("nav.bar"), next = page.querySelector("nav.bar");
@@ -482,6 +659,7 @@
       else if (nav) nav.remove();
       else if (next) document.body.insertBefore(document.adoptNode(next), main.nextSibling);
       start();
+      setupReorder();
       var wrong = main.querySelector("[aria-invalid=true]");
       if (wrong) {
         if (!wrong.closest("dialog")) wrong.focus();
@@ -489,10 +667,15 @@
         var h = main.querySelector("h1") || main;
         h.tabIndex = -1;
         h.focus({preventScroll: true});
+      } else if (focusedCard && reorderBoard) {
+        var restored = reorderBoard.cards.find(function (card) { return card.key === focusedCard.key; });
+        if (restored) restored.handle.focus({preventScroll: true});
+        reorderBoard.announce.textContent = oldAnnouncement;
       } else if (focus) {
         var again = main.querySelector('button[formaction="' + focus + '"]');
         if (again) again.focus({preventScroll: true});
       }
+      if (after) after();
       if (how == "pop") window.scrollTo(0, (history.state && history.state.y) || 0);
       else if (!same) window.scrollTo(0, 0);
     };
@@ -613,7 +796,7 @@
   var behind = false, typed = false;
   var busy = function () {
     var a = document.activeElement;
-    return typed || document.body.hasAttribute("aria-busy") || document.querySelector("dialog[open], [data-picker-dirty]") ||
+    return reorderDraft || reorderPending || typed || document.body.hasAttribute("aria-busy") || document.querySelector("dialog[open], [data-picker-dirty]") ||
       (a && a.closest && a.closest("[data-keyed-picker]")) ||
       (a && a.closest && a.closest("main") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
   };

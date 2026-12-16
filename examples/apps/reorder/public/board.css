@@ -1,0 +1,4 @@
+main .cols { --plain-reorder: board; }
+main .cols > .fold:nth-of-type(1) { --plain-reorder-lane: queue; }
+main .cols > .fold:nth-of-type(2) { --plain-reorder-lane: done; }
+main .cols > .stat { display: none; }

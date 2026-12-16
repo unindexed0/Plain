@@ -800,3 +800,7 @@ optional flat badge directly in the screen form, without simultaneously changing
 Interactive or general structural replacements keep the ordinary screen path.
 
 For a sortable record list use `show a roster of their shards with the columns name and zone, opening the "Shard" screen.` See [windowed tables and rosters](WINDOW-TABLES.md); arbitrary card loops are unchanged.
+
+For reorderable cards, use the documented one-board stylesheet contract and an authored
+CSRF-protected move rule. Check revision, source key, bounds and authority; keep persistence
+in application state. See `examples/apps/reorder/board.eng`.

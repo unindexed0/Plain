@@ -464,3 +464,12 @@ body.sharp { --radius-s: 4px; --radius-m: 6px; --radius-l: 8px }
 [data-record-list] li:has(.row-link:focus-visible) { box-shadow: inset 3px 0 var(--accent) }
 
 fieldset[data-repeat-controller][hidden], [data-repeat-refresh][hidden] { display: none; }
+
+/* Reordering changes the authored order only after a confirmed move. */
+.reorder-handle { width: auto; margin: 0 0 0 auto; padding: var(--space-2); touch-action: none; cursor: grab }
+.reorder-handle[aria-pressed=true] { cursor: grabbing }
+[data-reorder-lane] { min-height: var(--space-8) }
+[data-reorder-edge=before] { box-shadow: 0 -3px var(--accent) }
+[data-reorder-edge=after] { box-shadow: 0 3px var(--accent) }
+[data-reorder-edge=empty] { outline: 2px dashed var(--accent); outline-offset: -2px }
+.reorder-status { display: block; color: var(--muted); margin: var(--space-3) 0 }
