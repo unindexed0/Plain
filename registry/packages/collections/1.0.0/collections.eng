@@ -1,0 +1,68 @@
+Note: collections: typed sets, FIFO queues, LIFO stacks and minimum heaps of whole numbers.
+a whole_set has some entries (a list of numbers).
+a whole_queue has some entries (a list of numbers).
+a whole_stack has some entries (a list of numbers).
+a whole_heap has some entries (a list of numbers).
+to enroll a number in a whole_set
+  if (the membership of the number in the whole_set) is no, add the number to the entries of the whole_set.
+that's all.
+to find the cardinality of a whole_set, give back the number of items in the entries of the whole_set.
+to enqueue a number into a whole_queue, add the number to the entries of the whole_queue.
+to pile a number onto a whole_stack, add the number to the entries of the whole_stack.
+to offer a number to a whole_heap
+  set values to the entries of the whole_heap.
+  add the number to values.
+  set child to the number of items in values.
+  while child is more than 1
+    set parent to child divided by 2.
+    set previous to item parent of values.
+    if previous is at most the number, stop repeating.
+    set item child of values to previous.
+    set child to parent.
+  that's all.
+  set item child of values to the number.
+that's all.
+to find the dequeued value of a whole_queue
+  set values to the entries of the whole_queue.
+  set counting to the number of items in values.
+  if counting is 0, fail with "The whole_queue is empty." as "collection".
+  set extracted to item 1 of values.
+  remove item 1 from values.
+  give back extracted.
+that's all.
+to find the popped value of a whole_stack
+  set values to the entries of the whole_stack.
+  set counting to the number of items in values.
+  if counting is 0, fail with "The whole_stack is empty." as "collection".
+  set extracted to item counting of values.
+  remove item counting from values.
+  give back extracted.
+that's all.
+to find the minimum extracted from a whole_heap
+  set values to the entries of the whole_heap.
+  set counting to the number of items in values.
+  if counting is 0, fail with "The whole_heap is empty." as "collection".
+  set extracted to item 1 of values.
+  set lastValue to item counting of values.
+  remove item counting from values.
+  subtract 1 from counting.
+  if counting is 0, give back extracted.
+  set parent to 1.
+  while parent is at most (counting divided by 2)
+    set child to parent times 2.
+    if child is less than counting
+      if item (child plus 1) of values is less than item child of values, add 1 to child.
+    that's all.
+    set candidate to item child of values.
+    if lastValue is at most candidate, stop repeating.
+    set item parent of values to candidate.
+    set parent to child.
+  that's all.
+  set item parent of values to lastValue.
+  give back extracted.
+that's all.
+to forget a number from a whole_set, remove the number from the entries of the whole_set.
+to find the membership of a number in a whole_set
+  if the entries of the whole_set contain the number, give back yes.
+  give back no.
+that's all.

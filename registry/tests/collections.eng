@@ -1,0 +1,24 @@
+use "../packages/collections/1.0.0/collections.eng".
+set unique to a new whole_set with entries an empty list.
+enroll 3 in unique.
+enroll 3 in unique.
+enroll 1 in unique.
+say the cardinality of unique.
+say the membership of 1 in unique.
+forget 1 from unique.
+forget 1 from unique.
+say the membership of 1 in unique.
+say the cardinality of unique.
+set waiting to a new whole_queue with entries an empty list.
+enqueue 4 into waiting.
+enqueue 9 into waiting.
+say the dequeued value of waiting.
+say the dequeued value of waiting.
+set undo to a new whole_stack with entries an empty list.
+pile 4 onto undo.
+pile 9 onto undo.
+say the popped value of undo.
+say the popped value of undo.
+set priority to a new whole_heap with entries an empty list.
+for every n in (9, 3, -4, 3, 6, 0 and -2), offer n to priority.
+repeat 7 times, say the minimum extracted from priority.

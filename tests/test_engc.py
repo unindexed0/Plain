@@ -3150,9 +3150,27 @@ class StarterPackages(unittest.TestCase):
         with open(os.path.join(site, "index.json"), "w", encoding="utf-8") as f:
             json.dump(index, f)
         env = dict(os.environ, PLAIN_REGISTRY=f"{base}/index.json", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+        collections_path = os.path.join(ROOT, "registry", "tests", "collections")
+        with open(collections_path + ".eng", encoding="utf-8") as f:
+            collections = f.read().split("\n", 1)[1]
+        with open(collections_path + ".expected", encoding="utf-8") as f:
+            expected_collections = f.read()
+        collection_locks = []
         try:
             for tool in [[sys.executable, os.path.join(ROOT, "engc.py")]] + ([[PLAIN_RS]] if os.path.exists(PLAIN_RS) else []):
                 run = lambda *a, cwd=None: subprocess.run([*tool, *a], capture_output=True, text=True, env=env, cwd=cwd)
+                app = tempfile.mkdtemp(dir=BUILD)
+                main = os.path.join(app, "collections.eng")
+                with open(main, "w", encoding="utf-8") as f:
+                    f.write('use the package "collections" version "1".\n' + collections)
+                result = run("get", main)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                with open(os.path.join(app, "plain.lock"), encoding="utf-8") as f:
+                    lock = f.read()
+                self.assertEqual(json.loads(lock)["names"]["collections"]["version"], "1.0.0")
+                collection_locks.append(lock)
+                result = run("run", main)
+                self.assertEqual(result.stdout, expected_collections, result.stderr)
                 found = run("search", "median").stdout
                 self.assertTrue(found.startswith("stats 1.1.0: median"), found)
                 for wanted, selected, stats in [
@@ -3173,6 +3191,7 @@ class StarterPackages(unittest.TestCase):
                         self.assertEqual(locked["names"]["stats"]["version"], selected)
                         expected = "2.0\n" + ("1.0\n" if wanted == "1" else "") + "an email\n"
                         self.assertEqual(run("run", main).stdout, expected)
+            self.assertEqual(len(set(collection_locks)), 1)
         finally:
             server.shutdown()
 

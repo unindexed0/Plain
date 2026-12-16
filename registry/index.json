@@ -9,6 +9,15 @@
         }
       }
     },
+    "collections": {
+      "description": "typed sets, FIFO queues, LIFO stacks and minimum heaps of whole numbers.",
+      "versions": {
+        "1.0.0": {
+          "url": "https://raw.githubusercontent.com/unindexed0/Plain/main/registry/packages/collections/1.0.0/collections.eng",
+          "sha256": "c91281e14fc8e65f29753350525d5464da66c15a8045009ab5cdac6d8e69bfc7"
+        }
+      }
+    },
     "csv": {
       "description": "read and write lines of comma-separated values, with fields in quotes (\"a, b\") and quotes in them (\"\").",
       "versions": {

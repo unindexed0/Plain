@@ -6,6 +6,7 @@
 | Package | What it has |
 |---|---|
 | `stats` | Median, mode, spread, population and sample variance and standard deviation, and quantiles |
+| `collections` | Whole-number sets, FIFO queues, LIFO stacks and binary minimum heaps |
 | `geometry` | points, `the distance from p to q`; circles, rectangles and triangles (one kind `figure`) with `the area of …` and `the perimeter of …` |
 | `validate` | `if x is an email`, `a phone`, `an integer`, `numeric`, `a link`, `a postcode`, `a date`, `blank` |
 | `csv` | `the fields of a line` (quotes and `""` inside them), `the csv line of a list`, `the rows of a text` |
@@ -49,3 +50,28 @@ reports a math error.
 
 A version never changes once it is published: a change is a new version folder. The addresses point at the `main`
 branch of this repository on GitHub.
+
+## Collections 1.0.0
+
+See [working example](tests/collections.eng). Use the package
+`"collections" version "1"`, or import the source file locally.
+Construct empty collections with `a new whole_set with entries an empty list`;
+replace the kind with `whole_queue`, `whole_stack`, or `whole_heap` as needed.
+The kinds have distinct types and their entries are Plain whole numbers.
+Do not manipulate the backing `entries` directly: aliases share state.
+
+- Set: `enroll n in s` inserts once by exact integer equality.
+  `forget n from s` is a no-op if absent. `the membership of n in s`
+  returns yes/no, and `the cardinality of s` returns a whole number.
+- Queue: `enqueue n into q`; `the dequeued value of q` removes and
+  returns the oldest number.
+- Stack: `pile n onto s`; `the popped value of s` removes and returns
+  the latest number.
+- Heap: `offer n to h`; `the minimum extracted from h` removes and
+  returns the numerically smallest value. Equal values are all retained;
+  no distinct identity or insertion order is attached to equal integers.
+
+Removing a value from an empty queue, stack or heap raises a
+`collection` error without mutation. Set lookup is linear; removing the
+head of a queue may shift the list. Heap repair compares only ancestors
+or descendants along one path.

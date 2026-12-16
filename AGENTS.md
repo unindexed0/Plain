@@ -825,3 +825,7 @@ to enhance a keyed picker. Only load reviewed local code. Keep server checks,
 the native picker fallback, and test disposal on real browser navigation.
 
 For shared screens, use [live fragments](LIVE-FRAGMENTS.md) for small display-only updates. Keep search, forms and interactive components outside live fragments, and give each fragment a stable name unique on its generated screen.
+
+For whole-number sets, FIFO queues, LIFO stacks and min-heaps, use the
+[collections package](registry/README.md#collections-100). Do not write to its
+backing list directly.
