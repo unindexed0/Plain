@@ -224,25 +224,96 @@ def operate(db, actor, admin, args):
         db.execute("INSERT INTO collaborator VALUES(?,?)", (args.name, actor))
         return None
     if op == "publish":
-        if actor != owner and not db.execute("SELECT 1 FROM collaborator WHERE package=? AND publisher=?",
-                                             (args.name, actor)).fetchone():
-            raise Refused("Publishing requires ownership or an accepted collaborator invitation.")
-        version_ok(args.version)
-        if db.execute("SELECT 1 FROM release WHERE package=? AND version=?", (args.name, args.version)).fetchone():
-            raise Refused("That version is already immutable.")
-        body = args.file.read_bytes()
-        if not body or len(body) > 1024 * 1024 or not body.decode("utf-8").strip():
-            raise Refused("Supply a nonempty UTF-8 Plain file no larger than 1 MiB.")
-        check = digest(body)
-        db.execute("INSERT INTO release VALUES(?,?,?,?,NULL,?)", (args.name, args.version, actor, check, body))
-        return check
+        return publish_release(db, actor, owner, args.name, args.version, args.file.read_bytes)
     raise AssertionError(op)
 
 
-def serve(path, port):
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+def publish_release(db, actor, owner, name, version, body):
+    if actor != owner and not db.execute("SELECT 1 FROM collaborator WHERE package=? AND publisher=?",
+                                         (name, actor)).fetchone():
+        raise Refused("Publishing requires ownership or an accepted collaborator invitation.")
+    version_ok(version)
+    if db.execute("SELECT 1 FROM release WHERE package=? AND version=?", (name, version)).fetchone():
+        raise Refused("That version is already immutable.")
+    if callable(body):
+        body = body()
+    if not body or len(body) > 1024 * 1024 or not body.decode("utf-8").strip():
+        raise Refused("Supply a nonempty UTF-8 Plain file no larger than 1 MiB.")
+    check = digest(body)
+    db.execute("INSERT INTO release VALUES(?,?,?,?,NULL,?)", (name, version, actor, check, body))
+    return check
 
-    class ReadOnlyRegistry(BaseHTTPRequestHandler):
+
+def serve(path, port, allow_publish=False):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Lock
+    checker = Lock()
+
+    class LocalRegistry(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_PUT(self):
+            if not allow_publish:
+                return self.send_error(405)
+            self.connection.settimeout(5)
+            route = re.fullmatch(r"/packages/([A-Za-z0-9_-]+)/([0-9.]+)/([A-Za-z0-9_-]+)\.eng", self.path)
+            if not route or route[1] != route[3]:
+                return self.send_error(404)
+            auth = self.headers.get_all("Authorization", [])
+            if len(auth) != 1 or not auth[0].startswith("Bearer "):
+                return self.send_error(401)
+            token = auth[0][7:]
+            sizes = self.headers.get_all("Content-Length", [])
+            if self.headers.get_all("Transfer-Encoding") or len(sizes) != 1 or not re.fullmatch(r"[0-9]{1,9}", sizes[0]):
+                return self.send_error(400)
+            size = int(sizes[0])
+            if not 1 <= size <= 1024 * 1024:
+                return self.send_error(413)
+            try:
+                with closing(open_existing(path)) as db:
+                    authenticate(db, token)
+            except Refused:
+                return self.send_error(401)
+            try:
+                data = self.rfile.read(size)
+            except TimeoutError:
+                return self.send_error(408)
+            if len(data) != size or token.encode() in data or token in route[1]:
+                return self.send_error(400)
+            import engc
+            from plainc.errors import EngError
+            from plainc.publish_local import identifiers, validate
+            name, version = route[1], route[2]
+            try:
+                identifiers(name, version)
+                with checker:
+                    validate(data, f"{name}.eng", engc.compile_source)
+            except (EngError, RecursionError):
+                return self.send_error(422)
+            try:
+                with closing(open_existing(path)) as db, db:
+                    db.execute("BEGIN IMMEDIATE")
+                    actor, _ = authenticate(db, token)
+                    try:
+                        check = publish_release(db, actor, package_owner(db, name), name, version, data)
+                    except Refused as err:
+                        audit(db, actor, "publish", name, None, "refused")
+                        status = 409 if str(err) == "That version is already immutable." else 403
+                    else:
+                        audit(db, actor, "publish", name, None, "allowed")
+                        status = 201
+            except (Refused, sqlite3.Error):
+                return self.send_error(503)
+            if status != 201:
+                return self.send_error(status)
+            result = json.dumps({"sha256": check}).encode("ascii")
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(result)))
+            self.end_headers()
+            self.wfile.write(result)
+
         def end_headers(self):
             self.send_header("Cache-Control", "no-store")
             self.send_header("Vary", "Authorization")
@@ -294,7 +365,9 @@ def serve(path, port):
     with open_existing(path) as db:
         db.execute("SELECT 1 FROM package LIMIT 1")
         db.executescript(PRIVATE_SCHEMA)
-    with ThreadingHTTPServer(("127.0.0.1", port), ReadOnlyRegistry) as http:
+    if allow_publish:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    with ThreadingHTTPServer(("127.0.0.1", port), LocalRegistry) as http:
         print(f"http://127.0.0.1:{http.server_port}/index.json", flush=True)
         http.serve_forever()
 
@@ -327,13 +400,14 @@ def main():
     commands.add_parser("audit")
     cmd = commands.add_parser("serve")
     cmd.add_argument("--port", type=int, default=0)
+    cmd.add_argument("--allow-publish", action="store_true")
     args = parser.parse_args()
     try:
         if args.action == "bootstrap":
             print(bootstrap(args.db, args.publisher, args.proof))
             return 0
         if args.action == "serve":
-            serve(args.db, args.port)
+            serve(args.db, args.port, args.allow_publish)
             return 0
         with open_existing(args.db) as db:
             db.execute("BEGIN IMMEDIATE")  # Ownership check, immutable insert and audit share one transaction.

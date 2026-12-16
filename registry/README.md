@@ -186,3 +186,32 @@ only on IPv4 loopback; it is not a production identity provider, remote publishe
 The ordinary lock contains URL, version and digest, not the credential. The lock can reveal package
 names, and the cache contains installed source; protect both and don't commit private artifacts.
 Revocation cannot revoke existing copies. Keep tokens out of URLs, shell tracing, source and logs.
+
+### Self-service publication to the local owner registry
+
+After the operator has verified a disposable publisher and assigned a package
+name, start the existing registry with HTTP publication explicitly enabled:
+
+```sh
+python3 tools/registry_owners.py --db /path/to/private.sqlite serve --port 8090 --allow-publish
+plain publish library.eng --name algebra --version 1.0.0 \
+  --upload-local http://127.0.0.1:8090/index.json
+```
+
+Set the existing local test fixture's `PLAIN_REGISTRY_TOKEN` in the publisher
+process environment only. Never put credentials in source, a command line or a
+lock. Use canonical numeric versions and self-contained UTF-8 Plain kinds or
+definitions (no imports or executable top-level sentences), up to 1 MiB.
+The client checks and uploads the same bytes, the service checks the source,
+and ownership and the immutable insert share one transaction. A repeat upload
+does not replace the existing version. Both check and transfer are local:
+literal IPv4 loopback only, no proxy or redirect. If a transfer is interrupted,
+inspect the public index to see whether it committed before retrying.
+
+From a fresh project without publisher credentials, point `PLAIN_REGISTRY` at
+the printed index, use `plain search algebra`, then add
+`use the package "algebra" version "1.0.0".` and run `plain get program.eng`.
+It checks SHA-256 and writes `plain.lock` as usual. The existing
+`plain publish FILE --name N --version V --url URL` still only prints index JSON;
+setting `PLAIN_REGISTRY` alone never enables publication. The owner service
+remains read-only over HTTP unless started with `--allow-publish`.

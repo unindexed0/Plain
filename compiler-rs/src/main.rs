@@ -16,6 +16,7 @@ mod object_cache;
 mod modules;
 mod migration_preview;
 mod packages;
+mod publish_local;
 mod parser;
 mod pattern;
 mod presence;
@@ -345,6 +346,8 @@ fn main() {
     if cmd == "search" || cmd == "publish" {
         let r = if cmd == "search" {
             packages::search(path).map(|lines| if lines.is_empty() { format!("No packages match \"{}\".", path) } else { lines.join("\n") })
+        } else if args[2..].iter().any(|a| a == "--upload-local") {
+            publish_local::publish(path, &args[2..])
         } else {
             let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
             packages::publish(path, &opt("--name"), &opt("--version"), &opt("--url"))

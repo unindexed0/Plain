@@ -934,6 +934,7 @@ use the package "colours".
 - `python3 tools/registry_catalog.py NEW_DIRECTORY` builds a portable
   [static starter-package catalog](registry/README.md#static-catalog). Its
   version pages have exact-version examples and links to the license texts.
+- Explicit local uploads use `plain publish FILE --name N --version V --upload-local LOOPBACK_INDEX_URL`; see [the local owner registry](registry/README.md#self-service-publication-to-the-local-owner-registry). The ordinary `--url` form still prints index JSON only.
 - Publishing is a change to the index: put the file online (for example in a Git repository, at an address with the version in it) and run `plain publish geometry.eng --name geometry --version 1.2.0 --url https://…/geometry.eng`, which prints the entry with its SHA-256 to add to the index.
 
 - The local test registry in `tools/registry_owners.py` can require operator-verified publisher identities,

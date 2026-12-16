@@ -253,6 +253,9 @@ def main(argv):
             if cmd == "search":
                 lines = packages.search(path, packages.download)
                 print("\n".join(lines) if lines else f'No packages match "{path}".')
+            elif "--upload-local" in argv[2:]:
+                from plainc.publish_local import publish
+                print(publish(path, argv[2:], compile_source))
             else:
                 opt = lambda k: argv[argv.index(k) + 1] if k in argv and argv.index(k) + 1 < len(argv) else ""
                 print(packages.publish(path, opt("--name"), opt("--version"), opt("--url")))
