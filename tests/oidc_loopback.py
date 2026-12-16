@@ -187,6 +187,15 @@ def run(exe, provider):
                         protected = get(s, base + "/private")
                         assert EXPECTED in protected.text, (protected.status_code, protected.headers.get("Location"), protected.text[:140])
                         assert get(s, base + "/admin").status_code == 403
+                        if os.getenv("PLAIN_TEST_OIDC_WS_DENIED") == "1":
+                            token = protected.headers["X-Plain-CSRF"]
+                            room = s.get(base + "/ws/updates", timeout=8, allow_redirects=False, headers={
+                                "Origin": base, "Connection": "Upgrade", "Upgrade": "websocket",
+                                "Sec-WebSocket-Version": "13",
+                                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+                                "Sec-WebSocket-Protocol": f"plain.live, plain.csrf.{token}",
+                            })
+                            assert room.status_code == 403 and room.json() == {"error": "Forbidden"}, room.status_code
                         before_signout = s.cookies.get("plain_id")
                         signed_in = get(s, base + "/sign-in")
                         out = s.post(base + "/tap/sign-out", timeout=8, allow_redirects=False,

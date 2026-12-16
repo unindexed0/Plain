@@ -857,6 +857,12 @@ class Interpreter:
             if a == "typed check":
                 from .typed_request import validate
                 return validate(self.ctx, *args[1], self.csrf())
+            if a in ("websocket room", "websocket denied"):
+                self.ctx["status"] = 403 if a == "websocket denied" else 426
+                self.ctx["json_reply"] = True
+                self.ctx["reply"].append('{"error":"Forbidden"}' if a == "websocket denied" else
+                                         '{"error":"WebSocket rooms need a native build"}')
+                return ""
             if a == "rest resource":
                 from .rest_api import resource
                 return resource(self.ctx, *args[1], self.csrf())

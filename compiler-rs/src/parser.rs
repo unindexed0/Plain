@@ -5743,6 +5743,21 @@ impl<'a> Parser<'a> {
             args.extend(columns.into_iter().map(|part| text(&part[0].value)));
             return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_index", args))))));
         }
+        if w(0, &["app"]) && w(1, &["opens"]) && w(2, &["websocket"]) {
+            if !matches!(n, 6|8) || toks[3].value!="room" || toks[4].value!="at" || k[5]!="STR"
+                || (n==8 && (toks[6].value!="for" || k[7]!="STR" || toks[7].value.is_empty()))
+            {
+                return self.err("Write it like: the app opens a WebSocket room at \"/ws/updates\".");
+            }
+            let path=&toks[5].value;
+            if path.len()>=192 || !path.strip_prefix("/ws/").is_some_and(|tail|tail.split('/').all(|part|
+                !part.is_empty() && part.bytes().all(|c|c.is_ascii_alphanumeric()||c==b'-'||c==b'_')))
+            {
+                return self.err("A WebSocket room needs a literal /ws/ address shorter than 192 characters.");
+            }
+            let role=if n==8 { toks[7].value.as_str() } else { "" };
+            return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_socket",vec![text(path),text(role)]))))));
+        }
         if n > 4 && w(0, &["app"]) && w(1, &["serves"]) && toks[4].value == "owned" {
             let help = "Write it like: the app serves \"/api/orders\" as owned \"orders\" keyed by \"code\" owned by \"courier\" editing \"status\".";
             let workspace = matches!(n,19|21) && [n-5,n-4,n-3].into_iter().zip(["in","workspace","field"])
@@ -6862,6 +6877,7 @@ impl<'a> Parser<'a> {
         let mut apis = Vec::new();
         let mut versions: Vec<(String, S)> = Vec::new();
         let mut index_nodes = Vec::<S>::new();
+        let mut sockets = Vec::new();
         for s in root {
             if let St::Eval(e) = &s.k {
                 if let Some(args) = app_marker(e, "app_api_version") {
@@ -6874,6 +6890,10 @@ impl<'a> Parser<'a> {
                 }
                 if app_marker(e, "app_only").is_some() {
                     onlys.push(s.clone());
+                    continue;
+                }
+                if app_marker(e, "app_socket").is_some() {
+                    sockets.push(s.clone());
                     continue;
                 }
                 if app_marker(e, "app_api").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_owned").is_some() || app_marker(e, "app_typed").is_some() {
@@ -6952,6 +6972,9 @@ impl<'a> Parser<'a> {
                 }
                 if app_marker(e, "app_only").is_some() {
                     return Err(fail("Who can open a screen or tap a button is said once for the whole app, outside screens, taps and commands: only someone signed in can open the \"Today\" screen.".into(), &st));
+                }
+                if app_marker(e, "app_socket").is_some() {
+                    return Err(fail("A WebSocket room is declared outside screens, taps and commands.".into(), &st));
                 }
                 if ["app_api", "app_rest", "app_owned", "app_api_version", "app_typed"].iter().any(|name| app_marker(e, name).is_some()) {
                     return Err(fail("An app API is declared outside screens, taps and commands.".into(), &st));
@@ -8093,6 +8116,46 @@ impl<'a> Parser<'a> {
                 path == prefix || path.starts_with(&child)
             }) {
                 return Err(fail(format!("The app has no endpoints for API version \"{version}\"."), source));
+            }
+        }
+        if !sockets.is_empty() {
+            if apis.iter().any(|s| matches!(&s.k, St::Eval(e) if app_marker(e, "app_owned").is_some())) {
+                return Err(fail("WebSocket rooms cannot share an app with owned or workspace record routes.".into(), &sockets[0]));
+            }
+            let mut paths: Vec<String> = out.iter().filter_map(|st| {
+                let St::Handler { cond, .. } = &st.k else { return None; };
+                let args = app_marker(cond, "web_is")?;
+                (text_value(&args[0])=="GET").then(||text_value(&args[1]))
+            }).collect();
+            for src in &sockets {
+                let St::Eval(e)=&src.k else { unreachable!() };
+                let args=app_marker(e,"app_socket").unwrap();
+                let path=text_value(&args[0]);
+                let role=text_value(&args[1]);
+                let wanted: Vec<_>=path.trim_matches('/').split('/').collect();
+                if paths.iter().any(|known| {
+                    let parts: Vec<_>=known.trim_matches('/').split('/').collect();
+                    parts.len()==wanted.len() && parts.iter().zip(&wanted).all(|(a,b)|
+                        a==b || (a.len()>2&&a.starts_with('{')&&a.ends_with('}')))
+                }) {
+                    return Err(fail(format!("The WebSocket address \"{path}\" already has a GET rule."),src));
+                }
+                paths.push(path.clone());
+                let accounts=&self.app.as_ref().unwrap().accounts;
+                if !role.is_empty()&&!accounts.as_ref().is_some_and(|roles|roles.contains(&role)) {
+                    return Err(fail(format!("The WebSocket role \"{role}\" is not declared by the app."),src));
+                }
+                let restricted=accounts.is_some();
+                let action=at(St::Eval(piece("websocket room",vec![text(&path),text(if restricted {"account"} else {"session"})])),src);
+                let mut ops=vec![action];
+                if restricted {
+                    let roles=if role.is_empty(){vec![]}else{vec![role]};
+                    let mut checked=self.account_refresh(src);
+                    checked.push(at(St::If { cond:allowed(self,&roles),then:body(ops),
+                        else_:RefCell::new(Some(vec![at(St::Eval(piece("websocket denied",vec![])),src)])) },src));
+                    ops=checked;
+                }
+                out.push(at(St::Handler{cond:builtin("web_is",vec![text("GET"),text(&path)]),body:RefCell::new(ops)},src));
             }
         }
         if apis.is_empty() {

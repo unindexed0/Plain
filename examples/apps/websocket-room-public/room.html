@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Plain WebSocket room</title>
+<h1>Live room</h1>
+<p id="status" role="status">Connecting</p>
+<form id="send">
+  <label>Message <input id="message" autocomplete="off" required></label>
+  <button id="submit" disabled>Send</button>
+</form>
+<ol id="messages" aria-live="polite"></ol>
+<script src="/room.js"></script>
+</html>

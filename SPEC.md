@@ -1430,6 +1430,13 @@ Files are kept in `.plain-uploads` in the program's working directory, under gen
 address works with the visitor cookie that uploaded it. A different cookie gets 404. Image replies have
 the detected MIME type, forbid MIME sniffing and are kept out of caches.
 
+#### Native loopback WebSocket rooms
+
+A native app may declare a fixed same-origin text room with
+the app opens a WebSocket room at "/ws/updates". Existing pages and SSE
+stay unchanged. See WEBSOCKET-PREVIEW.md for session proof, account role,
+queue limits, browser example and native-only scope.
+
 #### An app's JSON API
 
 ```text

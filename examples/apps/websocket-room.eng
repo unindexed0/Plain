@@ -1,0 +1,11 @@
+The app is called "Live room".
+The app keeps notices.
+On the "Home" screen
+  show a heading "Live room".
+  show a button "Mark".
+  say the notices.
+That's all.
+When someone taps "Mark", add "updated" to the notices.
+The app opens a WebSocket room at "/ws/updates".
+
+Serve the files in the folder "websocket-room-public".

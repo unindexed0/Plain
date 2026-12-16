@@ -1069,6 +1069,9 @@ static const char *content_type(const char *body) {
 }
 
 static const char api_json_type[] = "application/json; charset=utf-8";
+#define PL_WS_OIDC_CONFIGURED() ws_oidc_configured()
+static int ws_oidc_configured(void);
+#include "websocket_room.h"
 
 static void respond(void) {
     if (client < 0) return;
@@ -1309,6 +1312,7 @@ void pl_rules_lock(int32_t kind) {
         pthread_rwlock_wrlock(&rules_lock);
     } else pthread_rwlock_rdlock(&rules_lock);
     rq->lock = kind;
+    if (kind == 2) ws_revoke(0,1); /* refresh account authority before any shared write */
 }
 
 static void (*rules)(void);
@@ -1331,6 +1335,7 @@ static int may_read_metrics(void) {
 #define OIDC_CALLBACK "/__plain_oidc/callback"
 #define OIDC_SLOTS 512
 static const char *oidc_source, *oidc_role;
+static int ws_oidc_configured(void) { return oidc_source != NULL; }
 static int oidc_email_slot, oidc_role_slot;
 static pthread_mutex_t oidc_mu = PTHREAD_MUTEX_INITIALIZER;
 typedef struct {
@@ -1677,6 +1682,7 @@ static void *job_thread(void *arg) {
         pthread_mutex_unlock(&mu);
         if (stop) return NULL;
         pthread_rwlock_wrlock(&rules_lock);       /* a job runs alone, like a rule that changes what is shared */
+        ws_revoke(0,1);
         pthread_mutex_lock(&mu);
         stop = stopped;
         pthread_mutex_unlock(&mu);
@@ -1739,6 +1745,7 @@ void pl_web_serve(void (*the_rules)(void)) {
     accept_loop();
     for (size_t i = 0; i < workers; i++) pthread_join(threads[i], NULL);
     for (size_t i = 0; i < running; i++) pthread_join(scheduled[i], NULL);
+    ws_shutdown();
     pthread_mutex_lock(&mu);
     while (sending) pthread_cond_wait(&sent_cv, &mu);
     for (int i = 0; i < nwatchers; i++) close_connection(watchers[i].fd, watchers[i].ssl);
@@ -1883,6 +1890,7 @@ void pl_redirect(const char *where) { location = pl_strdup(where); status = 303;
 /* start a new visit (after signing in or out): the visitor's values move to a new cookie, so a cookie someone saw
    or set before is worth nothing */
 void pl_new_visit(void) {
+    ws_revoke(rq->visitor,0);
     long long id = 0;
     while (id <= 0) {
         pl_random_bytes(&id, sizeof id);
@@ -2672,6 +2680,8 @@ char *pl_app_piece(const char *kind, List *l) {
     buf_puts(&b, "");
     kind = nz(kind);
     if (!strcmp(kind, "typed check")) return typed_check(part(l, 0), part(l, 1));
+    if (!strcmp(kind, "websocket room")) return ws_open(part(l, 0), !strcmp(part(l, 1), "account"));
+    if (!strcmp(kind, "websocket denied")) return ws_error(403,"{\"error\":\"Forbidden\"}");
     if (!strcmp(kind, "rest resource")) return rest_resource((char*)part(l, 0), part(l, 1));
     if (!strcmp(kind, "rest denied")) { rest_reply(403,"{\"error\":\"Forbidden\"}");return pl_strdup(""); }
     if (!strcmp(kind, "api json")) {

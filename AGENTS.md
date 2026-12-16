@@ -63,6 +63,10 @@ A unique declaration currently requires exactly one automatically kept database 
 Treat an invalid write as a database error; don't use a precheck as a substitute for uniqueness.
 See [the orders app](examples/database_indexes/orders.eng) and SPEC 9.8.2.
 
+For an explicit native loopback live text room, see WEBSOCKET-PREVIEW.md.
+Do not describe it as a generic Plain callback, WSS, a public deployment
+transport, or a replacement for ordinary SSE.
+
 ## How to work
 
 1. Write the program.

@@ -145,6 +145,14 @@ def app_sentence(p, toks):
             p.err(how)
         return p.at(Eval(Builtin("app_index", [Text(toks[at + 2].value), Text("unique" if unique else ""),
                                                 *[Text(part[0].value) for part in columns]])))
+    if len(toks) >= 3 and is_word(toks[0], "app") and is_word(toks[1], "opens") and is_word(toks[2], "websocket"):
+        if (len(toks) not in (6, 8) or [t.value for t in toks[3:5]] != ["room", "at"] or k[5] != "STR"
+                or (len(toks) == 8 and (toks[6].value != "for" or k[7] != "STR" or not toks[7].value))):
+            p.err('Write it like: the app opens a WebSocket room at "/ws/updates".')
+        address = toks[5].value
+        if len(address) >= 192 or not re.fullmatch(r"/ws(?:/[a-zA-Z0-9_-]+)+", address):
+            p.err("A WebSocket room needs a literal /ws/ address shorter than 192 characters.")
+        return p.at(Eval(Builtin("app_socket", [Text(address), Text(toks[7].value if len(toks) == 8 else "")])))
     if len(toks) > 4 and [t.value for t in toks[:2]] == ["app", "serves"] and toks[4].value == "owned":
         help_text = ('Write it like: the app serves "/api/orders" as owned "orders" keyed by "code" '
                      'owned by "courier" editing "status".')
@@ -1070,7 +1078,7 @@ def lower(root, p):
             fail("Initialize at least one owned record before the app starts.", marker)
 
     # the app keeps shards: one list every visitor shares, empty at first
-    kept_root, stored, onlys, apis, index_nodes = [], {}, [], [], []
+    kept_root, stored, onlys, apis, index_nodes, sockets = [], {}, [], [], [], []
     versions = {}
     for s in root:
         if isinstance(s, Eval) and is_app_marker(s.expr, "app_api_version"):
@@ -1080,6 +1088,8 @@ def lower(root, p):
             versions[version] = s
         elif isinstance(s, Eval) and is_app_marker(s.expr, "app_only"):
             onlys.append(s)
+        elif isinstance(s, Eval) and is_app_marker(s.expr, "app_socket"):
+            sockets.append(s)
         elif isinstance(s, Eval) and (is_app_marker(s.expr, "app_api") or is_app_marker(s.expr, "app_rest") or is_app_marker(s.expr, "app_owned") or is_app_marker(s.expr, "app_typed")):
             apis.append(s)
         elif isinstance(s, Eval) and is_app_marker(s.expr, "app_index"):
@@ -1184,6 +1194,8 @@ def lower(root, p):
         return out
 
     for st in walk_stmts(root):
+        if isinstance(st, Eval) and is_app_marker(st.expr, "app_socket"):
+            fail("A WebSocket room is declared outside screens, taps and commands.", st)
         if isinstance(st, Eval) and is_app_marker(st.expr, "app_index"):
             fail("An app index is declared outside screens, taps and commands.", st)
         if isinstance(st, Eval) and any(is_app_marker(st.expr, marker)
@@ -1760,6 +1772,26 @@ def lower(root, p):
         prefix = f"/api/{version}"
         if not any(s.expr.args[0].value == prefix or s.expr.args[0].value.startswith(prefix + "/") for s in apis):
             fail(f'The app has no endpoints for API version "{version}".', src)
+    if sockets:
+        if any(s.expr.name == "app_owned" for s in apis):
+            fail("WebSocket rooms cannot share an app with owned or workspace record routes.", sockets[0])
+        from .values import path_match
+        paths = [s.cond.args[1].value for s in out if isinstance(s, Handler) and
+                 is_app_marker(s.cond, "web_is") and s.cond.args[0].value == "GET"]
+        for src in sockets:
+            address, role_name = src.expr.args
+            if any(path_match(path, address.value) is not None for path in paths):
+                fail(f'The WebSocket address "{address.value}" already has a GET rule.', src)
+            paths.append(address.value)
+            accounts = app["accounts"]
+            roles = [role_name.value] if role_name.value else []
+            if roles and (accounts is None or roles[0] not in accounts):
+                fail(f'The WebSocket role "{roles[0]}" is not declared by the app.', src)
+            body = [at(Eval(piece("websocket room", [address, Text("account" if accounts is not None else "session")])), src)]
+            if accounts is not None:
+                body = refresh(src) + [at(If(allowed(roles), body,
+                                     [at(Eval(piece("websocket denied", [])), src)]), src)]
+            out.append(at(Handler(Builtin("web_is", [Text("GET"), address]), body), src))
     if not apis:
         return out
 
