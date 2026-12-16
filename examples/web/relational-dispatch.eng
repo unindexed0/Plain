@@ -1,0 +1,26 @@
+Note: Explicit SQLite tables for courier-to-orders and order-to-collections relationships.
+Note: Schema installation is idempotent; this app owns its local database.
+
+run the query "CREATE TABLE IF NOT EXISTS couriers (id INTEGER PRIMARY KEY, name TEXT NOT NULL)" on "relational-dispatch.db".
+run the query "CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY, courier INTEGER NOT NULL REFERENCES couriers(id) ON DELETE RESTRICT)" on "relational-dispatch.db".
+run the query "CREATE TABLE IF NOT EXISTS collections (id INTEGER PRIMARY KEY, name TEXT NOT NULL)" on "relational-dispatch.db".
+run the query "CREATE TABLE IF NOT EXISTS memberships (order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE RESTRICT, collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE RESTRICT, PRIMARY KEY (order_id, collection_id))" on "relational-dispatch.db".
+run the query "CREATE INDEX IF NOT EXISTS orders_by_courier ON orders(courier)" on "relational-dispatch.db".
+run the query "CREATE INDEX IF NOT EXISTS memberships_by_collection ON memberships(collection_id)" on "relational-dispatch.db".
+run the query "CREATE TRIGGER IF NOT EXISTS orders_courier_insert AFTER INSERT ON orders WHEN NOT EXISTS (SELECT 1 FROM couriers WHERE id = NEW.courier) BEGIN SELECT RAISE(ABORT, 'missing couriers reference'); END" on "relational-dispatch.db".
+run the query "CREATE TRIGGER IF NOT EXISTS orders_courier_update AFTER UPDATE ON orders WHEN NOT EXISTS (SELECT 1 FROM couriers WHERE id = NEW.courier) BEGIN SELECT RAISE(ABORT, 'missing couriers reference'); END" on "relational-dispatch.db".
+run the query "CREATE TRIGGER IF NOT EXISTS couriers_restrict_delete AFTER DELETE ON couriers WHEN EXISTS (SELECT 1 FROM orders WHERE courier = OLD.id) BEGIN SELECT RAISE(ABORT, 'couriers record is still referenced'); END" on "relational-dispatch.db".
+run the query "CREATE TRIGGER IF NOT EXISTS couriers_restrict_update AFTER UPDATE ON couriers WHEN OLD.id <> NEW.id AND EXISTS (SELECT 1 FROM orders WHERE courier = OLD.id) BEGIN SELECT RAISE(ABORT, 'couriers record is still referenced'); END" on "relational-dispatch.db".
+run the query "CREATE TRIGGER IF NOT EXISTS memberships_order_id_insert AFTER INSERT ON memberships WHEN NOT EXISTS (SELECT 1 FROM orders WHERE id = NEW.order_id) BEGIN SELECT RAISE(ABORT, 'missing orders reference'); END" on "relational-dispatch.db".
+run the query "CREATE TRIGGER IF NOT EXISTS memberships_order_id_update AFTER UPDATE ON memberships WHEN NOT EXISTS (SELECT 1 FROM orders WHERE id = NEW.order_id) BEGIN SELECT RAISE(ABORT, 'missing orders reference'); END" on "relational-dispatch.db".
+run the query "CREATE TRIGGER IF NOT EXISTS orders_restrict_delete AFTER DELETE ON orders WHEN EXISTS (SELECT 1 FROM memberships WHERE order_id = OLD.id) BEGIN SELECT RAISE(ABORT, 'orders record is still referenced'); END" on "relational-dispatch.db".
+run the query "CREATE TRIGGER IF NOT EXISTS orders_restrict_update AFTER UPDATE ON orders WHEN OLD.id <> NEW.id AND EXISTS (SELECT 1 FROM memberships WHERE order_id = OLD.id) BEGIN SELECT RAISE(ABORT, 'orders record is still referenced'); END" on "relational-dispatch.db".
+run the query "CREATE TRIGGER IF NOT EXISTS memberships_collection_id_insert AFTER INSERT ON memberships WHEN NOT EXISTS (SELECT 1 FROM collections WHERE id = NEW.collection_id) BEGIN SELECT RAISE(ABORT, 'missing collections reference'); END" on "relational-dispatch.db".
+run the query "CREATE TRIGGER IF NOT EXISTS memberships_collection_id_update AFTER UPDATE ON memberships WHEN NOT EXISTS (SELECT 1 FROM collections WHERE id = NEW.collection_id) BEGIN SELECT RAISE(ABORT, 'missing collections reference'); END" on "relational-dispatch.db".
+run the query "CREATE TRIGGER IF NOT EXISTS collections_restrict_delete AFTER DELETE ON collections WHEN EXISTS (SELECT 1 FROM memberships WHERE collection_id = OLD.id) BEGIN SELECT RAISE(ABORT, 'collections record is still referenced'); END" on "relational-dispatch.db".
+run the query "CREATE TRIGGER IF NOT EXISTS collections_restrict_update AFTER UPDATE ON collections WHEN OLD.id <> NEW.id AND EXISTS (SELECT 1 FROM memberships WHERE collection_id = OLD.id) BEGIN SELECT RAISE(ABORT, 'collections record is still referenced'); END" on "relational-dispatch.db".
+
+when someone opens "/relationships"
+  run the query "SELECT o.id AS delivery, c.name AS courier, g.name AS collection FROM orders o JOIN couriers c ON c.id = o.courier JOIN memberships m ON m.order_id = o.id JOIN collections g ON g.id = m.collection_id ORDER BY o.id, g.id" on "relational-dispatch.db" and remember the rows as rows.
+  reply rows.
+that's all.

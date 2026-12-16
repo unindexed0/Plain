@@ -49,6 +49,11 @@ for different wire formats. Declare `the app documents API version "v1".` (once 
 for a version-specific document at `/api/v1/openapi.json`. Keep older paths and schemas intact
 when changing a newer version. This does not change REST methods or account checks.
 
+For explicit local SQLite relationships see
+[relational dispatch](examples/web/relational-dispatch.eng). Use a child key,
+a composite junction key and schema-level validation and delete-policy triggers.
+Do not rely on a separate `PRAGMA foreign_keys=ON` to enforce later raw queries.
+
 ## How to work
 
 1. Write the program.

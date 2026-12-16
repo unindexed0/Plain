@@ -1728,6 +1728,20 @@ Events cover authored queries on SQLite and PostgreSQL where supported, not gene
 persistence, migration, health or transaction housekeeping. Trace settings do not alter
 results, SQL, or when data commits. See `examples/slow_query.eng` for a local example.
 
+For SQLite relationships, make one-to-many links with a child key and many-to-many
+links with a junction table whose primary key is the pair of references. The
+[relational dispatch example](examples/web/relational-dispatch.eng) defines these
+tables and explicitly restricts deleting or changing a parent key while it is
+referenced. Unlink the child rows before deleting their parent.
+
+Plain's raw SQLite queries use a fresh connection for each statement. A separate
+`PRAGMA foreign_keys=ON` does not enable enforcement in later queries. On
+Plain-owned local SQLite schemas, pair the `REFERENCES` clauses with database
+triggers for child inserts/updates and the intended parent delete/update policy,
+as in the example. The triggers reject the whole offending statement; they do
+not automatically cascade. This is explicit SQL, not automatic relationships
+between Plain kinds, managed kept collections, or a change to PostgreSQL.
+
 #### 9.8.1 Redis
 
 ```text
