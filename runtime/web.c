@@ -137,6 +137,7 @@ typedef struct {
     int rule_line;
     int lock;                    /* what the rule may change (pl_rules_lock), or -1 before a rule matched */
     int stripe;                  /* the visitor's lock */
+    int fragment_page;
     int live;                    /* the rule changed what every visitor shares: tell the pages that are open */
     Buf req, page;
     size_t table_offset, table_count;
@@ -1124,9 +1125,137 @@ char *pl_link_stage(const char *token) {
     return pl_link_digest(token);
 }
 
+/* A stateless diff of the already-authorized normal screen. No separate rendering or data route. */
+static int fragment_hash(const char *text, size_t len, char out[65]) {
+    const char key[] = "plain-live-fragment-v1";
+    pl_hmac_sha256_hex(key, sizeof key - 1, text, len, out);
+    return 1;
+}
+
+static int fragment_token(const char *text) {
+    for (size_t i = 0; i < 64; i++) {
+        char c = text[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+    }
+    return 1;
+}
+
+static const char *fragment_response(const char *body, int *partial) {
+    if (!rq->fragment_page || strcmp(method, "GET") || status != 200 || file_body ||
+        page.n > 1024 * 1024 || strncmp(body, "<!DOCTYPE html>", 15)) return body;
+    const char start[] = "<div data-plain-fragment=\"";
+    const char end[] = "</div><!--plain-fragment-end-->";
+    struct Piece { char name[25], hash[65]; const char *value; size_t len; int changed; } pieces[8];
+    Buf shell = {0}, normalized = {0}, manifest = {0};
+    const char *cursor = body, *first;
+    size_t count = 0;
+    while ((first = strstr(cursor, start))) {
+        if (count == 8) return body;
+        const char *name = first + sizeof start - 1;
+        const char *name_end = strstr(name, "\">");
+        if (!name_end || name_end == name || name_end - name > 24 || *name < 'a' || *name > 'z') return body;
+        struct Piece *p = &pieces[count];
+        for (const char *c = name; c < name_end; c++)
+            if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-')) return body;
+        memcpy(p->name, name, (size_t)(name_end - name));
+        p->name[name_end - name] = 0;
+        for (size_t i = 0; i < count; i++) if (!strcmp(p->name, pieces[i].name)) return body;
+        p->value = name_end + 2;
+        const char *stop = strstr(p->value, end), *nested = strstr(p->value, start);
+        if (!stop || stop - p->value > 16384 || (nested && nested < stop)) return body;
+        p->len = (size_t)(stop - p->value);
+        fragment_hash(p->value, p->len, p->hash);
+        buf_put(&shell, cursor, (size_t)(p->value - cursor));
+        buf_puts(&shell, end);
+        cursor = stop + sizeof end - 1;
+        count++;
+    }
+    if (!count) return body;
+    buf_puts(&shell, cursor);
+    const char *body_tag = strstr(shell.p, "</head><body class=\"");
+    const char *live = body_tag ? strstr(body_tag, " data-live=\"") : NULL;
+    if (!live) return body;
+    live += strlen(" data-live=\"");
+    const char *last = live;
+    while (*last >= '0' && *last <= '9') last++;
+    if (*last != '"' || last == live || last - live >= 32) return body;
+    char version[32];
+    memcpy(version, live, (size_t)(last - live));
+    version[last - live] = 0;
+    memmove((char *)live, last, strlen(last) + 1);
+    char nonce_attr[64];
+    snprintf(nonce_attr, sizeof nonce_attr, " nonce=\"%s\"", rq->nonce);
+    const char *scan = shell.p, *match;
+    while ((match = strstr(scan, nonce_attr))) {
+        buf_put(&normalized, scan, (size_t)(match - scan));
+        buf_puts(&normalized, " nonce=\"\"");
+        scan = match + strlen(nonce_attr);
+    }
+    buf_puts(&normalized, scan);
+    char snapshot[65];
+    fragment_hash(normalized.p, normalized.n, snapshot);
+    buf_puts(&manifest, snapshot);
+    for (size_t i = 0; i < count; i++) {
+        buf_putc(&manifest, ';');
+        buf_puts(&manifest, pieces[i].name);
+        buf_putc(&manifest, '=');
+        buf_puts(&manifest, pieces[i].hash);
+    }
+    const char *seen = pl_request_header("X-Plain-Fragments");
+    int usable = strlen(seen) <= 800 && strlen(seen) >= 65 && !memcmp(seen, snapshot, 64);
+    if (usable) {
+        seen += 64;
+        for (size_t i = 0; i < count; i++) {
+            struct Piece *p = &pieces[i];
+            size_t size = strlen(p->name);
+            if (*seen != ';' || strncmp(seen + 1, p->name, size) || seen[size + 1] != '=') { usable = 0; break; }
+            seen += size + 2;
+            if (strlen(seen) < 64 || !fragment_token(seen)) { usable = 0; break; }
+            p->changed = memcmp(seen, p->hash, 64) != 0;
+            seen += 64;
+        }
+        if (*seen) usable = 0;
+    }
+    Buf response = {0};
+    if (usable) {
+        buf_puts(&response, "{\"version\":");
+        json_text(&response, version);
+        buf_puts(&response, ",\"manifest\":");
+        json_text(&response, manifest.p);
+        buf_puts(&response, ",\"changes\":[");
+        int sent = 0;
+        for (size_t i = 0; i < count; i++) if (pieces[i].changed) {
+            if (sent++) buf_putc(&response, ',');
+            struct Piece *p = &pieces[i];
+            char *value = pl_alloc_text(p->len + 1);
+            memcpy(value, p->value, p->len);
+            value[p->len] = 0;
+            buf_puts(&response, "{\"id\":");
+            json_text(&response, p->name);
+            buf_puts(&response, ",\"hash\":");
+            json_text(&response, p->hash);
+            buf_puts(&response, ",\"html\":");
+            json_text(&response, value);
+            buf_putc(&response, '}');
+        }
+        buf_puts(&response, "]}");
+        *partial = 1;
+        return response.p;
+    }
+    const char *footer = strstr(cursor, "</body>");
+    if (!footer) return body;
+    buf_put(&response, body, (size_t)(footer - body));
+    buf_puts(&response, "<template data-plain-manifest=\"");
+    buf_puts(&response, manifest.p);
+    buf_puts(&response, "\"></template>");
+    buf_puts(&response, footer);
+    return response.p;
+}
+
 static void respond(void) {
     if (client < 0) return;
-    const char *body = page.p ? page.p : "";
+    int partial = 0;
+    const char *body = fragment_response(page.p ? page.p : "", &partial);
     const char *reason = status == 200 ? "OK" : status == 201 ? "Created" : status == 202 ? "Accepted" : status == 204 ? "No Content" :
                          status == 303 ? "See Other" : status == 304 ? "Not Modified" : status == 404 ? "Not Found" :
                          status == 400 ? "Bad Request" : status == 403 ? "Forbidden" : status == 405 ? "Method Not Allowed" :
@@ -1166,7 +1295,7 @@ static void respond(void) {
     }
     if (status != 303) {
         buf_puts(&h, "Content-Type: ");
-        buf_puts(&h, forced_type ? forced_type : status != 500 ? content_type(body) : "text/plain; charset=utf-8");
+        buf_puts(&h, partial ? "application/vnd.plain.fragments+json" : forced_type ? forced_type : status != 500 ? content_type(body) : "text/plain; charset=utf-8");
         buf_puts(&h, "\r\n");
     }
     int no_body = status == 204 || status == 303 || status == 304;
@@ -2584,101 +2713,128 @@ static const char APP_JS[] =
     " pair[1].getAttribute(\"style\");\nbadge.textContent = pair[1].textContent;\nbadge.setAttribute(\"data-v\", pair[1]."
     "getAttribute(\"data-v\"));\nif (style === null) badge.removeAttribute(\"style\");\nelse badge.setAttribute(\"style\", "
     "style);\nmotion(badge, [{opacity: 0.55}, {opacity: 1}]);\n});\nif (page.body.dataset.live) document.body.dataset."
-    "live = page.body.dataset.live;\nreturn true;\n};\nvar show = function (html, url, how, focus, after) {\nhtml = htm"
-    "l.replace(/<noscript data-plain-records>([\\s\\S]*?)<\\/noscript>/g, function (_, rows) {\nreturn '<script type=\"a"
-    "pplication/x-plain-rows\">' + rows + '</' + 'script>';\n});\nvar page = new DOMParser().parseFromString(html, \"te"
-    "xt/html\"), main = page.querySelector(\"main\");\nif (!main || !page.querySelector(\"main > form\")) return false;\nv"
-    "ar same = url.split(\"#\")[0] == location.href.split(\"#\")[0];\nif (same && how != \"pop\" && updateBadges(page, mai"
-    "n)) {\nif (focus && document.activeElement == document.body) {\nvar retained = Array.from(document.querySelector"
-    "All(\"main button[formaction]\")).find(function (button) {\nreturn button.getAttribute(\"formaction\") == focus;\n})"
-    ";\nif (retained) retained.focus({preventScroll: true});\n}\nif (after) after();\nreturn true;\n}\nvar change = funct"
-    "ion () {\nif (how == \"push\" && !same) history.pushState({y: 0}, \"\", url);\nif (how != \"pop\" && same) history.rep"
-    "laceState(history.state, \"\", url);\ndocument.title = page.title;\ndocument.body.className = page.body.className;"
-    "\nif (page.body.dataset.live) document.body.dataset.live = page.body.dataset.live;\nvar styles = document.head.q"
-    "uerySelectorAll(\"style\"), sent = page.head.querySelectorAll(\"style\");\nfor (var i = 0; i < styles.length && i <"
-    " sent.length; i++) {\nif (styles[i].textContent != sent[i].textContent) styles[i].textContent = sent[i].textCon"
-    "tent;\n}\nvar focusedCard = same && how == \"live\" && reorderCard(document.activeElement);\nvar oldAnnouncement = "
-    "focusedCard && reorderBoard.announce.textContent;\nunmountComponents();\ndocument.querySelector(\"main\").replaceW"
-    "ith(document.adoptNode(main));\ntyped = false;\nvar nav = document.querySelector(\"nav.bar\"), next = page.querySe"
-    "lector(\"nav.bar\");\nif (nav && next) nav.replaceWith(document.adoptNode(next));\nelse if (nav) nav.remove();\nels"
-    "e if (next) document.body.insertBefore(document.adoptNode(next), main.nextSibling);\nstart();\nsetupReorder();\nm"
-    "ountComponents();\nlocalize();\nvar wrong = main.querySelector(\"[aria-invalid=true]\");\nif (wrong) {\nif (!wrong.c"
-    "losest(\"dialog\")) wrong.focus();\n} else if (!same) {\nvar h = main.querySelector(\"h1\") || main;\nh.tabIndex = -1"
-    ";\nh.focus({preventScroll: true});\n} else if (focusedCard && reorderBoard) {\nvar restored = reorderBoard.cards."
-    "find(function (card) { return card.key === focusedCard.key; });\nif (restored) restored.handle.focus({preventSc"
-    "roll: true});\nreorderBoard.announce.textContent = oldAnnouncement;\n} else if (focus) {\nvar again = main.queryS"
-    "elector('button[formaction=\"' + focus + '\"]');\nif (again) again.focus({preventScroll: true});\n}\nif (after) aft"
-    "er();\nif (how == \"pop\") window.scrollTo(0, (history.state && history.state.y) || 0);\nelse if (!same) window.sc"
-    "rollTo(0, 0);\n};\nif (document.startViewTransition && !same) document.startViewTransition(change);\nelse change("
-    ");\nreturn true;\n};\nvar go = function (url, how, form, button) {\nvar mine = ++turn, ask = {headers: {\"Accept\": "
-    "\"text/html\"}, credentials: \"same-origin\"};\nif (form) {\nask.method = \"POST\";\nvar data = new FormData(form);\nvar"
-    " token = data.get(\"_csrf\");\nif (token) ask.headers[\"X-Plain-CSRF\"] = token;\nif (form.enctype == \"multipart/for"
-    "m-data\") ask.body = data;\nelse {\nask.body = new URLSearchParams(data);\nask.headers[\"Content-Type\"] = \"applicat"
-    "ion/x-www-form-urlencoded\";\n}\n}\nif (how != \"pop\") keep();\nif (how != \"live\") loading(true);\ndocument.body.setA"
-    "ttribute(\"aria-busy\", \"true\");\nif (button) button.disabled = true;\nvar done = function () {\nif (mine != turn) "
-    "return false;\nloading(false);\ndocument.body.removeAttribute(\"aria-busy\");\nif (button) button.disabled = false;"
-    "\nreturn true;\n};\nfetch(url, ask).then(function (r) {\nreturn r.text().then(function (html) {\nif (!done()) retur"
-    "n;\nvar type = r.headers.get(\"Content-Type\") || \"\";\nif (r.ok && type.indexOf(\"text/html\") == 0 && show(html, r."
-    "url, how, button && button.getAttribute(\"formaction\"))) return;\nif (how == \"live\") return;\nif (!form) return l"
-    "ocation.assign(r.url);\nunmountComponents();\ndocument.open();\ndocument.write(html);\ndocument.close();\n});\n}).ca"
-    "tch(function () {\nif (!done() || how == \"live\") return;\nif (!form) return location.assign(url);\nform.action = "
-    "url;\nHTMLFormElement.prototype.submit.call(form);\n});\n};\ndocument.addEventListener(\"click\", function (e) {\nvar"
-    " a = e.target.closest && e.target.closest(\"a[href]\");\nif (!a || e.defaultPrevented || e.button || e.metaKey ||"
-    " e.ctrlKey || e.shiftKey || e.altKey) return;\nif (a.target || a.hasAttribute(\"download\") || !screen(a.href)) r"
-    "eturn;\nif (a.pathname == location.pathname && a.search == location.search && a.hash) return;\ne.preventDefault("
-    ");\ngo(a.href, \"push\");\n});\nfunction pickerDraft(picker, select) {\nvar original = select.querySelector(\"option["
-    "selected]\") || select.options[0];\nvar committed = picker.dataset.pickerCommitted ?? original.value;\npicker.tog"
-    "gleAttribute(\"data-picker-dirty\", select.value != committed);\n}\ndocument.addEventListener(\"change\", function ("
-    "event) {\nvar picker = event.target.closest && event.target.closest(\"[data-keyed-picker]\");\nif (picker && event"
-    ".target.matches(\"select\")) pickerDraft(picker, event.target);\n});\ndocument.addEventListener(\"click\", function "
-    "(event) {\nvar button = event.target.closest && event.target.closest(\"button[data-picker-save]\");\nif (!button |"
-    "| button.getAttribute(\"aria-disabled\") == \"true\") return;\nvar picker = button.closest(\"[data-keyed-picker]\");\n"
-    "if (!picker || !/^[a-z][a-z0-9-]{0,47}$/.test(picker.dataset.pickerEvent || \"\")) return;\nvar select = picker.q"
-    "uerySelector(\"select\"), out = picker.querySelector(\"output\");\nvar form = picker.closest(\"form\"), token = form "
-    "&& form.querySelector('input[name=\"_csrf\"]');\nif (!token || !select || !out) return;\nbutton.setAttribute(\"aria"
-    "-disabled\", \"true\");\nvar selected = select.value, key = picker.dataset.keyedPicker;\nvar display = picker.query"
-    "Selector(\"[data-picker-display]\");\nvar confirmed = display ? display.textContent : \"\";\nif (display) {\npicker.s"
-    "etAttribute(\"data-picker-pending\", \"\");\ndisplay.textContent = selected;\nout.textContent = \"Saving\\u2026\";\n}\nva"
-    "r data = new URLSearchParams({key: key, value: selected});\nvar restore = function (reason) {\nif (!picker.isCon"
-    "nected) return;\nif (display) {\ndisplay.textContent = confirmed;\nif (select.value == selected) select.value = c"
-    "onfirmed;\npickerDraft(picker, select);\n}\nout.textContent = reason;\n};\nfetch(\"/__plain_picker/\" + picker.datase"
-    "t.pickerEvent, {method: \"POST\", credentials: \"same-origin\", redirect: \"error\",\nheaders: {\"X-Plain-CSRF\": token"
-    ".value}, body: data}).then(async function (reply) {\nif (!picker.isConnected) return;\nif (!display) {\nif (reply"
-    ".ok) {\npicker.dataset.pickerCommitted = selected;\npickerDraft(picker, select);\nvar component = mounted.get(pic"
-    "ker);\nif (component) {\ntry { component.update(); } catch (error) { console.error(error); }\n}\n}\nout.textContent"
-    " = reply.ok ? \"Choice saved.\" : \"Choice not saved.\";\nreturn;\n}\nvar answer = (reply.headers.get(\"Content-Type\")"
-    " || \"\").startsWith(\"application/json\") ? await reply.json() : null;\nif (!picker.isConnected) return;\nvar valid"
-    " = answer && answer.reference === key && typeof answer.confirmed === \"string\" &&\nArray.from(select.options).so"
-    "me(function (option) { return option.value === answer.confirmed; });\nif (!reply.ok) {\nif (reply.status == 409 "
-    "&& valid) {\nconfirmed = answer.confirmed;\npicker.dataset.pickerCommitted = confirmed;\n}\nvar reason = answer &&"
-    " answer.reference === key && typeof answer.reason === \"string\" ? answer.reason.trim().slice(0, 240) : \"\";\nrest"
-    "ore(reason || \"Choice not saved.\");\nreturn;\n}\nif (!valid) {\nthrow new Error(\"Cannot reconcile picker.\");\n}\npic"
-    "ker.dataset.pickerCommitted = answer.confirmed;\ndisplay.textContent = answer.confirmed;\nif (select.value == se"
-    "lected) select.value = answer.confirmed;\npickerDraft(picker, select);\nout.textContent = \"Choice saved.\";\n}).ca"
-    "tch(function () {\nrestore(display ? \"Could not confirm the choice. Reload to check the server.\" : \"Choice not "
-    "saved.\");\n}).finally(function () {\nbutton.removeAttribute(\"aria-disabled\");\npicker.removeAttribute(\"data-picke"
-    "r-pending\");\n});\n});\nvar pressed = null;\ndocument.addEventListener(\"click\", function (e) {\npressed = e.target."
-    "closest && e.target.closest(\"button[type=submit]\");\n}, true);\ndocument.addEventListener(\"submit\", function (e)"
-    " {\nvar form = e.target, button = e.submitter || pressed;\nvar url = (button && button.getAttribute(\"formaction\""
-    ")) || form.getAttribute(\"action\");\nif (e.defaultPrevented || form.method != \"post\" || !url) return;\ne.preventD"
-    "efault();\nfor (var box of form.querySelectorAll(\"input[data-file-limit]\")) {\nvar file = box.files[0], allowed "
-    "= box.accept.split(\",\");\nbox.setCustomValidity(!file ? \"\" : file.size > +box.dataset.fileLimit ? \"The uploaded"
-    " file is too large.\" :\nallowed.some(function (ext) { return file.name.toLowerCase().endsWith(ext); }) ? \"\" :\n\""
-    "The uploaded file is not one of the allowed kinds.\");\nif (!box.reportValidity()) return;\n}\ngo(new URL(url, loc"
-    "ation.href).href, \"push\", form, button);\n});\ndocument.addEventListener(\"change\", function (e) {\nif (e.target.m"
-    "atches(\"input[data-file-limit]\")) e.target.setCustomValidity(\"\");\n});\nwindow.addEventListener(\"popstate\", func"
-    "tion () {\ngo(location.href, \"pop\");\n});\nif (!window.EventSource || !document.body.dataset.live) return;\nvar be"
-    "hind = false, typed = false;\nvar busy = function () {\nvar a = document.activeElement;\nreturn reorderDraft || r"
-    "eorderPending || typed || document.body.hasAttribute(\"aria-busy\") || document.querySelector(\"dialog[open], [da"
-    "ta-picker-dirty], [data-picker-pending]\") ||\n(a && a.closest && a.closest(\"[data-keyed-picker]\")) ||\n(a && a.c"
-    "losest && a.closest(\"main\") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));\n};\nvar catchUp = function () {\nif"
-    " (!behind || busy()) return;\nif (behind == document.body.dataset.live) { behind = false; return; }\nbehind = fa"
-    "lse;\ngo(location.href, \"live\");\n};\ndocument.addEventListener(\"input\", function (e) {\nif (e.target.closest && !"
-    "e.target.closest(\"[data-keyed-picker]\") &&\ne.target.closest(\"main form\") && e.target.type != \"search\") typed ="
-    " true;\n});\ndocument.addEventListener(\"submit\", function () { typed = false; }, true);\ndocument.addEventListene"
-    "r(\"focusout\", function () { setTimeout(catchUp, 0); });\ndocument.addEventListener(\"close\", function () { setTi"
-    "meout(catchUp, 0); }, true);\nnew EventSource(\"/events\").addEventListener(\"message\", function (e) {\nif (e.data "
-    "== document.body.dataset.live) return;\nbehind = e.data;\ncatchUp();\n});\n})();";
+    "live = page.body.dataset.live;\nreturn true;\n};\nvar manifestOn = function (page) { return page.querySelector(\"t"
+    "emplate[data-plain-manifest]\"); };\nvar storeManifest = function (value) {\nvar node = manifestOn(document);\nif "
+    "(!value) { if (node) node.remove(); return; }\nif (!node) node = document.body.appendChild(document.createEleme"
+    "nt(\"template\"));\nnode.dataset.plainManifest = value;\n};\nvar show = function (html, url, how, focus, after) {\nh"
+    "tml = html.replace(/<noscript data-plain-records>([\\s\\S]*?)<\\/noscript>/g, function (_, rows) {\nreturn '<scrip"
+    "t type=\"application/x-plain-rows\">' + rows + '</' + 'script>';\n});\nvar page = new DOMParser().parseFromString("
+    "html, \"text/html\"), main = page.querySelector(\"main\");\nif (!main || !page.querySelector(\"main > form\")) return"
+    " false;\nvar same = url.split(\"#\")[0] == location.href.split(\"#\")[0];\nvar received = manifestOn(page);\nif (same"
+    " && how != \"pop\" && updateBadges(page, main)) {\nstoreManifest(received && received.dataset.plainManifest);\nif "
+    "(focus && document.activeElement == document.body) {\nvar retained = Array.from(document.querySelectorAll(\"main"
+    " button[formaction]\")).find(function (button) {\nreturn button.getAttribute(\"formaction\") == focus;\n});\nif (ret"
+    "ained) retained.focus({preventScroll: true});\n}\nif (after) after();\nreturn true;\n}\nvar change = function () {\n"
+    "if (how == \"push\" && !same) history.pushState({y: 0}, \"\", url);\nif (how != \"pop\" && same) history.replaceState"
+    "(history.state, \"\", url);\ndocument.title = page.title;\ndocument.body.className = page.body.className;\nif (page"
+    ".body.dataset.live) document.body.dataset.live = page.body.dataset.live;\nvar styles = document.head.querySelec"
+    "torAll(\"style\"), sent = page.head.querySelectorAll(\"style\");\nfor (var i = 0; i < styles.length && i < sent.len"
+    "gth; i++) {\nif (styles[i].textContent != sent[i].textContent) styles[i].textContent = sent[i].textContent;\n}\nv"
+    "ar focusedCard = same && how == \"live\" && reorderCard(document.activeElement);\nvar oldAnnouncement = focusedCa"
+    "rd && reorderBoard.announce.textContent;\nunmountComponents();\ndocument.querySelector(\"main\").replaceWith(docum"
+    "ent.adoptNode(main));\nstoreManifest(received && received.dataset.plainManifest);\ntyped = false;\nvar nav = docu"
+    "ment.querySelector(\"nav.bar\"), next = page.querySelector(\"nav.bar\");\nif (nav && next) nav.replaceWith(document"
+    ".adoptNode(next));\nelse if (nav) nav.remove();\nelse if (next) document.body.insertBefore(document.adoptNode(ne"
+    "xt), main.nextSibling);\nstart();\nsetupReorder();\nmountComponents();\nlocalize();\nvar wrong = main.querySelector"
+    "(\"[aria-invalid=true]\");\nif (wrong) {\nif (!wrong.closest(\"dialog\")) wrong.focus();\n} else if (!same) {\nvar h ="
+    " main.querySelector(\"h1\") || main;\nh.tabIndex = -1;\nh.focus({preventScroll: true});\n} else if (focusedCard && "
+    "reorderBoard) {\nvar restored = reorderBoard.cards.find(function (card) { return card.key === focusedCard.key; "
+    "});\nif (restored) restored.handle.focus({preventScroll: true});\nreorderBoard.announce.textContent = oldAnnounc"
+    "ement;\n} else if (focus) {\nvar again = main.querySelector('button[formaction=\"' + focus + '\"]');\nif (again) ag"
+    "ain.focus({preventScroll: true});\n}\nif (after) after();\nif (how == \"pop\") window.scrollTo(0, (history.state &&"
+    " history.state.y) || 0);\nelse if (!same) window.scrollTo(0, 0);\n};\nif (document.startViewTransition && !same) "
+    "document.startViewTransition(change);\nelse change();\nreturn true;\n};\nvar go = function (url, how, form, button"
+    ") {\nvar mine = ++turn, ask = {headers: {\"Accept\": \"text/html\"}, credentials: \"same-origin\"};\nif (form) {\nask.m"
+    "ethod = \"POST\";\nvar data = new FormData(form);\nvar token = data.get(\"_csrf\");\nif (token) ask.headers[\"X-Plain-"
+    "CSRF\"] = token;\nif (form.enctype == \"multipart/form-data\") ask.body = data;\nelse {\nask.body = new URLSearchPar"
+    "ams(data);\nask.headers[\"Content-Type\"] = \"application/x-www-form-urlencoded\";\n}\n}\nif (how != \"pop\") keep();\nif"
+    " (how != \"live\") loading(true);\ndocument.body.setAttribute(\"aria-busy\", \"true\");\nif (button) button.disabled ="
+    " true;\nvar done = function () {\nif (mine != turn) return false;\nloading(false);\ndocument.body.removeAttribute("
+    "\"aria-busy\");\nif (button) button.disabled = false;\nreturn true;\n};\nfetch(url, ask).then(function (r) {\nreturn "
+    "r.text().then(function (html) {\nif (!done()) return;\nvar type = r.headers.get(\"Content-Type\") || \"\";\nif (r.ok "
+    "&& type.indexOf(\"text/html\") == 0 && show(html, r.url, how, button && button.getAttribute(\"formaction\"))) retu"
+    "rn;\nif (how == \"live\") return;\nif (!form) return location.assign(r.url);\nunmountComponents();\ndocument.open();"
+    "\ndocument.write(html);\ndocument.close();\n});\n}).catch(function () {\nif (!done() || how == \"live\") return;\nif ("
+    "!form) return location.assign(url);\nform.action = url;\nHTMLFormElement.prototype.submit.call(form);\n});\n};\ndoc"
+    "ument.addEventListener(\"click\", function (e) {\nvar a = e.target.closest && e.target.closest(\"a[href]\");\nif (!a"
+    " || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;\nif (a.target |"
+    "| a.hasAttribute(\"download\") || !screen(a.href)) return;\nif (a.pathname == location.pathname && a.search == lo"
+    "cation.search && a.hash) return;\ne.preventDefault();\ngo(a.href, \"push\");\n});\nfunction pickerDraft(picker, sele"
+    "ct) {\nvar original = select.querySelector(\"option[selected]\") || select.options[0];\nvar committed = picker.dat"
+    "aset.pickerCommitted ?? original.value;\npicker.toggleAttribute(\"data-picker-dirty\", select.value != committed)"
+    ";\n}\ndocument.addEventListener(\"change\", function (event) {\nvar picker = event.target.closest && event.target.c"
+    "losest(\"[data-keyed-picker]\");\nif (picker && event.target.matches(\"select\")) pickerDraft(picker, event.target)"
+    ";\n});\ndocument.addEventListener(\"click\", function (event) {\nvar button = event.target.closest && event.target."
+    "closest(\"button[data-picker-save]\");\nif (!button || button.getAttribute(\"aria-disabled\") == \"true\") return;\nva"
+    "r picker = button.closest(\"[data-keyed-picker]\");\nif (!picker || !/^[a-z][a-z0-9-]{0,47}$/.test(picker.dataset"
+    ".pickerEvent || \"\")) return;\nvar select = picker.querySelector(\"select\"), out = picker.querySelector(\"output\")"
+    ";\nvar form = picker.closest(\"form\"), token = form && form.querySelector('input[name=\"_csrf\"]');\nif (!token || "
+    "!select || !out) return;\nbutton.setAttribute(\"aria-disabled\", \"true\");\nvar selected = select.value, key = pick"
+    "er.dataset.keyedPicker;\nvar display = picker.querySelector(\"[data-picker-display]\");\nvar confirmed = display ?"
+    " display.textContent : \"\";\nif (display) {\npicker.setAttribute(\"data-picker-pending\", \"\");\ndisplay.textContent "
+    "= selected;\nout.textContent = \"Saving\\u2026\";\n}\nvar data = new URLSearchParams({key: key, value: selected});\nv"
+    "ar restore = function (reason) {\nif (!picker.isConnected) return;\nif (display) {\ndisplay.textContent = confirm"
+    "ed;\nif (select.value == selected) select.value = confirmed;\npickerDraft(picker, select);\n}\nout.textContent = r"
+    "eason;\n};\nfetch(\"/__plain_picker/\" + picker.dataset.pickerEvent, {method: \"POST\", credentials: \"same-origin\", "
+    "redirect: \"error\",\nheaders: {\"X-Plain-CSRF\": token.value}, body: data}).then(async function (reply) {\nif (!pic"
+    "ker.isConnected) return;\nif (!display) {\nif (reply.ok) {\npicker.dataset.pickerCommitted = selected;\npickerDraf"
+    "t(picker, select);\nvar component = mounted.get(picker);\nif (component) {\ntry { component.update(); } catch (er"
+    "ror) { console.error(error); }\n}\n}\nout.textContent = reply.ok ? \"Choice saved.\" : \"Choice not saved.\";\nreturn;"
+    "\n}\nvar answer = (reply.headers.get(\"Content-Type\") || \"\").startsWith(\"application/json\") ? await reply.json() "
+    ": null;\nif (!picker.isConnected) return;\nvar valid = answer && answer.reference === key && typeof answer.confi"
+    "rmed === \"string\" &&\nArray.from(select.options).some(function (option) { return option.value === answer.confir"
+    "med; });\nif (!reply.ok) {\nif (reply.status == 409 && valid) {\nconfirmed = answer.confirmed;\npicker.dataset.pic"
+    "kerCommitted = confirmed;\n}\nvar reason = answer && answer.reference === key && typeof answer.reason === \"strin"
+    "g\" ? answer.reason.trim().slice(0, 240) : \"\";\nrestore(reason || \"Choice not saved.\");\nreturn;\n}\nif (!valid) {\n"
+    "throw new Error(\"Cannot reconcile picker.\");\n}\npicker.dataset.pickerCommitted = answer.confirmed;\ndisplay.text"
+    "Content = answer.confirmed;\nif (select.value == selected) select.value = answer.confirmed;\npickerDraft(picker,"
+    " select);\nout.textContent = \"Choice saved.\";\n}).catch(function () {\nrestore(display ? \"Could not confirm the c"
+    "hoice. Reload to check the server.\" : \"Choice not saved.\");\n}).finally(function () {\nbutton.removeAttribute(\"a"
+    "ria-disabled\");\npicker.removeAttribute(\"data-picker-pending\");\n});\n});\nvar pressed = null;\ndocument.addEventLi"
+    "stener(\"click\", function (e) {\npressed = e.target.closest && e.target.closest(\"button[type=submit]\");\n}, true)"
+    ";\ndocument.addEventListener(\"submit\", function (e) {\nvar form = e.target, button = e.submitter || pressed;\nvar"
+    " url = (button && button.getAttribute(\"formaction\")) || form.getAttribute(\"action\");\nif (e.defaultPrevented ||"
+    " form.method != \"post\" || !url) return;\ne.preventDefault();\nfor (var box of form.querySelectorAll(\"input[data-"
+    "file-limit]\")) {\nvar file = box.files[0], allowed = box.accept.split(\",\");\nbox.setCustomValidity(!file ? \"\" : "
+    "file.size > +box.dataset.fileLimit ? \"The uploaded file is too large.\" :\nallowed.some(function (ext) { return "
+    "file.name.toLowerCase().endsWith(ext); }) ? \"\" :\n\"The uploaded file is not one of the allowed kinds.\");\nif (!b"
+    "ox.reportValidity()) return;\n}\ngo(new URL(url, location.href).href, \"push\", form, button);\n});\ndocument.addEve"
+    "ntListener(\"change\", function (e) {\nif (e.target.matches(\"input[data-file-limit]\")) e.target.setCustomValidity"
+    "(\"\");\n});\nwindow.addEventListener(\"popstate\", function () {\ngo(location.href, \"pop\");\n});\nif (!window.EventSou"
+    "rce || !document.body.dataset.live) return;\nvar behind = false, typed = false;\nvar busy = function () {\nvar a "
+    "= document.activeElement;\nreturn reorderDraft || reorderPending || typed || document.body.hasAttribute(\"aria-b"
+    "usy\") || document.querySelector(\"dialog[open], [data-picker-dirty], [data-picker-pending]\") ||\n(a && a.closest"
+    " && a.closest(\"[data-keyed-picker]\")) ||\n(a && a.closest && a.closest(\"main\") && /^(INPUT|TEXTAREA|SELECT)$/.t"
+    "est(a.tagName));\n};\nvar pending = false, fullNeeded = false;\nvar validateManifest = function (s) {\nreturn type"
+    "of s == \"string\" && s.length <= 800 &&\n/^[a-f0-9]{64}(;[a-z][a-z0-9-]{0,23}=[a-f0-9]{64}){1,8}$/.test(s);\n};\nv"
+    "ar applyFragments = function (payload, original) {\nif (!payload || !/^\\d{1,31}$/.test(payload.version) || !val"
+    "idateManifest(payload.manifest) ||\n!Array.isArray(payload.changes)) return false;\nvar old = original.split(\";\""
+    "), next = payload.manifest.split(\";\");\nif (old.length != next.length || old[0] !== next[0]) return false;\nvar "
+    "commit = [], k = 0;\nfor (var i = 1; i < old.length; i++) {\nvar entry = next[i].split(\"=\"), id = entry[0];\nif ("
+    "!old[i].startsWith(id + \"=\")) return false;\nvar host = document.querySelectorAll('main [data-plain-fragment=\"'"
+    " + id + '\"]');\nif (host.length !== 1) return false;\nif (old[i] === next[i]) continue;\nvar change = payload.cha"
+    "nges[k++];\nif (!change || change.id !== id || change.hash !== entry[1] ||\ntypeof change.html !== \"string\" || c"
+    "hange.html.length > 16384) return false;\nvar part = document.createElement(\"template\");\npart.innerHTML = chang"
+    "e.html;\nif (part.content.querySelector(\"script, form, input, select, button, textarea, iframe, a, template, [t"
+    "abindex]\")) return false;\ncommit.push([host[0], part.content]);\n}\nif (k !== payload.changes.length) return fal"
+    "se;\nvar x = window.scrollX, y = window.scrollY;\ncommit.forEach(function (item) { item[0].replaceChildren(item["
+    "1]); });\nlocalize();\nif (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);\nstoreManifest(pa"
+    "yload.manifest);\ndocument.body.dataset.live = payload.version;\nreturn true;\n};\nvar catchUp = function () {\nif "
+    "(!behind || pending) return;\nif (behind === document.body.dataset.live) { behind = false; fullNeeded = false; "
+    "return; }\nvar marker = manifestOn(document), manifest = marker && marker.dataset.plainManifest;\nif (!fullNeede"
+    "d && validateManifest(manifest) && !document.body.hasAttribute(\"aria-busy\")) {\npending = true;\nvar seen = behi"
+    "nd, mine = turn;\nfetch(location.href, {credentials: \"same-origin\", headers: {\"X-Plain-Fragments\": manifest}})."
+    "then(function (r) {\nif (!r.ok || r.redirected || (r.headers.get(\"Content-Type\") || \"\") !== \"application/vnd.pl"
+    "ain.fragments+json\")\nreturn null;\nreturn r.json();\n}).then(function (data) {\nif (mine !== turn) return;\nif (da"
+    "ta && applyFragments(data, manifest)) {\nif (behind === seen || behind === data.version) behind = false;\n} else"
+    " fullNeeded = true;\n}).catch(function () { if (mine === turn) fullNeeded = true; }).finally(function () {\npend"
+    "ing = false;\nif (mine === turn) catchUp();\n});\nreturn;\n}\nif (busy()) return;\nbehind = false;\nfullNeeded = fals"
+    "e;\ngo(location.href, \"live\");\n};\ndocument.addEventListener(\"input\", function (e) {\nif (e.target.closest && !e."
+    "target.closest(\"[data-keyed-picker]\") &&\ne.target.closest(\"main form\") && e.target.type != \"search\") typed = t"
+    "rue;\n});\ndocument.addEventListener(\"submit\", function () { typed = false; }, true);\ndocument.addEventListener("
+    "\"focusout\", function () { setTimeout(catchUp, 0); });\ndocument.addEventListener(\"close\", function () { setTime"
+    "out(catchUp, 0); }, true);\nnew EventSource(\"/events\").addEventListener(\"message\", function (e) {\nif (e.data =="
+    " document.body.dataset.live) return;\nbehind = e.data;\ncatchUp();\n});\n})();";
 
 static const char ICONS[] =
     "activity\t<path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l"
@@ -3211,6 +3367,13 @@ char *pl_app_piece(const char *kind, List *l) {
         buf_puts(&b, "\" data-file-limit=\"");
         put_html(&b, part(l, 2));
         buf_puts(&b, "\">");
+    } else if (!strcmp(kind, "fragment start")) {
+        rq->fragment_page = 1;
+        buf_puts(&b, "<div data-plain-fragment=\"");
+        put_html(&b, part(l, 0));
+        buf_puts(&b, "\">");
+    } else if (!strcmp(kind, "fragment end")) {
+        buf_puts(&b, "</div><!--plain-fragment-end-->");
     } else if (!strcmp(kind, "page end")) {
         int64_t n = atoll(part(l, 1)), icons = l->len == 3 + 3 * n;     /* when a screen has an icon */
         buf_puts(&b, "</form></main>");

@@ -363,6 +363,11 @@ def app_sentence(p, toks):
         if k[4] != "COMMA":
             p.err('Write it like: when someone taps "Save", go to the "Dashboard" screen.')
         return p.at(Handler(cond, [p.sentence(strip_commas(toks[5:]))]))
+    if len(toks) >= 4 and is_word(toks[0], "in") and is_word(toks[1], "live") and is_word(toks[2], "fragment"):
+        message = 'Write it like: in live fragment "order-status". Use 1-24 lowercase letters, digits or hyphens, starting with a letter.'
+        if len(toks) != 4 or k[3] != "STR" or not re.fullmatch(r"[a-z][a-z0-9-]{0,23}", toks[3].value):
+            p.err(message)
+        return p.at(Handler(Builtin("app_layout", [Text("fragment"), Text(toks[3].value)])))
     layout = None
     if len(toks) >= 3 and is_word(toks[0], "side") and k[1] == "BY" and is_word(toks[2], "side"):
         layout, cut = "row", 3                                      # side by side
@@ -1750,6 +1755,15 @@ def lower(root, p):
                             "dialog": "A dialog is shown on a screen: put it"}.get(
                         kind, "Side by side and columns arrange the parts of a screen: put them")
                     fail(f'{what} in on the "..." screen.', s)
+                if kind == "fragment":
+                    if any(not isinstance(st, Print) and not (
+                            isinstance(st, Eval) and is_app_marker(st.expr, "app_show")
+                            and st.expr.args[0].value in ("heading", "stat", "badge")) for st in s.body):
+                        fail("A live fragment can contain only display text, headings, stats and badges.", s)
+                    out.append(at(Reply([piece("fragment start", list(s.cond.args[1:]))]), s))
+                    out += convert(s.body, where, screen)
+                    out.append(at(Reply([piece("fragment end", [])]), s))
+                    continue
                 if kind == "tab":
                     first, last = i == 0 or not is_tab(stmts[i - 1]), i + 1 == len(stmts) or not is_tab(stmts[i + 1])
                     if first:

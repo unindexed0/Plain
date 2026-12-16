@@ -824,6 +824,13 @@
     if (page.body.dataset.live) document.body.dataset.live = page.body.dataset.live;
     return true;
   };
+  var manifestOn = function (page) { return page.querySelector("template[data-plain-manifest]"); };
+  var storeManifest = function (value) {
+    var node = manifestOn(document);
+    if (!value) { if (node) node.remove(); return; }
+    if (!node) node = document.body.appendChild(document.createElement("template"));
+    node.dataset.plainManifest = value;
+  };
   var show = function (html, url, how, focus, after) {
     // DOMParser disables scripting. Keep authored table and roster fallback rows inert on soft navigation too.
     html = html.replace(/<noscript data-plain-records>([\s\S]*?)<\/noscript>/g, function (_, rows) {
@@ -832,7 +839,9 @@
     var page = new DOMParser().parseFromString(html, "text/html"), main = page.querySelector("main");
     if (!main || !page.querySelector("main > form")) return false;
     var same = url.split("#")[0] == location.href.split("#")[0];
+    var received = manifestOn(page);
     if (same && how != "pop" && updateBadges(page, main)) {
+      storeManifest(received && received.dataset.plainManifest);
       if (focus && document.activeElement == document.body) {
         var retained = Array.from(document.querySelectorAll("main button[formaction]")).find(function (button) {
           return button.getAttribute("formaction") == focus;
@@ -856,6 +865,7 @@
       var oldAnnouncement = focusedCard && reorderBoard.announce.textContent;
       unmountComponents();
       document.querySelector("main").replaceWith(document.adoptNode(main));
+      storeManifest(received && received.dataset.plainManifest);
       typed = false;
       var nav = document.querySelector("nav.bar"), next = page.querySelector("nav.bar");
       if (nav && next) nav.replaceWith(document.adoptNode(next));
@@ -1052,10 +1062,65 @@
       (a && a.closest && a.closest("[data-keyed-picker]")) ||
       (a && a.closest && a.closest("main") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
   };
+  var pending = false, fullNeeded = false;
+  var validateManifest = function (s) {
+    return typeof s == "string" && s.length <= 800 &&
+      /^[a-f0-9]{64}(;[a-z][a-z0-9-]{0,23}=[a-f0-9]{64}){1,8}$/.test(s);
+  };
+  var applyFragments = function (payload, original) {
+    if (!payload || !/^\d{1,31}$/.test(payload.version) || !validateManifest(payload.manifest) ||
+        !Array.isArray(payload.changes)) return false;
+    var old = original.split(";"), next = payload.manifest.split(";");
+    if (old.length != next.length || old[0] !== next[0]) return false;
+    var commit = [], k = 0;
+    for (var i = 1; i < old.length; i++) {
+      var entry = next[i].split("="), id = entry[0];
+      if (!old[i].startsWith(id + "=")) return false;
+      var host = document.querySelectorAll('main [data-plain-fragment="' + id + '"]');
+      if (host.length !== 1) return false;
+      if (old[i] === next[i]) continue;
+      var change = payload.changes[k++];
+      if (!change || change.id !== id || change.hash !== entry[1] ||
+          typeof change.html !== "string" || change.html.length > 16384) return false;
+      var part = document.createElement("template");
+      part.innerHTML = change.html;
+      if (part.content.querySelector("script, form, input, select, button, textarea, iframe, a, template, [tabindex]")) return false;
+      commit.push([host[0], part.content]);
+    }
+    if (k !== payload.changes.length) return false;
+    var x = window.scrollX, y = window.scrollY;
+    commit.forEach(function (item) { item[0].replaceChildren(item[1]); });
+    localize();
+    if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
+    storeManifest(payload.manifest);
+    document.body.dataset.live = payload.version;
+    return true;
+  };
   var catchUp = function () {
-    if (!behind || busy()) return;
-    if (behind == document.body.dataset.live) { behind = false; return; }
+    if (!behind || pending) return;
+    if (behind === document.body.dataset.live) { behind = false; fullNeeded = false; return; }
+    var marker = manifestOn(document), manifest = marker && marker.dataset.plainManifest;
+    if (!fullNeeded && validateManifest(manifest) && !document.body.hasAttribute("aria-busy")) {
+      pending = true;
+      var seen = behind, mine = turn;
+      fetch(location.href, {credentials: "same-origin", headers: {"X-Plain-Fragments": manifest}}).then(function (r) {
+        if (!r.ok || r.redirected || (r.headers.get("Content-Type") || "") !== "application/vnd.plain.fragments+json")
+          return null;
+        return r.json();
+      }).then(function (data) {
+        if (mine !== turn) return;
+        if (data && applyFragments(data, manifest)) {
+          if (behind === seen || behind === data.version) behind = false;
+        } else fullNeeded = true;
+      }).catch(function () { if (mine === turn) fullNeeded = true; }).finally(function () {
+        pending = false;
+        if (mine === turn) catchUp();
+      });
+      return;
+    }
+    if (busy()) return;
     behind = false;
+    fullNeeded = false;
     go(location.href, "live");
   };
   document.addEventListener("input", function (e) {

@@ -1267,6 +1267,11 @@ Screens and taps:
     Downloaded data, external API credentials and sessions in other applications are outside this operation.
 - Screens change without loading: a link to another screen or a tap asks the program for the next screen in the background, and only the screen changes, with a short fade (none when the visitor's system asks for less motion). A thin bar at the top shows while it takes longer than a moment, and the button can't be pressed twice. The address, Back and Forward work as with pages; on a new screen the focus goes to its heading (screen readers say it), after a tap to the same screen it stays where it was, and a box the program found wrong gets it. A file, an error or a lost connection is loaded the ordinary way, and without JavaScript every screen is an ordinary page.
 - Live screens: an open screen comes again by itself when what every visitor shares changes: another visitor's tap that changes it (`the app keeps …`, names outside the screens), or work on a schedule (9.7.5). Nothing is written for it. The page listens at `/events` (server-sent events; a word every 20 seconds keeps the connection open through proxies) and each page carries how many such changes it has seen, so a page that is already new is left alone, and the visitor who tapped gets the new screen once. Not while someone types in a box, has a box or choice focused, or has a dialog open: the screen comes when they are done, and what they typed is kept. Without JavaScript or `EventSource` the screen is new at the next tap or link. Changes to a visitor's own values (`their …`) come with their own taps.
+- Put display-only content inside `in live fragment "order-status" ... that's all`. Opted-in screens
+  receive only changed fragment markup after a live event when the surrounding screen matches.
+  Fragment names must be stable and unique on the screen. Keep inputs and other interactive controls
+  outside these fragments so they are not replaced. A changed or unrecognized surrounding screen
+  uses the ordinary full refresh. See [live fragments](LIVE-FRAGMENTS.md).
 
 Parts of a screen (`show a …`); each text may be joined with `and then` from any values:
 

@@ -1,0 +1,31 @@
+Note: local two-browser order status demo.
+the app is called "Orders Live".
+the app keeps orders.
+a delivery has a reference and parcels (number).
+set the dispatch phase to "Packed".
+set the packing station to "North".
+set the board title to "Orders".
+for every n from 1 to 45, add a new delivery with reference ("Order" and then n) and parcels n to the orders.
+
+on the "Board" screen
+  show a heading the board title.
+  show a table of the orders with the columns reference and parcels.
+  in live fragment "order-status"
+    show a stat "Current order" with the dispatch phase.
+  that's all.
+  in live fragment "packing-station"
+    show a stat "Station" with the packing station.
+  that's all.
+  show a button "Advance order".
+  show a button "Rename board".
+that's all.
+
+when someone taps "Advance order"
+  if the dispatch phase is "Packed", set the dispatch phase to "Shipped".
+  otherwise, set the dispatch phase to "Packed".
+that's all.
+
+when someone taps "Rename board"
+  if the board title is "Orders", set the board title to "Dispatch board".
+  otherwise, set the board title to "Orders".
+that's all.

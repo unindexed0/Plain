@@ -6092,6 +6092,16 @@ impl<'a> Parser<'a> {
             let cond = builtin("app_tap", vec![text(&toks[3].value)]);
             return header(self, cond, 4, "Write it like: when someone taps \"Save\", go to the \"Dashboard\" screen.");
         }
+        if n >= 4 && w(0, &["in"]) && w(1, &["live"]) && w(2, &["fragment"]) {
+            let message = "Write it like: in live fragment \"order-status\". Use 1-24 lowercase letters, digits or hyphens, starting with a letter.";
+            let name = toks[3].value.as_bytes();
+            if n != 4 || k[3] != "STR" || name.is_empty() || name.len() > 24 ||
+                !name[0].is_ascii_lowercase() || !name.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-') {
+                return self.err(message);
+            }
+            let cond = builtin("app_layout", vec![text("fragment"), text(&toks[3].value)]);
+            return header(self, cond, 4, message);
+        }
         let mut layout = None;
         if n >= 3 && w(0, &["side"]) && k[1] == "BY" && w(2, &["side"]) {
             layout = Some("row".to_string()); // side by side
@@ -7719,6 +7729,15 @@ impl<'a> Parser<'a> {
                         }
                         let reply = |kind: &str, parts: Vec<E>| at(St::Reply { parts: vec![piece(kind, parts)], buttons: vec![] }, &s);
                         let b = body.borrow().clone();
+                        if kind == "fragment" && b.iter().any(|st| match &st.k {
+                            St::Print(_) => false,
+                            St::Eval(e) => !app_marker(e, "app_show").is_some_and(|parts| {
+                                matches!(text_value(&parts[0]).as_str(), "heading" | "stat" | "badge")
+                            }),
+                            _ => true,
+                        }) {
+                            return Err(fail("A live fragment can contain only display text, headings, stats and badges.".into(), &s));
+                        }
                         if kind == "tab" {
                             let first = i == 0 || !is_tab(&all[i - 1]);
                             let last = i + 1 == all.len() || !is_tab(&all[i + 1]);
@@ -7755,6 +7774,7 @@ impl<'a> Parser<'a> {
                         }
                         let (start, end, parts) = match kind.as_str() {
                             "fold" => ("fold start", "fold end", args[1..].to_vec()),
+                            "fragment" => ("fragment start", "fragment end", args[1..].to_vec()),
                             "dialog" => ("dialog start", "dialog end", args[1..].to_vec()),
                             _ => ("group start", "group end", vec![args[0].clone()]),
                         };

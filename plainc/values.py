@@ -1773,6 +1773,10 @@ def app_piece(kind, parts, csrf="", nonce="", visitor_zone=False):
         accept = ",".join("." + ext for ext in allowed.split(","))
         return (f'<label for="{e(name)}">{e(label)}</label><input type="file" id="{e(name)}" name="{e(name)}" '
                 f'accept="{e(accept)}" data-file-limit="{e(limit)}">')
+    if kind == "fragment start":
+        return f'<div data-plain-fragment="{e(parts[0])}">'
+    if kind == "fragment end":
+        return "</div><!--plain-fragment-end-->"
     if kind == "page end":
         here, n = parts[0], int(parts[1])
         icons = parts[2 + 2 * n:2 + 3 * n] if len(parts) == 3 + 3 * n else [""] * n     # when a screen has an icon

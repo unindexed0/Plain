@@ -817,3 +817,5 @@ alternative when the schematic cannot be drawn.
 Use the [local component adapter contract](examples/apps/calendar/README.md)
 to enhance a keyed picker. Only load reviewed local code. Keep server checks,
 the native picker fallback, and test disposal on real browser navigation.
+
+For shared screens, use [live fragments](LIVE-FRAGMENTS.md) for small display-only updates. Keep search, forms and interactive components outside live fragments, and give each fragment a stable name unique on its generated screen.

@@ -908,6 +908,8 @@ class Interpreter:
                 self.ctx["status"] = 404
             if a == "not allowed":                    # a screen the visitor's role may not open
                 self.ctx["status"] = 403
+            if a == "fragment start":
+                self.ctx["fragment_page"] = True
             if a == "page start":
                 self.is_app = True                    # then /events is answered (live pages)
             nonce = self.ctx.get("nonce", "")
@@ -2083,6 +2085,14 @@ class Interpreter:
         if self.ctx["redirect"] is not None:
             return 303, headers + [("Location", self.ctx["redirect"])], ""
         text = "\n".join(self.ctx["reply"])
+        if method == "GET" and self.ctx.get("fragment_page") and self.ctx.get("status", 200) == 200:
+            from .live_fragments import render
+            offered = (request_headers.get_all("X-Plain-Fragments", []) if hasattr(request_headers, "get_all")
+                       else [request_headers.get("X-Plain-Fragments", "")])
+            text, fragments = render(text, offered[0].strip(" \t") if len(offered) == 1 else "", self.ctx["nonce"])
+            if fragments:
+                return 200, headers + [("Content-Type", "application/vnd.plain.fragments+json"),
+                                       ("Cache-Control", "no-store")], text
         if self.ctx.get("workspace_sse"):
             return 200, headers + [("Content-Type","text/event-stream"), ("Cache-Control","no-store")], text
         if self.ctx.get("json_reply"):
