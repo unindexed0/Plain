@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* A small web server for sites written in Plain: "when someone opens "/notes"".
  * Requests are received and answered in their own threads, so a slow visitor holds up no one. Requests that
  * have fully arrived are worked on by several rule threads at once. The compiler says what each rule may change
@@ -24,6 +25,8 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <spawn.h>
+#include <sys/wait.h>
 
 #include "json.h"
 #define PL_WITH_TLS
@@ -58,6 +61,7 @@ static int stop_pipe[2];
 static int active_connections;
 static unsigned char csrf_key[32];
 static SSL_CTX *tls_context;
+static int loopback_only;
 static const char *redirect_origin;
 static char default_origin[64];
 
@@ -114,7 +118,7 @@ typedef struct {
     const char *visitor_zone;
     int reading_form;
     Upload uploads[64];
-    int upload_count, bad_upload;
+    int upload_count, bad_upload, oidc_response;
     char **keys, **vals;         /* form fields, from the query, the body and the path */
     size_t file_len;
     const char *forced_type, *allow;
@@ -763,6 +767,7 @@ void pl_web_start(int n, const char **names, const char **descs) {
     sigaction(SIGINT, &stop, NULL);
     const char *p = getenv("PORT"), *e = getenv("PLAIN_WEB_EXIT_AFTER");
     left = e ? atoi(e) : 0;
+    loopback_only = left > 0;
     server = socket(AF_INET, SOCK_STREAM, 0);
     fcntl(server, F_SETFD, FD_CLOEXEC);
     int one = 1;
@@ -1050,8 +1055,10 @@ static void respond(void) {
     char line[160];
     snprintf(line, sizeof line, "HTTP/1.1 %d %s\r\n", status, reason);
     buf_puts(&h, line);
-    buf_puts(&h, "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
-                 "Referrer-Policy: strict-origin-when-cross-origin\r\nX-Frame-Options: DENY\r\n"
+    buf_puts(&h, "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n");
+    buf_puts(&h, rq->oidc_response ? "Referrer-Policy: no-referrer\r\n" :
+             "Referrer-Policy: strict-origin-when-cross-origin\r\n");
+    buf_puts(&h, "X-Frame-Options: DENY\r\n"
                  "Permissions-Policy: camera=(), microphone=(), geolocation=()\r\n"
                  "Content-Security-Policy: default-src 'self'; object-src 'none'; base-uri 'self'; "
                  "frame-ancestors 'none'; form-action 'self'; img-src 'self' https: data:; script-src 'self' 'nonce-");
@@ -1214,6 +1221,7 @@ static int take_request(void) {
         memset(rq->uploads, 0, sizeof rq->uploads);
         rq->upload_count = 0;
         rq->bad_upload = 0;
+        rq->oidc_response = 0;
         rq->submitted_token = "";
         rq->reading_form = 1;
         const char *media = uploads_enabled ? pl_request_header("Content-Type") : "";
@@ -1277,6 +1285,213 @@ static int may_read_metrics(void) {
     return different == 0;
 }
 
+/* Native account-app preview: bounded authorization attempts, owned by one visitor.
+   Authlib performs the OAuth exchange and OpenID verification in a short-lived helper. */
+#define OIDC_START "/__plain_oidc/start"
+#define OIDC_CALLBACK "/__plain_oidc/callback"
+#define OIDC_SLOTS 512
+static const char *oidc_source, *oidc_role;
+static int oidc_email_slot, oidc_role_slot;
+static pthread_mutex_t oidc_mu = PTHREAD_MUTEX_INITIALIZER;
+typedef struct {
+    long long visitor;
+    double expires;
+    char state[65], nonce[65], verifier[65];
+} OidcAttempt;
+static OidcAttempt oidc_pending[OIDC_SLOTS];
+
+void *pl_user_slot(int k);
+double pl_user_oidc_until(void);
+void pl_user_set_oidc_until(double until);
+void pl_rules_lock(int kind);
+void pl_new_visit(void);
+void pl_redirect(const char *where);
+
+#if defined(__linux__) && defined(__GLIBC_PREREQ)
+#if __GLIBC_PREREQ(2,34)
+#define PL_OIDC_NATIVE
+#endif
+#endif
+
+void pl_enable_oidc(const char *source, int email_slot, int role_slot) {
+#ifndef PL_OIDC_NATIVE
+    fputs("Plain OIDC requires Linux with glibc 2.34 or newer.\n", stderr);
+    exit(2);
+#endif
+    const char *role = getenv("PLAIN_OIDC_ROLE");
+    if (!role || !*role || strlen(role) > 128 || strpbrk(role, "\r\n")) {
+        fputs("Plain OIDC requires an explicit local role.\n", stderr);
+        exit(2);
+    }
+    oidc_email_slot = email_slot;
+    oidc_role_slot = role_slot;
+    oidc_role = role;
+    oidc_source = source;
+}
+
+static void oidc_random(char out[65]) {
+    unsigned char rnd[32];
+    const char hex[] = "0123456789abcdef";
+    pl_random_bytes(rnd, sizeof rnd);
+    for (size_t i = 0; i < sizeof rnd; ++i) {
+        out[2*i] = hex[rnd[i] >> 4];
+        out[2*i+1] = hex[rnd[i] & 15];
+    }
+    out[64] = 0;
+}
+
+static int oidc_attempt(OidcAttempt *a, const char *state) {
+    int slot = -1, free_slot = -1, found = 0;
+    double now = monotonic_seconds();
+    pthread_mutex_lock(&oidc_mu);
+    for (int i = 0; i < OIDC_SLOTS; ++i) {
+        OidcAttempt *p = &oidc_pending[i];
+        if (p->visitor && p->expires <= now) memset(p, 0, sizeof *p);
+        if (p->visitor == rq->visitor) slot = i;
+        if (!p->visitor && free_slot < 0) free_slot = i;
+    }
+    if (!state && (slot >= 0 || free_slot >= 0)) {
+        if (slot < 0) slot = free_slot;
+        *a = (OidcAttempt){ .visitor = rq->visitor, .expires = now + 300 };
+        oidc_random(a->state); oidc_random(a->nonce); oidc_random(a->verifier);
+        oidc_pending[slot] = *a;
+        found = 1;
+    } else if (state && slot >= 0 && pl_secret_eq(oidc_pending[slot].state, state)) {
+        *a = oidc_pending[slot];
+        memset(&oidc_pending[slot], 0, sizeof *a);
+        found = 1;
+    }
+    pthread_mutex_unlock(&oidc_mu);
+    return found;
+}
+
+static int oidc_helper(const OidcAttempt *a, const char *code, char out[4096]) {
+#ifdef PL_OIDC_NATIVE
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair)) return 0;
+    /* File actions assume the pair does not occupy the standard descriptors. */
+    if (pair[0] < 3 || pair[1] < 3) { close(pair[0]); close(pair[1]); return 0; }
+    posix_spawn_file_actions_t acts;
+    if (posix_spawn_file_actions_init(&acts)) { close(pair[0]); close(pair[1]); return 0; }
+    pid_t pid;
+    char *const argv[] = { "python3", "-I", "-c", (char *)oidc_source, NULL };
+    extern char **environ;
+    int failed = posix_spawn_file_actions_adddup2(&acts, pair[1], 0)
+        || posix_spawn_file_actions_adddup2(&acts, pair[1], 1)
+        || posix_spawn_file_actions_addopen(&acts, 2, "/dev/null", O_WRONLY, 0)
+        || posix_spawn_file_actions_addclosefrom_np(&acts, 3)
+        || posix_spawn(&pid, "/usr/bin/python3", &acts, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&acts);
+    close(pair[1]);
+    if (failed) { close(pair[0]); return 0; }
+    char data[2304];
+    int len = snprintf(data, sizeof data, "%s\n%s\n%s\n%s\n%s\n",
+                       code ? "finish" : "start", a->state, a->nonce, a->verifier, code ? code : "");
+    if (len < 0 || (size_t)len >= sizeof data ||
+        send(pair[0], data, (size_t)len, MSG_NOSIGNAL) != len) failed = 1;
+    shutdown(pair[0], SHUT_WR);
+    const double until = monotonic_seconds() + 6;
+    size_t used = 0;
+    while (!failed) {
+        int remaining = (int)((until - monotonic_seconds()) * 1000);
+        struct pollfd p = { pair[0], POLLIN, 0 };
+        if (remaining <= 0) { failed = 1; break; }
+        int ready = poll(&p, 1, remaining);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0 || used == 4096) { failed = 1; break; }
+        ssize_t n = read(pair[0], out + used, 4096 - used);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { failed = 1; break; }
+        if (!n) break;
+        used += (size_t)n;
+    }
+    close(pair[0]);
+    int st = 0;
+    pid_t r;
+    do {
+        do { r = waitpid(pid, &st, WNOHANG); } while (r < 0 && errno == EINTR);
+        if (r != 0 || failed || monotonic_seconds() >= until) break;
+        struct timespec delay = {0, 1000000};
+        nanosleep(&delay, NULL);
+    } while (1);
+    if (!r) {
+        kill(pid, SIGKILL);
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+        return 0;
+    }
+    if (failed || r != pid || !WIFEXITED(st) || WEXITSTATUS(st) || used < 2 || used > 4095 || out[used-1] != '\n') return 0;
+    for (size_t i = 0; i + 1 < used; ++i)
+        if ((unsigned char)out[i] < 33 || (unsigned char)out[i] > 126) return 0;
+    out[used-1] = 0;
+    return 1;
+#else
+    (void)a; (void)code; (void)out;
+    return 0;
+#endif
+}
+
+static const char *oidc_param(const char *name, int *count) {
+    const char *v = NULL;
+    *count = 0;
+    for (int i = 0; i < nfields; ++i)
+        if (!strcmp(keys[i], name)) { ++*count; v = vals[i]; }
+    return v;
+}
+
+int32_t pl_oidc_current(void) {
+    return oidc_source && pl_user_oidc_until() > 0;
+}
+
+static void oidc_clear_session(void) {
+    *(int64_t *)pl_user_slot(oidc_email_slot) = (intptr_t)"";
+    *(int64_t *)pl_user_slot(oidc_role_slot) = (intptr_t)"";
+    pl_user_set_oidc_until(0);
+}
+
+static void oidc_expire_session(void) {
+    if (!oidc_source) return;
+    double until = pl_user_oidc_until();
+    if (until > 0 && until <= monotonic_seconds()) oidc_clear_session();
+}
+
+static void serve_oidc(void) {
+    handled = rq->oidc_response = 1;
+    forced_type = "text/plain; charset=utf-8";
+    if (strcmp(method, "GET")) { status = 405; return; }
+    if (!rq->ssl && !loopback_only) { status = 403; return; }
+    const char *email = (const char *)(intptr_t)*(int64_t *)pl_user_slot(oidc_email_slot);
+    if (email && *email) { status = 409; return; }
+    OidcAttempt a = {0};
+    char result[4096];
+    if (!strcmp(path, OIDC_START)) {
+        if (oidc_attempt(&a, NULL) && oidc_helper(&a, NULL, result)) {
+            pl_redirect(result);
+            return;
+        }
+        if (a.visitor == rq->visitor) { OidcAttempt discard; oidc_attempt(&discard, a.state); }
+        status = 503;
+        buf_puts(&page, "Sign-in provider unavailable.");
+        return;
+    }
+    int states, errors, codes;
+    const char *state = oidc_param("state", &states);
+    const char *code = oidc_param("code", &codes);
+    oidc_param("error", &errors);
+    if (states == 1 && state && strlen(state) == 64 && oidc_attempt(&a, state)
+        && !errors && codes == 1 && code && *code && strlen(code) <= 2048 && !strpbrk(code, "\r\n")
+        && oidc_helper(&a, code, result)) {
+        pl_rules_lock(1);
+        *(int64_t *)pl_user_slot(oidc_email_slot) = (intptr_t)pl_strdup(result);
+        *(int64_t *)pl_user_slot(oidc_role_slot) = (intptr_t)pl_strdup(oidc_role);
+        pl_new_visit();
+        pl_user_set_oidc_until(monotonic_seconds() + 3600);
+        pl_redirect("/");
+        return;
+    }
+    status = 403;
+    buf_puts(&page, "Sign-in was not completed.");
+}
+
 /* a rule thread: one request after another */
 static void *rule_thread(void *file) {
     pl_thread_begin(file);
@@ -1284,11 +1499,19 @@ static void *rule_thread(void *file) {
     client = -1;
     while (take_request()) {
         pthread_mutex_lock(&visitor_locks[rq->stripe]);
+        oidc_expire_session();
         pthread_mutex_lock(&metrics_lock);
         rules_busy++;
         pthread_mutex_unlock(&metrics_lock);
         rq->lock = -1;
-        if (!strcmp(method, "GET") && !strcmp(path, "/health")) {
+        if (oidc_source && (!strcmp(path, OIDC_START) || !strcmp(path, OIDC_CALLBACK))) {
+            serve_oidc();
+        } else if (pl_oidc_current() && !strcmp(method, "POST") &&
+                    (!strcmp(path, "/tap/sign-in") || !strcmp(path, "/tap/create-account"))) {
+            handled = 1;
+            status = 409;
+            buf_puts(&page, "Sign out before changing account.");
+        } else if (!strcmp(method, "GET") && !strcmp(path, "/health")) {
             handled = 1;
             forced_type = "text/plain; charset=utf-8";
             status = !pl_databases_healthy || pl_databases_healthy() ? 200 : 503;
@@ -1603,6 +1826,7 @@ void pl_new_visit(void) {
         pl_random_bytes(&id, sizeof id);
         id &= 0x3FFFFFFFFFFFFFFFLL;
     }
+    if (pl_oidc_current()) oidc_clear_session();
     pl_move_user(id);
     rq->visitor = id;
     make_token();

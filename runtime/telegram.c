@@ -63,6 +63,7 @@ static J *api(const char *method, const char *body) {
 typedef struct {
     long long chat;
     int64_t *cells;
+    double oidc_until;       /* memory-only; never serialized as an app field */
 } User;
 
 typedef struct {
@@ -117,6 +118,7 @@ static User *user(long long chat) {
         }
         u = GC_MALLOC(sizeof *u);
         u->chat = chat;
+        u->oidc_until = 0;
         u->cells = GC_MALLOC((nslots ? nslots : 1) * sizeof(int64_t));
         for (int k = 0; k < nslots; k++) u->cells[k] = pl_zero_slot(slot_descs[k]);
         users[nusers++] = u;
@@ -130,6 +132,19 @@ static User *user(long long chat) {
 void *pl_user_slot(int k) {
     if (!cur_user) cur_user = user(cur_chat);
     return &cur_user->cells[k];
+}
+
+double pl_user_oidc_until(void) {
+    if (!cur_user) {
+        pthread_mutex_lock(&users_lock);
+        cur_user = find(cur_chat);
+        pthread_mutex_unlock(&users_lock);
+    }
+    return cur_user ? cur_user->oidc_until : 0;
+}
+void pl_user_set_oidc_until(double until) {
+    if (!cur_user) cur_user = user(cur_chat);
+    cur_user->oidc_until = until;
 }
 
 /* used by the web server (web.c): visitors are users too */

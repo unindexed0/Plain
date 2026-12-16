@@ -699,3 +699,8 @@ On Linux use `read from redis (endpoint, key, timeout) into memo.`,
 Timeout and TTL are whole milliseconds. Read returns text or nothing; use `defaulting to`.
 An optional final password can come from the environment. Use an absolute socket path or
 `127.0.0.1:PORT`. Errors have kind `redis`; a timeout does not prove that a write was not applied.
+
+For native OIDC preview work, see [the loopback provider test and
+deployment settings](docs/oidc-preview.md). Keep provider identities separate
+from password accounts and never expose provider credentials in fixtures,
+logs, or authored Plain.

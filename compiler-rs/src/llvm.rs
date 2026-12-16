@@ -1428,6 +1428,10 @@ impl<'a> Gen<'a> {
                 self.call("ptr", "pl_catch_record", &format!("i32 {}", id))
             }
             "error_kind" => self.call("ptr", "pl_error_kind", ""),
+            "oidc_current" => {
+                self.cdecls.insert("pl_oidc_current".into(), "declare i32 @pl_oidc_current()".into());
+                self.truthy("pl_oidc_current", "")
+            }
             "web_is" => self.truthy("pl_web_is", &format!("ptr {}, ptr {}", vs[0], vs[1])),
             "form_value" => self.call("ptr", "pl_form_value", &format!("ptr {}", a)),
             "form_choice" => self.call("ptr", "pl_form_choice", &format!("ptr {}, ptr {}", a, vs[1])),
@@ -2722,6 +2726,12 @@ impl<'a> Gen<'a> {
                 self.emit(format!("call void @pl_schedule(i64 {}, i32 {}, i32 {}, ptr @pl.every.{})", every, at, weekday, k));
             }
         }
+        if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
+            let source = self.string(include_str!("../../runtime/oidc_worker.py"));
+            let slots = format!("ptr {}, i32 {}, i32 {}", source, self.users["their.email"], self.users["their.role"]);
+            self.cdecls.insert("pl_enable_oidc".into(), "declare void @pl_enable_oidc(ptr, i32, i32)".into());
+            self.call("void", "pl_enable_oidc", &slots);
+        }
         self.emit("call void @pl_web_serve(ptr @pl.rules)".to_string());
         Ok(())
     }
@@ -2856,6 +2866,16 @@ impl<'a> Gen<'a> {
     }
 
     fn module(&mut self) -> Res<String> {
+        if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1")
+            && (!cfg!(target_os = "linux") || !is_web(&self.prog)
+                || !self.prog.iter().any(|s| matches!(s.k, St::Handler { .. }) && &*s.file == "accounts.eng")
+                || !self.users.contains_key("their.email") || !self.users.contains_key("their.role")) {
+            return Err(EngError::new("The OIDC preview needs a native Linux app with accounts.", 0, &self.file));
+        }
+        if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1")
+            && walk(&self.prog).iter().any(|s| matches!(s.k, St::Persist(_))) {
+            return Err(EngError::new("The OIDC preview does not support remember everything.", 0, &self.file));
+        }
         if self.cpu_physical_probe {
             assert!(self.cpu, "physical probe requires CPU hooks");
             self.cdecls.insert("pl_probe_wait".into(), "declare void @pl_probe_wait(double)".into());

@@ -6692,6 +6692,9 @@ impl<'a> Parser<'a> {
         }).collect();
         if owned.len() > 1 { return Err(fail("Declare at most one owned record collection per app.".into(), owned[1].0)); }
         if let Some((marker, args)) = owned.first() {
+            if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
+                return Err(fail("OIDC preview cannot be combined with email-owned records.".into(), marker));
+            }
             let [_, name, key, owner, edit, role] = [0,1,2,3,4,5].map(|i| text_value(&args[i]));
             let app = self.app.as_ref().unwrap();
             if app.accounts.as_ref().is_none_or(|roles| !role.is_empty() && !roles.contains(&role))
@@ -8047,7 +8050,7 @@ impl<'a> Parser<'a> {
         ];
         let accounts = self.make_var("accounts");
         let each = at(St::If { cond: cmp("==", field(acct.clone(), "email", "email"), self.app_var("email", "their email")), then: body(found), else_: RefCell::new(None) });
-        vec![
+        let refresh = vec![
             at(St::Assign { target: seen.clone(), expr: num(0) }),
             at(St::If {
                 cond: cmp("!=", self.app_var("email", "their email"), text("")),
@@ -8062,7 +8065,11 @@ impl<'a> Parser<'a> {
                 ]),
                 else_: RefCell::new(None),
             }),
-        ]
+        ];
+        if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
+            vec![at(St::If { cond: builtin("oidc_current", vec![]), then: body(vec![]),
+                             else_: RefCell::new(Some(refresh)) })]
+        } else { refresh }
     }
 
     /// The kind of the things in a list kept in a database: shards are shard, boxes box, entries entry.

@@ -1191,6 +1191,8 @@ Screens and taps:
     out again at the start of every screen and tap, so a role changed on an admin's screen (`show a choice "Role" of
     "admin" and "member" as the role of the account` on a screen for one account) counts at once, and a removed account
     is signed out.
+  - The opt-in native [OpenID Connect preview](docs/oidc-preview.md) uses a configured provider and a
+    separate local role binding; it does not change the ordinary password-account rules or 2026 syntax.
   - The first account gets the first role named; every later one gets the last (without roles every account is a
     "member"). Emails are kept trimmed and in lowercase; a password needs 8 to 200 letters and only its hash is kept
     (PBKDF2-SHA256, 600 000 rounds, a random salt). A wrong email and a wrong password get the same message after the

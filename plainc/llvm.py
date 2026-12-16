@@ -1013,6 +1013,9 @@ class Gen:
             return self.call("ptr", "pl_catch_record", f"i32 {self.types.kinds.by_name[e.args[0].value].id}")
         if n == "error_kind":
             return self.call("ptr", "pl_error_kind")
+        if n == "oidc_current":
+            self.cdecls["pl_oidc_current"] = "declare i32 @pl_oidc_current()"
+            return self.truthy("pl_oidc_current", "")
         if n == "web_is":
             return self.truthy("pl_web_is", f"ptr {vs[0]}, ptr {vs[1]}")
         if n == "form_value":
@@ -1860,6 +1863,12 @@ class Gen:
         for k, job in enumerate(s for s in self.prog if is_job(s)):
             every, at, weekday = job_timing(job.cond)
             self.f.emit(f"call void @pl_schedule(i64 {every}, i32 {at}, i32 {weekday}, ptr @pl.every.{k})")
+        if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1":
+            with open(os.path.join(RUNTIME_DIR, "oidc_worker.py"), encoding="utf-8") as worker:
+                source = self.string(worker.read())
+            self.cdecls["pl_enable_oidc"] = "declare void @pl_enable_oidc(ptr, i32, i32)"
+            self.call("void", "pl_enable_oidc",
+                      f"ptr {source}, i32 {self.users['their.email']}, i32 {self.users['their.role']}")
         self.f.emit("call void @pl_web_serve(ptr @pl.rules)")
 
     def every_function(self, k, job):
@@ -1935,6 +1944,14 @@ class Gen:
         f.start(stop)
 
     def module(self, *, ownership=None):
+        if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1" and (
+                not sys.platform.startswith("linux") or not is_web(self.prog)
+                or not any(isinstance(s, Handler) and s.file == "accounts.eng" for s in self.prog)
+                or not {"their.email", "their.role"} <= self.users.keys()):
+            raise EngError("The OIDC preview needs a native Linux app with accounts.", 0, self.file)
+        if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1" and any(
+                isinstance(s, Persist) for s in walk_stmts(self.prog)):
+            raise EngError("The OIDC preview does not support remember everything.", 0, self.file)
         if self.cpu_physical_probe:
             if not self.cpu:
                 raise ValueError("Physical probe requires statement instrumentation")

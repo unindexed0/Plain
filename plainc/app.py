@@ -17,6 +17,7 @@ thing at run time is how the parts are drawn (values.app_piece, runtime/web.c: p
 The app section of compiler-rs/src/parser.rs does exactly the same."""
 
 import difflib
+import os
 import re
 
 from .core import (Assign, Break, Builtin, Call, CallStmt, Cmp, Comprehension, Concat, Dec, Eval, Field, ForEach, FromJson,
@@ -986,6 +987,8 @@ def lower(root, p):
         fail("Declare at most one owned record collection per app.", owned_declarations[1])
     if owned_declarations:
         marker = owned_declarations[0]
+        if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1":
+            fail("OIDC preview cannot be combined with email-owned records.", marker)
         _, name, key, owner, edit, role = [a.value for a in marker.expr.args]
         if (app["accounts"] is None or (role and role not in app["accounts"])
                 or name not in app["keeps"] or name in app["stored"]):
@@ -1168,6 +1171,8 @@ def lower(root, p):
                If(Cmp("!=", email(), Text("")),
                   [ForEach(acct, p.make_var("accounts"), [If(Cmp("==", Field(acct, "email", "email"), email()), found)])]),
                If(Cmp("==", seen, Num(0)), [Assign(email(), Text("")), Assign(role(), Text(""))])]
+        if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1":
+            out = [If(Builtin("oidc_current", []), [], out)]
         for st in walk_stmts(out):
             st.line, st.file = s.line, s.file
         return out

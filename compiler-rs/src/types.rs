@@ -2367,7 +2367,7 @@ impl Checker {
                 Ok(kind_con(&self.kinds[name]))
             }
             "kind_name" | "error_kind" => Ok(text_t()),
-            "web_is" | "every" | "web_csrf" => Ok(boolean()),
+            "web_is" | "every" | "web_csrf" | "oidc_current" => Ok(boolean()),
             "enable_uploads" => Ok(int()),
             "https" => {
                 if !self.site {

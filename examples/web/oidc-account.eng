@@ -1,0 +1,16 @@
+the app is called "OIDC example".
+the app has accounts with the roles "admin" and "member".
+only someone signed in can open the "Private" screen.
+only someone whose role is "admin" can open the "Admin" screen.
+
+on the "Home" screen
+  say "Welcome".
+that's all.
+
+on the "Private" screen
+  say "Verified member:" and then their email.
+that's all.
+
+on the "Admin" screen
+  say "Admin only".
+that's all.
