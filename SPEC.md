@@ -1602,6 +1602,12 @@ address works with the visitor cookie that uploaded it. A different cookie gets 
 the detected MIME type, forbid MIME sniffing and are kept out of caches.
 Native apps can select the [S3-compatible upload adapter](S3-UPLOAD-PREVIEW.md); local storage remains the default.
 
+Enable strict decoding with `PLAIN_VALIDATE_IMAGES=1` when launching an app.
+It rejects damaged, animated or oversized PNG/JPEG images with HTTP 400 before storing
+them, including when using the native upload adapter. Leave it unset for the original
+signature-only behavior. Strict decoding uses the optional `plain_image` Python module
+described in 9.9 and refuses uploads if the decoder is unavailable.
+
 #### Native loopback WebSocket rooms
 
 A native app may declare a fixed same-origin text room with
@@ -1992,6 +1998,26 @@ say median applied to (3.0, 1.0 and 7.0).
 - What the function prints with `print` goes to stderr and does not get in the way of the answer.
 - If the C function does not exist, the interpreter reports an error of kind `library` when calling it, and `build` does not build the program.
 - The interpreter calls C through `ctypes`; a built program calls it directly.
+
+**Optional image processing (POSIX).** Add the distribution's `runtime` directory to
+`PYTHONPATH` and install Pillow in the Python interpreter used by Plain.
+Use the Python bridge functions `plain_image.resize` and `plain_image.crop` as in
+`examples/optional/images/image-processing.eng`. The runtime uses `PLAIN_PYTHON` to select Python. When strict uploads are enabled,
+both web runtimes run the same bounded decoder in a separate process with a timeout.
+
+- `resize(source, destination, max_width, max_height)` fits the image within the box
+  without upscaling or changing its proportions. It returns the output path as text.
+- `crop(source, destination, left, top, width, height)` saves an in-bounds pixel
+  rectangle. Offsets are zero-based from the top left, dimensions must be positive,
+  and the result path is returned as text.
+- Inputs are regular single-frame PNG/JPEG files. Inputs and outputs are bounded
+  to 5 MB, dimensions to 8192 per side and 16 million pixels. The destination suffix
+  chooses PNG or JPEG. PNG transparency is retained; a transparent result cannot be
+  saved as JPEG. Metadata, including orientation tags, is not copied or applied.
+  The output replaces the destination only after encoding succeeds. A failed decode,
+  crop, size check or save raises a catchable `python` error.
+- Functions take operator-controlled filesystem paths, not an app visitor's upload URL.
+  Do not use untrusted request fields as filesystem paths.
 
 ## 10. Errors
 

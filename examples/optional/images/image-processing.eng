@@ -1,0 +1,12 @@
+Note: Run from a folder containing source.png. Put the runtime folder on PYTHONPATH and use Python with Pillow.
+set fit to the Python function "plain_image.resize" taking text, text, a number and a number and giving back text.
+set crop to the Python function "plain_image.crop" taking text, text, a number, a number, a number and a number and giving back text.
+say fit applied to "source.png", "thumb.png", 200 and 200.
+say crop applied to "source.png", "crop.png", 10, 20, 30 and 40.
+say fit applied to "source.jpg", "thumb.jpg", 200 and 200.
+say crop applied to "source.jpg", "crop.jpg", 10, 20, 30 and 40.
+try the following
+  say fit applied to "broken.png", "must-not-exist.png", 200 and 150.
+if something goes wrong
+  say the error kind.
+that's all.

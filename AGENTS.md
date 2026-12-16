@@ -838,3 +838,8 @@ one; checked bounds failures have error kind `buffer`.
 For [archive work](ARCHIVES.md), use the reserved worker rather than unbounded extraction. Keep the authored destination new, the output limit explicit, and both native and reference tests.
 
 For XML, YAML or TOML, use the optional [structural format library](standard-formats/README.md) with the existing Python ABI. Treat the document as data, provide a safe diagnostic filename and keep structure separate from output formatting.
+
+
+For bounded image files, see the optional Pillow-backed functions and strict upload
+validation in the specification and `examples/optional/images/image-processing.eng`. Do not pass
+visitor-supplied filesystem paths to the Python image functions.

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 from pathlib import Path
 
 from .errors import EngError
@@ -63,6 +64,16 @@ def keep(visitor, file, limit, kinds):
     kind = "png" if data.startswith(b"\x89PNG\r\n\x1a\n") else "jpg" if data.startswith(b"\xff\xd8\xff") else ""
     if not kind or kind not in kinds.split(","):
         raise EngError("The uploaded file is not one of the allowed kinds.", kind="upload")
+    if os.environ.get("PLAIN_VALIDATE_IMAGES") == "1":
+        try:
+            python = os.environ.get("PLAIN_PYTHON") or "python3"
+            decoded = subprocess.run([python, "-m", "plain_image"], input=data,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     timeout=8).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            decoded = False
+        if not decoded:
+            raise EngError("The uploaded PNG or JPEG could not be decoded.", kind="upload")
     from .interpreter import new_id
     name = new_id("") + "." + kind
     destination = ROOT / str(visitor) / name

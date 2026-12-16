@@ -662,6 +662,58 @@ static const Upload *upload_with(const char *name) {
 
 int32_t pl_has_upload(const char *name) { return upload_with(name) != NULL; }
 
+/* Optional strict decoding runs the same bounded Pillow module as the Python interpreter. */
+static int image_decodes(const char *data, size_t n) {
+    FILE *input = tmpfile();
+    if (!input) return 0;
+    int fd = fileno(input);
+    if (fd < 3 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
+        fwrite(data, 1, n, input) != n || fflush(input) || fseek(input, 0, SEEK_SET)) {
+        fclose(input);
+        return 0;
+    }
+    posix_spawn_file_actions_t actions;
+    if (posix_spawn_file_actions_init(&actions)) {
+        fclose(input);
+        return 0;
+    }
+    const char *python = getenv("PLAIN_PYTHON");
+    if (!python || !*python) python = "python3";
+    char *argv[] = {(char *)python, "-m", "plain_image", NULL};
+    pid_t pid;
+    extern char **environ;
+    int failed = posix_spawn_file_actions_adddup2(&actions, fd, STDIN_FILENO)
+        || posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+        || posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+#ifdef __GLIBC__
+#if __GLIBC_PREREQ(2, 34)
+    if (!failed) failed = posix_spawn_file_actions_addclosefrom_np(&actions, 3);
+#endif
+#endif
+    if (!failed) failed = posix_spawnp(&pid, python, &actions, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    fclose(input);
+    if (failed) return 0;
+    int child_status;
+    pid_t got = 0;
+    struct timespec start, now, delay = {0, 10000000};
+    if (!clock_gettime(CLOCK_MONOTONIC, &start)) {
+        while ((got = waitpid(pid, &child_status, WNOHANG)) == 0 || (got < 0 && errno == EINTR)) {
+            if (clock_gettime(CLOCK_MONOTONIC, &now) || now.tv_sec - start.tv_sec >= 8) {
+                got = 0;
+                break;
+            }
+            nanosleep(&delay, NULL);
+        }
+    }
+    if (!got) {
+        kill(pid, SIGKILL);
+        do { got = waitpid(pid, &child_status, 0); } while (got < 0 && errno == EINTR);
+        return 0;
+    }
+    return got == pid && WIFEXITED(child_status) && WEXITSTATUS(child_status) == 0;
+}
+
 char *pl_keep_upload(const char *name, int64_t max, const char *kinds) {
     const Upload *f = upload_with(name);
     if (!f) return pl_strdup("null");
@@ -669,6 +721,9 @@ char *pl_keep_upload(const char *name, int64_t max, const char *kinds) {
     const char *kind = f->length >= 8 && !memcmp(f->data, "\x89PNG\r\n\x1a\n", 8) ? "png" :
                        f->length >= 3 && !memcmp(f->data, "\xff\xd8\xff", 3) ? "jpg" : "";
     if (!*kind || !strstr(kinds, kind)) pl_fail_kind("upload", "The uploaded file is not one of the allowed kinds.");
+    const char *strict = getenv("PLAIN_VALIDATE_IMAGES");
+    if (strict && !strcmp(strict, "1") && !image_decodes(f->data, f->length))
+        pl_fail_kind("upload", "The uploaded PNG or JPEG could not be decoded.");
     char *id = pl_new_id("");
     char folder[64], filename[96], address[64], size[32];
     snprintf(folder, sizeof folder, ".plain-uploads/%lld", rq->visitor);
