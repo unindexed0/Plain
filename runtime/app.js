@@ -19,7 +19,23 @@
     return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
   };
   // What each screen needs once it is shown: on the first page and again after every screen that comes without loading.
+  var repeatVisibility = function () {
+    document.querySelectorAll('fieldset[data-repeat-controller]').forEach(function (group) {
+      var picker = group.form.elements.namedItem(group.dataset.repeatController);
+      group.disabled = group.hidden = !picker || picker.value !== group.dataset.repeatWhen;
+      if (group.hidden) group.querySelectorAll('[aria-invalid=true]').forEach(function (box) {
+        box.removeAttribute('aria-invalid');
+        var message = document.getElementById(box.getAttribute('aria-describedby'));
+        if (message) message.textContent = '';
+      });
+    });
+  };
+  document.addEventListener('change', function (event) {
+    if (event.target.tagName === 'SELECT') repeatVisibility();
+  });
   var start = function () {
+    repeatVisibility();
+    document.querySelectorAll('[data-repeat-refresh]').forEach(function (button) { button.hidden = true; });
   // Tables: a click on a column's title sorts by it (again: the other way); a search box when there are more than 5 rows.
   document.querySelectorAll("[data-table]").forEach(function (box) {
     var table = box.querySelector("table"), list = !table;
@@ -236,6 +252,10 @@
       var x = box.type == "number" ? parseFloat(v) : v.length;
       if (x < +lo || x > +hi) return d.range;
     }
+    if (d.matching) {
+      var other = box.form.elements.namedItem(d.matching);
+      if (!other || other.value !== v) return d.matchingMessage;
+    }
     return "";
   };
   var mark = function (box) {
@@ -250,7 +270,7 @@
     if (!b) return;
     b.dataset.checks.split(" ").forEach(function (name) {
       var box = b.form.elements[name];
-      if (box && mark(box) && !wrong) wrong = box;
+      if (box && !box.matches(":disabled") && mark(box) && !wrong) wrong = box;
     });
     if (wrong) {
       e.preventDefault();
@@ -259,7 +279,10 @@
     }
   }, true);
   document.addEventListener("input", function (e) {
-    if (e.target.getAttribute && e.target.getAttribute("aria-invalid")) mark(e.target);
+    if (e.target.getAttribute && (e.target.getAttribute("aria-invalid") || e.target.dataset.matching && e.target.value)) mark(e.target);
+    if (e.target.form) e.target.form.querySelectorAll("[data-matching]").forEach(function (box) {
+      if (box.dataset.matching === e.target.name && (box.value || box.hasAttribute("aria-invalid"))) mark(box);
+    });
   });
   // Asking first (ask "..." first): the question in a dialog; only its second button sends the form.
   var ask = null, asking = null;

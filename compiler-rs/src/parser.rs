@@ -5261,7 +5261,7 @@ const RULE_HELP: &str = "A box can check: required, like \"a pattern\", from 1 t
 /// The parts that can have an icon.
 const ICON_PIECES: [&str; 6] = ["heading", "title", "card", "stat", "link", "button"];
 
-const PIECES: [&str; 13] = ["heading", "title", "card", "progress", "stat", "picture", "link", "button", "box", "choice", "popup", "table", "roster"];
+const PIECES: [&str; 14] = ["repeater", "heading", "title", "card", "progress", "stat", "picture", "link", "button", "box", "choice", "popup", "table", "roster"];
 const TEXT_BOXES: [&str; 2] = ["text box", "password box"];
 const PIECE_LIST: &str = "heading, title, card, table, progress ring, stat, picture, link, button, text box, number box, decimal box, password box, choice and popup; any other text is shown with show or say";
 
@@ -5659,9 +5659,9 @@ fn names_used(stmts: &[S]) -> HashSet<String> {
 }
 
 /// The checks of a box when a tap uses it: the first that fails puts its message under the box.
-fn box_check(kind: &str, v: &E, field: &str, rules: &[String], problem: &E, wrong: &E, src: &S) -> S {
+fn box_check(kind: &str, v: &E, field: &str, rules: &[String], problem: &E, wrong: &E, src: &S, read: &str, name_of: &dyn Fn(&str) -> E) -> S {
     let at = |k: St| -> S { Rc::new(Stmt { line: src.line, file: src.file.clone(), authored_if: None, k }) };
-    let raw = || builtin("form_value", vec![text(field)]);
+    let raw = || builtin(read, vec![name_of(field)]);
     let typed = || cmp("!=", raw(), text(""));
     let bound = |x: &str| -> E {
         if kind == "decimal box" {
@@ -5681,6 +5681,10 @@ fn box_check(kind: &str, v: &E, field: &str, rules: &[String], problem: &E, wron
             "number" => {
                 tests.push((logic("and", vec![typed(), logic("not", vec![builtin("is_number", vec![raw()])])]), rules[i + 1].clone()));
                 i += 2;
+            }
+            "matching" => {
+                tests.push((logic("and", vec![typed(), cmp("!=", raw(), builtin(read, vec![name_of(&rules[i + 1])]))]), rules[i + 2].clone()));
+                i += 3;
             }
             "like" => {
                 tests.push((logic("and", vec![typed(), logic("not", vec![cmp("pattern", v.clone(), text(&rules[i + 1]))])]), rules[i + 2].clone()));
@@ -6219,6 +6223,8 @@ impl<'a> Parser<'a> {
             let k: Vec<&str> = part.iter().map(|t| t.kind.as_str()).collect();
             let (name, more): (&str, Vec<String>) = if part.len() == 1 && part[0].is_word(&["required"]) {
                 ("required", vec![])
+            } else if part.len() == 2 && part[0].is_word(&["matching"]) && k[1] == "STR" && kind == "text box" {
+                ("matching", vec![part[1].value.clone()])
             } else if part.len() == 2 && part[0].is_word(&["like"]) && k[1] == "STR" {
                 if !TEXT_BOXES.contains(&kind) {
                     return self.err(format!("Only a text box can be like a pattern; a {} checks its number: from 1 to 100.", kind));
@@ -6271,13 +6277,14 @@ impl<'a> Parser<'a> {
             found.insert("number".into(), vec![]);
         }
         let mut out = Vec::new();
-        for name in ["required", "number", "like", "from", "letters"] {
+        for name in ["required", "number", "like", "from", "letters", "matching"] {
             let Some(more) = found.get(name) else { continue };
             let msg = match (&say, name) {
                 (Some(s), _) => s.clone(),
                 (None, "required") => format!("{} is needed.", label),
                 (None, "number") => format!("{} must be a number.", label),
                 (None, "like") => format!("{} is not written the right way.", label),
+                (None, "matching") => format!("{} must match its related field.", label),
                 (None, "from") => format!("{} must be from {} to {}.", label, more[0], more[1]),
                 (None, _) => format!("{} must have {} to {} {}.", label, more[0], more[1], more[2]),
             };
@@ -6620,6 +6627,12 @@ impl<'a> Parser<'a> {
             p.at(St::Eval(builtin("app_show", all)))
         };
         match w.as_str() {
+            "repeater" => {
+                if rest.len() != 1 || rest[0].kind != "STR" {
+                    return self.err("Write a repeater with the name of a record screen: show a repeater \"Address\".");
+                }
+                Ok(show(self, &w, vec![text(&rest[0].value)]))
+            }
             "keyedpicker" => {
                 let fields = split_top(rest, &["COMMA"]);
                 if !(6..=20).contains(&fields.len()) {
@@ -7194,7 +7207,26 @@ impl<'a> Parser<'a> {
         // the screen's thing it changes
         type Input = (String, E, String, Vec<String>, Option<E>);
 
+        fn rule_offsets(rules: &[E]) -> Vec<usize> {
+            let mut offsets = vec![];
+            let mut i = 0;
+            while i < rules.len() {
+                offsets.push(i);
+                i += match text_value(&rules[i]).as_str() {
+                    "required" | "number" => 2,
+                    "like" | "matching" => 3,
+                    _ => 4,
+                };
+            }
+            offsets
+        }
         struct Ctx<'n> {
+            screens: &'n [S],
+            keyed: &'n HashSet<String>,
+            inline_parent: &'n IndexMap<String, String>,
+            inline_bodies: &'n RefCell<IndexMap<String, Vec<S>>>,
+            live_choices: &'n IndexMap<String, (E, String, Vec<String>, E)>,
+            live_branches: &'n IndexMap<usize, (E, E, E)>,
             records: &'n IndexMap<String, (E, E, String)>, // the screens for one thing
             removing: &'n HashSet<String>,                 // the taps that remove the thing of their screen
             edits: &'n IndexMap<String, Vec<String>>,      // screen -> the values of its boxes that change its thing
@@ -7251,6 +7283,25 @@ impl<'a> Parser<'a> {
             p.app_var(&format!("__editing {}", app_slug(sc)), &format!("their changes on {}", sc))
         }
         // a box that changes a field of the screen's thing keeps what is typed here first
+        fn route_key(p: &Parser, ctx: &Ctx, sc: &str, rec: &E) -> E {
+            let key = &ctx.records[sc].2;
+            builtin("path_part", vec![ex(Ex::Concat(vec![field(rec.clone(), key, &p.kinds.display_of(key))]))])
+        }
+        fn row_join(parts: Vec<E>) -> E {
+            builtin("join", vec![ex(Ex::ListLit(parts)), text("")])
+        }
+        fn row_name(p: &Parser, ctx: &Ctx, sc: &str, rec: &E, label: &str) -> E {
+            row_join(vec![text("r"), route_key(p, ctx, sc, rec), text("|"), text(label)])
+        }
+        fn draft_table(p: &mut Parser, sc: &str, slot: &str) -> E {
+            p.app_var(&format!("__draft {} {}", app_slug(sc), slot), &format!("their draft {} on {}", slot, sc))
+        }
+        fn draft_value(p: &mut Parser, ctx: &Ctx, sc: &str, rec: &E, slot: &str) -> E {
+            lookup(draft_table(p, sc, slot), href(p, ctx, sc, rec.clone()), false)
+        }
+        fn draft_known(p: &mut Parser, ctx: &Ctx, sc: &str, rec: &E) -> E {
+            builtin("known", vec![draft_table(p, sc, "active"), href(p, ctx, sc, rec.clone())])
+        }
         fn edit_of(p: &mut Parser, sc: &str, f: &E) -> E {
             let key = match &f.k {
                 Ex::Field { field, .. } => field.clone(),
@@ -7286,6 +7337,23 @@ impl<'a> Parser<'a> {
             let mut out = Vec::new();
             let all = stmts.clone();
             for (i, s) in stmts.into_iter().enumerate() {
+                if let Some((left, right, rec)) = ctx.live_branches.get(&(Rc::as_ptr(&s) as usize)) {
+                    let St::If { then, .. } = &s.k else { unreachable!(); };
+                    let field = &ctx.live_choices[screen].1;
+                    let name = row_name(p, ctx, screen, rec, field);
+                    let reply = |kind: &str, parts: Vec<E>| at(St::Reply { parts: vec![piece(kind, parts)], buttons: vec![] }, &s);
+                    let branch = |value: E| at(St::If {
+                        cond: cmp("==", value, right.clone()),
+                        then: body(vec![reply("dependent start", vec![name.clone(), right.clone()])]),
+                        else_: RefCell::new(Some(vec![reply("dependent start", vec![name.clone(), right.clone(), text("hidden")])])),
+                    }, &s);
+                    let cond = draft_known(p, ctx, screen, rec);
+                    let draft = draft_value(p, ctx, screen, rec, field);
+                    out.push(at(St::If { cond, then: body(vec![branch(draft)]), else_: RefCell::new(Some(vec![branch(left.clone())])) }, &s));
+                    out.extend(convert(p, ctx, then.borrow().clone(), place, screen, buttons, inputs)?);
+                    out.push(reply("dependent end", vec![]));
+                    continue;
+                }
                 if let St::CallStmt(c) = &s.k {
                     if let Ex::Call { func, .. } = &c.k {
                         let sig = func.borrow().clone();
@@ -7372,6 +7440,18 @@ impl<'a> Parser<'a> {
                             out.push(at(St::Reply { parts: vec![piece(&format!("{prefix} end"), vec![])], buttons: vec![] }, &s));
                             continue;
                         }
+                        if kind == "repeater" {
+                            let target = text_value(&args[0]);
+                            let (rec, items, _) = ctx.records[&target].clone();
+                            let mut row = ctx.inline_bodies.borrow()[&target].clone();
+                            let count = p.app_var(&format!("__inline count {}", app_slug(&target)), "their repeated row count");
+                            let mut inside = vec![at(St::If { cond: cmp(">=", count.clone(), num(24)), then: body(vec![at(St::Break, &s)]), else_: RefCell::new(None) }, &s),
+                                at(St::Assign { target: count.clone(), expr: ex(Ex::Bin("+".into(), count.clone(), num(1))) }, &s)];
+                            inside.append(&mut row);
+                            out.push(at(St::Assign { target: count, expr: num(0) }, &s));
+                            out.push(at(St::ForEach { var: rec, items, body: body(inside), kind: RefCell::new(String::new()) }, &s));
+                            continue;
+                        }
                         let parts: Vec<E> = if kind == "button" {
                             let label = match &args[0].k {
                                 Ex::Text(t) => t.clone(),
@@ -7384,6 +7464,9 @@ impl<'a> Parser<'a> {
                                 }
                             }
                             let mut parts = vec![text(&label), text(&format!("/tap/{}", app_slug(&label)))];
+                            if ctx.inline_parent.contains_key(screen) {
+                                parts[1] = row_join(vec![parts[1].clone(), text("/r"), route_key(p, ctx, screen, &ctx.records[screen].0)]);
+                            }
                             parts.extend(args[1..].iter().cloned()); // and its icon
                             if let Some(q) = ctx.asks.get(&label) {
                                 // the question asked before the tap: worked out when the screen is made
@@ -7412,7 +7495,16 @@ impl<'a> Parser<'a> {
                                 while parts.len() < 4 {
                                     parts.push(text(""));
                                 }
-                                parts.push(text(&if fields.is_empty() { "none".to_string() } else { fields.join(" ") }));
+                                if ctx.inline_parent.contains_key(screen) && !fields.is_empty() {
+                                    let mut names = Vec::new();
+                                    for f in fields {
+                                        if !names.is_empty() { names.push(text(" ")); }
+                                        names.push(row_name(p, ctx, screen, &ctx.records[screen].0, &f));
+                                    }
+                                    parts.push(row_join(names));
+                                } else {
+                                    parts.push(text(&if fields.is_empty() { "none".to_string() } else { fields.join(" ") }));
+                                }
                             }
                             if ctx.removing.contains(&label) {
                                 // its tap removes the thing of its screen
@@ -7454,30 +7546,62 @@ impl<'a> Parser<'a> {
                             let rec = rec.unwrap();
                             let temp = edit_of(p, screen, &f);
                             let field = field_of(&temp);
-                            let rules: Vec<E> = if kind != "choice" { args[2..].to_vec() } else { vec![] };
+                            let mut rules: Vec<E> = if kind != "choice" { args[2..].to_vec() } else { vec![] };
+                            for i in rule_offsets(&rules) {
+                                if text_value(&rules[i]) != "matching" { continue; }
+                                let target = text_value(&rules[i + 1]);
+                                let candidates: Vec<E> = ctx.screens.iter().filter(|node| {
+                                    matches!(&node.k, St::Handler { cond, .. } if app_marker(cond, "app_screen").is_some_and(|a| text_value(&a[0]) == screen))
+                                }).flat_map(|node| match &node.k { St::Handler { body, .. } => body.borrow().clone(), _ => vec![] }).filter_map(|node| {
+                                    let St::Eval(e) = &node.k else { return None; };
+                                    let a = app_marker(e, "app_show")?;
+                                    if text_value(&a[0]) == "text box" && text_value(&a[1]) == target && matches!(&a[2].k, Ex::Field { .. }) {
+                                        Some(a[2].clone())
+                                    } else { None }
+                                }).collect();
+                                if candidates.len() != 1 || matches!(&candidates[0].k, Ex::Field { field, .. } if field == &fkey) {
+                                    return Err(fail("A matching check names one different top-level text box on the same record screen.".into(), &s));
+                                }
+                                rules[i + 1] = text(&field_of(&edit_of(p, screen, &candidates[0])));
+                            }
                             let opts: Vec<E> = if kind == "choice" { args[2..].to_vec() } else { vec![] };
                             inputs.entry(screen.to_string()).or_default().push((kind.clone(), temp.clone(), field.clone(),
                                 rules.iter().chain(opts.iter()).map(text_value).collect(), Some(f.clone())));
+                            let keyed = ctx.keyed.contains(screen);
+                            if keyed && fkey == ctx.records[screen].2 {
+                                return Err(fail("A matching record form must not edit its record key.".into(), &s));
+                            }
+                            let draft = if keyed { draft_value(p, ctx, screen, &rec, &field) } else { temp };
                             let problem = if rules.is_empty() {
                                 None
                             } else {
-                                Some(p.app_var(&format!("__problem {}", &field[2..]), &format!("their problem with {}", &field[2..])))
+                                Some(if keyed { draft_value(p, ctx, screen, &rec, &format!("{} problem", field)) }
+                                     else { p.app_var(&format!("__problem {}", &field[2..]), &format!("their problem with {}", &field[2..])) })
                             };
-                            let made_box = |value: E| -> S {
-                                let mut parts = vec![args[0].clone(), text(&field), ex(Ex::Concat(vec![value]))];
+                            let inline = ctx.inline_parent.contains_key(screen);
+                            let render_name = if inline { row_name(p, ctx, screen, &rec, &field) } else { text(&field) };
+                            let mut render_rules = rules.clone();
+                            if inline {
+                                for i in rule_offsets(&rules) {
+                                    if text_value(&rules[i]) == "matching" {
+                                        render_rules[i + 1] = row_name(p, ctx, screen, &rec, &text_value(&rules[i + 1]));
+                                    }
+                                }
+                            }
+                            let made_box = |value: E, draft: bool| -> S {
+                                let mut parts = vec![args[0].clone(), render_name.clone(), ex(Ex::Concat(vec![value]))];
                                 if let Some(pr) = &problem {
-                                    parts.push(ex(Ex::Concat(vec![pr.clone()])));
-                                    parts.extend(rules.iter().cloned());
+                                    parts.push(ex(Ex::Concat(vec![if draft { pr.clone() } else { text("") }])));
+                                    parts.extend(render_rules.iter().cloned());
                                 }
                                 parts.extend(opts.iter().cloned());
                                 at(St::Reply { parts: vec![piece(&kind, parts)], buttons: vec![] }, &s)
                             };
-                            let cond = cmp("==", editing(p, screen), href(p, ctx, screen, rec.clone()));
-                            out.push(at(St::If { cond, then: body(vec![made_box(temp)]), else_: RefCell::new(Some(vec![made_box(f)])) }, &s));
-                            if let Some(pr) = problem {
-                                out.push(at(St::Assign { target: pr, expr: text("") }, &s));
-                            }
+                            let cond = if keyed { draft_known(p, ctx, screen, &rec) } else { cmp("==", editing(p, screen), href(p, ctx, screen, rec.clone())) };
+                            out.push(at(St::If { cond, then: body(vec![made_box(draft, true)]), else_: RefCell::new(Some(vec![made_box(f, false)])) }, &s));
                             continue;
+                        } else if kind == "text box" && rule_offsets(&args[2..]).iter().any(|i| text_value(&args[i + 2]) == "matching") {
+                            return Err(fail("A matching check needs a text box editing a field on a record screen.".into(), &s));
                         } else if kind == "file box" {
                             let v = args[1].clone();
                             let field = field_of(&v);
@@ -7759,6 +7883,35 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let mut record_input_guards: IndexMap<(String, String), E> = IndexMap::new();
+        for node in &screens {
+            let name = cond_of(node);
+            let Some((rec, _, _)) = records.get(&name) else { continue; };
+            for branch in body_of(node) {
+                let St::If { cond, then, else_ } = &branch.k else { continue; };
+                let Ex::Cmp { op, left, right, .. } = &cond.k else { continue; };
+                let Ex::Field { obj, .. } = &left.k else { continue; };
+                if !matches!(op.as_str(), "==" | "!=") || !matches!(&right.k, Ex::Text(_))
+                    || obj.var().map(|v| &v.name) != rec.var().map(|v| &v.name) { continue; }
+                let controller = edit_of(self, &name, left);
+                let Some(bound) = edits.get(&name) else { continue; };
+                if bound.contains(&controller.var().unwrap().name) { continue; }
+                let inverse = if op == "==" { "!=" } else { "==" };
+                for (children, check) in [(then.borrow().clone(), op.as_str()), (else_.borrow().clone().unwrap_or_default(), inverse)] {
+                    for st in children {
+                        let St::Eval(e) = &st.k else { continue; };
+                        let Some(a) = app_marker(e, "app_show") else { continue; };
+                        let kind = text_value(&a[0]);
+                        if !(kind.ends_with(" box") || kind == "choice") || !matches!(&a[2].k, Ex::Field { .. }) { continue; }
+                        let v = edit_of(self, &name, &a[2]).var().unwrap().name.clone();
+                        if bound.iter().filter(|b| **b == v).count() != 1 {
+                            return Err(EngError::new("A conditional record box must be the only box editing its field.", st.line, &st.file));
+                        }
+                        record_input_guards.insert((name.clone(), v), cmp(check, left.clone(), right.clone()));
+                    }
+                }
+            }
+        }
         let record_vars: HashSet<String> = records.values().filter_map(|r| r.0.var().map(|v| v.name.clone())).collect();
         let mut removing: HashSet<String> = HashSet::new();
         for s in &taps {
@@ -7774,7 +7927,72 @@ impl<'a> Parser<'a> {
         for s in &taps {
             used.insert(cond_of(s), names_used(&body_of(s)));
         }
-        let ctx = Ctx { records: &records, removing: &removing, edits: &edits, names: &names, asks: &asks, checked: &checked, used: &used, shown_on: &shown_on, tap_allowed: &tap_allowed };
+        let keyed: HashSet<String> = screens.iter().filter(|node| {
+            walk(&body_of(node)).iter().any(|st| {
+                let St::Eval(e) = &st.k else { return false; };
+                let Some(a) = app_marker(e, "app_show") else { return false; };
+                text_value(&a[0]) == "text box" && rule_offsets(&a[3..]).iter().any(|i| text_value(&a[i + 3]) == "matching")
+            })
+        }).map(cond_of).collect();
+        let mut inline_parent = IndexMap::new();
+        let inline_bodies = RefCell::new(IndexMap::new());
+        for sc in &screens {
+            let parent = cond_of(sc);
+            let top_level = body_of(sc);
+            for st in walk(&top_level) {
+                let St::Eval(e) = &st.k else { continue; };
+                let Some(a) = app_marker(e, "app_show") else { continue; };
+                if text_value(&a[0]) != "repeater" { continue; }
+                let target = text_value(&a[1]);
+                if !top_level.iter().any(|candidate| Rc::ptr_eq(candidate, &st))
+                    || records.contains_key(&parent) || !records.contains_key(&target) || !keyed.contains(&target)
+                    || inline_parent.contains_key(&target) || inline_parent.values().any(|v| v == &parent)
+                    || !records[&target].1.var().is_some_and(|v| v.scope == "user") || guards.contains_key(&("screen".into(), target.clone()))
+                    || guards.contains_key(&("screen".into(), parent.clone())) {
+                    return Err(fail("A repeater needs one visitor-owned matching record screen on one ordinary screen, without screen role gates.".into(), &st));
+                }
+                inline_parent.insert(target, parent.clone());
+            }
+        }
+        let mut live_branches = IndexMap::new();
+        let mut live_choices = IndexMap::new();
+        for sc in &screens {
+            let name = cond_of(sc);
+            if !inline_parent.contains_key(&name) { continue; }
+            let rec = &records[&name].0;
+            let top = body_of(sc);
+            for branch in &top {
+                let St::If { cond, then, else_ } = &branch.k else { continue; };
+                let Ex::Cmp { op, left, right, .. } = &cond.k else { continue; };
+                let Ex::Field { obj, field, .. } = &left.k else { continue; };
+                if op != "==" || !matches!(&right.k, Ex::Text(_)) || obj.var().map(|r| &r.name) != rec.var().map(|r| &r.name) { continue; }
+                let choices: Vec<_> = top.iter().filter_map(|node| {
+                    let St::Eval(e) = &node.k else { return None; };
+                    let a = app_marker(e, "app_show")?;
+                    if text_value(&a[0]) == "choice" && matches!(&a[2].k, Ex::Field { field: f, .. } if f == field) { Some(a) } else { None }
+                }).collect();
+                if choices.is_empty() { continue; }
+                let dependents: Option<Vec<E>> = then.borrow().iter().map(|node| {
+                    let St::Eval(e) = &node.k else { return None; };
+                    let a = app_marker(e, "app_show")?;
+                    if text_value(&a[0]) == "text box" && matches!(&a[2].k, Ex::Field { .. }) { Some(a[2].clone()) } else { None }
+                }).collect();
+                if choices.len() != 1 || live_choices.contains_key(&name) || else_.borrow().is_some() || dependents.is_none() {
+                    return Err(fail("A repeater choice can show one branch containing only text boxes.".into(), branch));
+                }
+                let temp = edit_of(self, &name, left);
+                live_choices.insert(name.clone(), (left.clone(), field_of(&temp), choices[0][3..].iter().map(text_value).collect(), temp.clone()));
+                live_branches.insert(Rc::as_ptr(branch) as usize, (left.clone(), right.clone(), rec.clone()));
+                for f in dependents.unwrap() {
+                    let var = edit_of(self, &name, &f).var().unwrap().name.clone();
+                    if edits[&name].iter().filter(|v| **v == var).count() != 1 {
+                        return Err(fail("A conditional record box must be the only box editing its field.".into(), branch));
+                    }
+                    record_input_guards.insert((name.clone(), var), cmp("==", temp.clone(), right.clone()));
+                }
+            }
+        }
+        let ctx = Ctx { screens: &screens, keyed: &keyed, inline_parent: &inline_parent, inline_bodies: &inline_bodies, live_choices: &live_choices, live_branches: &live_branches, records: &records, removing: &removing, edits: &edits, names: &names, asks: &asks, checked: &checked, used: &used, shown_on: &shown_on, tap_allowed: &tap_allowed };
         let rest = convert(self, &ctx, rest, "top", "", &mut buttons, &mut inputs)?;
         let start_body = if let Some(st) = starts.first() { convert(self, &ctx, body_of(st), "start", "", &mut buttons, &mut inputs)? } else { vec![] };
         let (app_name, theme, accent, ink, style, more) = {
@@ -7787,13 +8005,28 @@ impl<'a> Parser<'a> {
         if !nav_icons.is_empty() {
             nav_parts.extend(nav.iter().map(|x| text(nav_icons.get(x).map(String::as_str).unwrap_or(""))));
         }
+        for sc in &screens {
+            let name = cond_of(sc);
+            if inline_parent.contains_key(&name) {
+                let mut row = vec![at(St::Reply { parts: vec![piece("group start", vec![text("empty")])], buttons: vec![] }, sc)];
+                row.extend(convert(self, &ctx, body_of(sc), "screen", &name, &mut buttons, &mut inputs)?);
+                if live_choices.contains_key(&name) {
+                    let url = row_join(vec![text("/repeat-choice/"), text(&app_slug(&name)), text("/r"),
+                        route_key(self, &ctx, &name, &records[&name].0)]);
+                    row.push(at(St::Reply { parts: vec![piece("choice refresh", vec![url])], buttons: vec![] }, sc));
+                }
+                row.push(at(St::Reply { parts: vec![piece("group end", vec![])], buttons: vec![] }, sc));
+                inline_bodies.borrow_mut().insert(name, row);
+            }
+        }
         let mut made: Vec<S> = Vec::new();
         let mut denied: IndexMap<String, Vec<S>> = IndexMap::new();
         for s in &screens {
             let name = cond_of(s);
             let path = names[&name].clone();
             let unnamed = !has_heading(&body_of(s)) && !screen_parts[&name].values().any(|sig| has_heading(&sig.body.borrow()));
-            let mut b = convert(self, &ctx, body_of(s), "screen", &name, &mut buttons, &mut inputs)?;
+            let mut b = if let Some(row) = inline_bodies.borrow().get(&name) { row.clone() }
+                else { convert(self, &ctx, body_of(s), "screen", &name, &mut buttons, &mut inputs)? };
             if unnamed {
                 // a screen reader starts with the screen's heading: its name, for it alone
                 b.insert(0, at(St::Reply { parts: vec![piece("screen name", vec![text(&name)])], buttons: vec![] }, s));
@@ -7848,6 +8081,11 @@ impl<'a> Parser<'a> {
                 ]);
                 denied.insert(name.clone(), no);
             }
+            if let Some(parent) = inline_parent.get(&name) {
+                let response = at(St::Eval(builtin("redirect", vec![text(&names[parent])])), s);
+                made.push(at(St::Handler { cond: builtin("web_is", vec![text("GET"), text(&format!("{}/{{_record}}", path))]), body: RefCell::new(vec![response]) }, s));
+                continue;
+            }
             let Some((rec, items, key)) = records.get(&name).cloned() else {
                 let mut all = first;
                 all.extend(top(self, text(&path)));
@@ -7869,10 +8107,6 @@ impl<'a> Parser<'a> {
             let here = href(self, &ctx, &name, rec.clone());
             page.extend(top(self, here));
             page.extend(b);
-            if has_edits {
-                let e = editing(self, &name);
-                page.push(at(St::Assign { target: e, expr: text("") }, s));
-            }
             page.push(end.clone());
             page.push(at(St::Break, s));
             let same = cmp("==", ex(Ex::Concat(vec![field(rec.clone(), &key, &self.kinds.display_of(&key))])), builtin("form_value", vec![text("_record")]));
@@ -7956,9 +8190,16 @@ impl<'a> Parser<'a> {
             at(St::Assign { target: v.clone(), expr: got() }, s)
         };
         let home_path = names[&home_name].clone();
-        for s in &taps {
+        let mut all_taps: Vec<(S, Option<String>)> = Vec::new();
+        for name in live_choices.keys() {
+            let screen = screens.iter().find(|node| cond_of(node) == *name).unwrap();
+            let fake = at(St::Handler { cond: builtin("app_tap", vec![text("__stage")]), body: RefCell::new(vec![]) }, screen);
+            all_taps.push((fake, Some(name.clone())));
+        }
+        all_taps.extend(taps.iter().cloned().map(|s| (s, None)));
+        for (s, stage) in &all_taps {
             let label = cond_of(s);
-            let wher = buttons[&label].clone();
+            let wher = stage.as_ref().map(|sc| vec![sc.clone()]).unwrap_or_else(|| buttons[&label].clone());
             let own: Vec<String> = wher.iter().filter(|sc| records.contains_key(*sc)).cloned().collect();
             if !own.is_empty() && wher.len() > 1 {
                 let other = wher.iter().find(|sc| **sc != own[0]).unwrap();
@@ -7979,38 +8220,124 @@ impl<'a> Parser<'a> {
                 // thing changes none of its fields and goes back to the first screen.
                 let (rec, items, _) = records[sc].clone();
                 let gone = removing.contains(&label);
-                let boxes: Vec<Input> = inputs.get(sc).cloned().unwrap_or_default().into_iter().filter(|b| b.4.is_none() || !gone).collect();
-                let fills: Vec<S> = boxes.iter().map(|(kind, v, field, rules, _)| fill(kind, v, field, rules, s)).collect();
+                let all_boxes = inputs.get(sc).cloned().unwrap_or_default();
+                let strict = keyed.contains(sc);
+                if inline_parent.contains_key(sc) && all_boxes.len() > 5 {
+                    return Err(fail("A repeater supports at most five fields per row.".into(), s));
+                }
+                let controller = live_choices.get(sc);
+                if strict && all_boxes.iter().any(|(kind, v, _, _, f)|
+                    (kind != "text box" && !(kind == "choice" && controller.is_some_and(|c| v.var().map(|r| &r.name) == c.3.var().map(|r| &r.name)))) || f.is_none()) {
+                    return Err(fail("A matching record form currently supports only text boxes for fields of its record.".into(), s));
+                }
+                let read = if strict { "body_form_value" } else { "form_value" };
+                let parent = inline_parent.get(sc);
+                let row_prefix = parent.map(|_| route_key(self, &ctx, sc, &rec));
+                let name_of = |field: &str| if let Some(k) = &row_prefix {
+                    row_join(vec![text("r"), k.clone(), text("|"), text(field)])
+                } else { text(field) };
+                let boxes: Vec<Input> = all_boxes.iter().cloned().filter(|b| b.4.is_none() || !gone).collect();
+                let visible = |v: &E, st: S| -> S {
+                    if let Some(cond) = v.var().and_then(|r| record_input_guards.get(&(sc.to_string(), r.name.clone()))) {
+                        at(St::If { cond: cond.clone(), then: body(vec![st]), else_: RefCell::new(None) }, s)
+                    } else { st }
+                };
+                let mut fills: Vec<S> = boxes.iter().map(|(kind, v, field, rules, _)| visible(v, if strict { at(St::Assign { target: v.clone(), expr: builtin(read, vec![name_of(field)]) }, s) } else { fill(kind, v, field, rules, s) })).collect();
+                if strict {
+                    fills.splice(0..0, boxes.iter().map(|(_, v, _, _, _)| at(St::Assign { target: v.clone(), expr: text("") }, s)));
+                }
+                if !gone {
+                    if let Some((_, field, _, ctrl)) = controller {
+                        fills.retain(|st| !matches!(&st.k, St::Assign { target, .. } if target.var().map(|r| &r.name) == ctrl.var().map(|r| &r.name)));
+                        fills.insert(0, at(St::Assign { target: ctrl.clone(), expr: builtin(read, vec![name_of(field)]) }, s));
+                    }
+                }
                 let mut tests = Vec::new();
                 for (kind, v, field, rules, f) in &boxes {
                     if kind != "file box" && kind != "choice" && !rules.is_empty() && (f.is_some() || used[&label].contains(&v.var().map(|r| r.name.clone()).unwrap_or_default())) {
                         let problem = self.app_var(&format!("__problem {}", &field[2..]), &format!("their problem with {}", &field[2..]));
                         let wrong = self.app_var("__wrong", "their wrong boxes");
-                        tests.push(box_check(kind, v, field, rules, &problem, &wrong, s));
+                        fills.push(at(St::Assign { target: problem.clone(), expr: text("") }, s));
+                        tests.push(visible(v, box_check(kind, v, field, rules, &problem, &wrong, s, read, &name_of)));
                     }
                 }
-                let saves: Vec<S> = boxes.iter().filter_map(|(_, v, _, _, f)| f.as_ref().map(|f| at(St::Assign { target: f.clone(), expr: v.clone() }, s))).collect();
+                let saves: Vec<S> = boxes.iter().filter_map(|(_, v, field, _, f)| f.as_ref().map(|f| {
+                    let mut save = at(St::Assign { target: f.clone(), expr: v.clone() }, s);
+                    if strict {
+                        save = at(St::If { cond: builtin("body_form_has", vec![name_of(field)]), then: body(vec![save]), else_: RefCell::new(None) }, s);
+                    }
+                    visible(v, save)
+                })).collect();
                 // the address again: the key may change
-                let here = |p: &Parser| at(St::Eval(builtin("redirect", vec![href(p, &ctx, sc, rec.clone())])), s);
+                let here = |p: &Parser| at(St::Eval(builtin("redirect", vec![parent.map(|s| text(&names[s])).unwrap_or_else(|| href(p, &ctx, sc, rec.clone()))])), s);
                 let mut tb = body_of(s);
                 if ask_of(s).is_some() {
                     tb.remove(0); // asked on the screen, before the tap
                 }
                 let mut b = convert(self, &ctx, tb, "tap", "", &mut buttons, &mut inputs)?;
                 let saving = !saves.is_empty();
+                let mut clear = vec![];
+                if strict {
+                    let mut slots = vec!["active".to_owned()];
+                    for (kind, _, field, rules, _) in &all_boxes {
+                        slots.push(field.clone());
+                        if kind != "choice" && !rules.is_empty() { slots.push(format!("{} problem", field)); }
+                    }
+                    for slot in slots {
+                        clear.push(at(St::RemoveKey { table: draft_table(self, sc, &slot), key: href(self, &ctx, sc, rec.clone()) }, s));
+                    }
+                }
                 if saving {
-                    let mut nb = saves;
-                    let e = editing(self, sc);
-                    nb.push(at(St::Assign { target: e, expr: text("") }, s));
+                    let mut nb = if strict { clear.clone() } else { vec![] };
+                    nb.extend(saves);
+                    if !strict {
+                        let e = editing(self, sc);
+                        nb.push(at(St::Assign { target: e, expr: text("") }, s));
+                    }
                     nb.push(here(self));
                     nb.extend(b);
                     b = nb;
                 }
-                if !tests.is_empty() {
+                if gone && strict {
+                    b.splice(0..0, clear);
+                } else if gone && edits.get(sc).is_some_and(|edits| !edits.is_empty()) {
+                    let e = editing(self, sc);
+                    let cond = cmp("==", e.clone(), href(self, &ctx, sc, rec.clone()));
+                    b.insert(0, at(St::If { cond, then: body(vec![at(St::Assign { target: e, expr: text("") }, s)]), else_: RefCell::new(None) }, s));
+                }
+                if stage.is_some() {
+                    let mut keep = vec![at(St::Assign { target: draft_value(self, &ctx, sc, &rec, "active"), expr: num(1) }, s)];
+                    for (kind, v, field, rules, _) in &boxes {
+                        keep.push(at(St::Assign { target: draft_value(self, &ctx, sc, &rec, field), expr: v.clone() }, s));
+                        if kind != "choice" && !rules.is_empty() {
+                            keep.push(at(St::Assign { target: draft_value(self, &ctx, sc, &rec, &format!("{} problem", field)), expr: text("") }, s));
+                        }
+                    }
+                    let marker = draft_table(self, sc, "active");
+                    let room = logic("or", vec![draft_known(self, &ctx, sc, &rec), cmp("<", builtin("length", vec![marker]), num(24))]);
+                    b = vec![at(St::If { cond: room, then: body(keep), else_: RefCell::new(None) }, s)];
+                } else if !tests.is_empty() {
                     // the tap does its work only when every box it uses is right
                     let wrong = self.app_var("__wrong", "their wrong boxes");
                     let wrong2 = self.app_var("__wrong", "their wrong boxes");
-                    let otherwise = if saving {
+                    let otherwise = if saving && strict {
+                        let target = draft_value(self, &ctx, sc, &rec, "active");
+                        let mut keep = vec![at(St::Assign { target, expr: num(1) }, s)];
+                        for (kind, v, field, rules, _) in &boxes {
+                            let target = draft_value(self, &ctx, sc, &rec, field);
+                            keep.push(at(St::Assign { target, expr: v.clone() }, s));
+                            if kind != "choice" && !rules.is_empty() {
+                                let target = draft_value(self, &ctx, sc, &rec, &format!("{} problem", field));
+                                let expr = self.app_var(&format!("__problem {}", &field[2..]), &format!("their problem with {}", &field[2..]));
+                                keep.push(at(St::Assign { target, expr }, s));
+                            }
+                        }
+                        let marker = draft_table(self, sc, "active");
+                        let room = logic("or", vec![draft_known(self, &ctx, sc, &rec), cmp("<", builtin("length", vec![marker]), num(24))]);
+                        let target = self.app_var("__popup", "their popup");
+                        let full = at(St::Assign { target, expr: text("There are already 24 unsaved record drafts.") }, s);
+                        Some(vec![at(St::If { cond: room, then: body(keep), else_: RefCell::new(Some(vec![full])) }, s)])
+                    } else if saving {
                         let e = editing(self, sc);
                         Some(vec![at(St::Assign { target: e, expr: href(self, &ctx, sc, rec.clone()) }, s)])
                     } else {
@@ -8022,7 +8349,19 @@ impl<'a> Parser<'a> {
                     b = nb;
                 }
                 let go = if gone { at(St::Eval(builtin("redirect", vec![text(&home_path)])), s) } else { here(self) };
-                let same = cmp("==", href(self, &ctx, sc, rec.clone()), builtin("form_value", vec![text("_back")]));
+                let same = cmp("==", href(self, &ctx, sc, rec.clone()), builtin(read, vec![text("_back")]));
+                let same = if let Some(parent) = parent {
+                    let key = &records[sc].2;
+                    let row = row_join(vec![text("r"), ex(Ex::Concat(vec![field(rec.clone(), key, &self.kinds.display_of(key))]))]);
+                    logic("and", vec![cmp("==", row, builtin("form_value", vec![text("__row")])),
+                         cmp("==", builtin(read, vec![text("_back")]), text(&names[parent]))])
+                } else { same };
+                let same = if strict { logic("and", vec![builtin("body_form_valid", vec![]), same]) } else { same };
+                let same = if let Some((_, field, options, _)) = controller.filter(|_| !gone) {
+                    let mut allowed: Vec<E> = options.iter().map(|v| cmp("==", builtin(read, vec![name_of(field)]), text(v))).collect();
+                    let valid = if allowed.len() == 1 { allowed.remove(0) } else { logic("or", allowed) };
+                    logic("and", vec![same, valid])
+                } else { same };
                 let mut inner = vec![go];
                 inner.extend(fills);
                 inner.extend(b);
@@ -8032,7 +8371,9 @@ impl<'a> Parser<'a> {
                     at(St::Eval(builtin("redirect", vec![text(&home_path)])), s), // when the thing is no longer there
                     at(St::ForEach { var: rec, items, body: body(vec![find]), kind: RefCell::new(String::new()) }, s),
                 ];
-                made.push(at(St::Handler { cond: builtin("web_is", vec![text("POST"), text(&format!("/tap/{}", app_slug(&label)))]), body: RefCell::new(all) }, s));
+                let route = if stage.is_some() { format!("/repeat-choice/{}/{{__row}}", app_slug(sc)) }
+                    else { format!("/tap/{}{}", app_slug(&label), if parent.is_some() { "/{__row}" } else { "" }) };
+                made.push(at(St::Handler { cond: builtin("web_is", vec![text("POST"), text(&route)]), body: RefCell::new(all) }, s));
                 continue;
             }
             let mut first: Vec<S> = Vec::new();
@@ -8047,7 +8388,7 @@ impl<'a> Parser<'a> {
                     if kind != "file box" && kind != "choice" && !rules.is_empty() && used[&label].contains(&v.var().map(|r| r.name.clone()).unwrap_or_default()) {
                         let problem = self.app_var(&format!("__problem {}", &field[2..]), &format!("their problem with {}", &field[2..]));
                         let wrong = self.app_var("__wrong", "their wrong boxes");
-                        tests.push(box_check(&kind, &v, &field, &rules, &problem, &wrong, s));
+                        tests.push(box_check(&kind, &v, &field, &rules, &problem, &wrong, s, "form_value", &|field| text(field)));
                     }
                 }
                 for (kind, v, field, rules, _) in inputs.get(sc).cloned().unwrap_or_default() {

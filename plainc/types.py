@@ -1321,6 +1321,10 @@ class Checker:
                     self.eq(ts[1], TEXT, "The signature key must be text.")
                 return BOOL
             return INT if n == "web_status" else TEXT
+        if n in ("body_form_valid", "body_form_has"):
+            return BOOL
+        if n == "body_form_value":
+            return TEXT
         if n in ("form_value", "request_path", "redirect"):
             self.bot_word({"form_value": "the form field", "request_path": "the request path",
                            "redirect": "go to"}[n])

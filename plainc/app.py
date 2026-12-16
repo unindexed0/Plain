@@ -20,8 +20,8 @@ import difflib
 import os
 import re
 
-from .core import (Assign, Break, Builtin, Call, CallStmt, Cmp, Comprehension, Concat, Dec, Eval, Field, ForEach, FromJson,
-                   ForRange, FuncDef, Handler, If, RemoveValue, ListLit, Logic, Num, Print, Repeat, Reply, Text, Try, Var, While, stmt_exprs, walk_expr,
+from .core import (Assign, Bin, Break, Builtin, Call, CallStmt, Cmp, Comprehension, Concat, Dec, Eval, Field, ForEach, FromJson,
+                   ForRange, FuncDef, Handler, If, RemoveKey, RemoveValue, ListLit, Lookup, Logic, Num, Print, Repeat, Reply, Text, Try, Var, While, stmt_exprs, walk_expr,
                    walk_stmts)
 from .errors import EngError
 
@@ -79,7 +79,7 @@ def nearest_color(words):
 
 
 # The parts a screen can show: "show a ..." followed by one of these words.
-PIECES = ("heading", "title", "card", "progress", "stat", "picture", "link", "button", "box", "choice", "popup",
+PIECES = ("repeater", "heading", "title", "card", "progress", "stat", "picture", "link", "button", "box", "choice", "popup",
           "table", "roster")
 ICON_PIECES = ("heading", "title", "card", "stat", "link", "button")     # the parts that can have an icon
 PIECE_LIST = ("heading, title, card, table, progress ring, stat, picture, link, button, text box, number box, "
@@ -752,6 +752,8 @@ def box_rules(p, kind, label, toks):
         k = [t.kind for t in part]
         if len(part) == 1 and is_word(part[0], "required"):
             name, more = "required", []
+        elif len(part) == 2 and is_word(part[0], "matching") and k[1] == "STR" and kind == "text box":
+            name, more = "matching", [part[1].value]
         elif len(part) == 2 and is_word(part[0], "like") and k[1] == "STR":
             if kind not in TEXT_BOXES:
                 p.err(f'Only a text box can be like a pattern; a {kind} checks its number: from 1 to 100.')
@@ -786,7 +788,7 @@ def box_rules(p, kind, label, toks):
     if kind not in TEXT_BOXES:
         found["number"] = []
     out = []
-    for name in ("required", "number", "like", "from", "letters"):       # the order they are checked in
+    for name in ("required", "number", "like", "from", "letters", "matching"):       # the order they are checked in
         if name not in found:
             continue
         more = found[name]
@@ -798,6 +800,8 @@ def box_rules(p, kind, label, toks):
             msg = f"{label} must be a number."
         elif name == "like":
             msg = f"{label} is not written the right way."
+        elif name == "matching":
+            msg = f"{label} must match its related field."
         elif name == "from":
             msg = f"{label} must be from {more[0]} to {more[1]}."
         else:
@@ -823,9 +827,9 @@ def names_used(body):
     return names
 
 
-def box_check(kind, v, field, rules, problem, wrong):
+def box_check(kind, v, field, rules, problem, wrong, read="form_value", field_name=Text):
     """The checks of a box when a tap uses it: the first that fails puts its message under the box."""
-    raw = Builtin("form_value", [Text(field)])
+    raw = Builtin(read, [field_name(field)])
     typed = Cmp("!=", raw, Text(""))
     bound = (lambda x: Num(int(x))) if kind == "number box" else \
         (lambda x: Dec(float(x))) if kind == "decimal box" else (lambda x: Num(int(x)))
@@ -838,6 +842,9 @@ def box_check(kind, v, field, rules, problem, wrong):
         elif name == "number":
             tests.append((Logic("and", [typed, Logic("not", [Builtin("is_number", [raw])])]), rules[i + 1]))
             i += 2
+        elif name == "matching":
+            tests.append((Logic("and", [typed, Cmp("!=", raw, Builtin(read, [field_name(rules[i + 1])]))]), rules[i + 2]))
+            i += 3
         elif name == "like":
             tests.append((Logic("and", [typed, Logic("not", [Cmp("pattern", v, Text(rules[i + 1]))])]), rules[i + 2]))
             i += 3
@@ -867,6 +874,10 @@ def app_piece(p, toks):
     rest, sign = icon_of(p, toks[1:]) if w in ICON_PIECES else (toks[1:], "")
     sign_part = [Text(sign)] if sign else []         # the icon goes last (a card keeps it with the kinds of its lines)
     show = lambda kind, *args: p.at(Eval(Builtin("app_show", [Text(kind), *args] + (sign_part if kind not in ("card", "link card") else []))))
+    if w == "repeater":
+        if len(rest) != 1 or rest[0].kind != "STR":
+            p.err('Write a repeater with the name of a record screen: show a repeater "Address".')
+        return show(w, Text(rest[0].value))
     if w == "keyedpicker":
         fields = split_top(rest, ("COMMA",))
         if not 6 <= len(fields) <= 20:
@@ -1420,6 +1431,33 @@ def lower(root, p):
                     isinstance(st.expr.args[2], Field) and \
                     (st.expr.args[0].value.endswith(" box") or st.expr.args[0].value == "choice"):
                 edits.setdefault(name, []).append(edit_of(name, st.expr.args[2]).name)
+    # A record's unbound text discriminator is the same for drawing and saving.
+    record_input_guards = {}
+    def record_box(st):
+        if isinstance(st, Eval) and is_app_marker(st.expr, "app_show"):
+            args = st.expr.args
+            if (args[0].value.endswith(" box") or args[0].value == "choice") and isinstance(args[2], Field):
+                return args[2]
+    for screen_node in screens:
+        name = screen_node.cond.args[0].value
+        if name not in records:
+            continue
+        rec = records[name][0]
+        for branch in screen_node.body:
+            c = branch.cond if isinstance(branch, If) else None
+            if not (isinstance(c, Cmp) and c.op in ("==", "!=") and isinstance(c.left, Field)
+                    and isinstance(c.left.obj, Var) and c.left.obj.name == rec.name and isinstance(c.right, Text)):
+                continue
+            if edit_of(name, c.left).name in edits.get(name, []):
+                continue
+            for children, op in ((branch.then, c.op), (branch.else_ or [], "!=" if c.op == "==" else "==")):
+                for st in children:
+                    f = record_box(st)
+                    if f is not None:
+                        v = edit_of(name, f).name
+                        if edits[name].count(v) != 1:
+                            fail("A conditional record box must be the only box editing its field.", st)
+                        record_input_guards[name, v] = Cmp(op, c.left, c.right)
     used = {s.cond.args[0].value: names_used(s.body) for s in taps}       # what each tap reads or changes
     buttons = {}       # label -> screens it is on, in order
     inputs = {}        # screen -> [(kind, var, field name)]
@@ -1434,9 +1472,94 @@ def lower(root, p):
     def screens_of(screen):            # the screens a part is on: its own screen, or those that show a part of one's own
         return shown_on.get(screen[1], []) if isinstance(screen, tuple) else [screen]
 
+    def rule_offsets(rules):
+        i = 0
+        while i < len(rules):
+            yield i
+            i += {"required": 2, "number": 2, "like": 3, "matching": 3}.get(rules[i].value, 4)
+
+    def is_matching(st):
+        if not isinstance(st, Eval) or not is_app_marker(st.expr, "app_show"):
+            return False
+        a = st.expr.args
+        return a[0].value == "text box" and any(a[3:][i].value == "matching" for i in rule_offsets(a[3:]))
+    keyed = {s.cond.args[0].value for s in screens if any(is_matching(st) for st in walk_stmts(s.body))}
+    inline_parent = {}
+    inline_bodies = {}
+    for sc in screens:
+        parent = sc.cond.args[0].value
+        for st in walk_stmts(sc.body):
+            if not isinstance(st, Eval) or not is_app_marker(st.expr, "app_show") or st.expr.args[0].value != "repeater":
+                continue
+            target = st.expr.args[1].value
+            if (st not in sc.body or parent in records or target not in records or target not in keyed
+                    or target in inline_parent or parent in inline_parent.values()
+                    or not isinstance(records[target][1], Var) or records[target][1].scope != "user"
+                    or ("screen", target) in guards or ("screen", parent) in guards):
+                fail("A repeater needs one visitor-owned matching record screen on one ordinary screen, without screen role gates.", st)
+            inline_parent[target] = parent
+
+    def route_key(screen, rec):
+        key = records[screen][2]
+        return Builtin("path_part", [Concat([Field(rec, key, p.kinds.display_of(key))])])
+    def row_join(parts):
+        return Builtin("join", [ListLit(parts), Text("")])
+    def row_name(screen, rec, label):
+        return row_join([Text("r"), route_key(screen, rec), Text("|"), Text(label)])
+    live_branches = {}
+    live_choices = {}
+    for sc in screens:
+        name = sc.cond.args[0].value
+        if name not in inline_parent:
+            continue
+        rec = records[name][0]
+        choices = [st.expr.args for st in sc.body if isinstance(st, Eval)
+                   and is_app_marker(st.expr, "app_show") and st.expr.args[0].value == "choice"]
+        for branch in sc.body:
+            c = branch.cond if isinstance(branch, If) else None
+            if not (isinstance(c, Cmp) and c.op == "==" and isinstance(c.left, Field) and isinstance(c.right, Text)
+                    and isinstance(c.left.obj, Var) and c.left.obj.name == rec.name):
+                continue
+            found = [a for a in choices if isinstance(a[2], Field) and a[2].field == c.left.field]
+            if not found:
+                continue
+            if (len(found) != 1 or name in live_choices or branch.else_ or
+                not all(record_box(st) is not None and st.expr.args[0].value == "text box" for st in branch.then)):
+                fail("A repeater choice can show one branch containing only text boxes.", branch)
+            opt = found[0]
+            temp = edit_of(name, c.left)
+            live_choices[name] = (c.left, field_of(temp), [v.value for v in opt[3:]], temp)
+            live_branches[name, id(branch)] = (c, rec)
+            for st in branch.then:
+                v = edit_of(name, record_box(st)).name
+                if edits[name].count(v) != 1:
+                    fail("A conditional record box must be the only box editing its field.", st)
+                record_input_guards[name, v] = Cmp("==", temp, c.right)
+
+    def draft_table(screen, slot):
+        return var(f"__draft {slug(screen)} {slot}", f"their draft {slot} on {screen}")
+    def draft_key(screen, rec):
+        return href(screen, rec)
+    def draft_known(screen, rec):
+        return Builtin("known", [draft_table(screen, "active"), draft_key(screen, rec)])
+    def draft_value(screen, rec, slot):
+        return Lookup(draft_table(screen, slot), draft_key(screen, rec))
+
     def convert(stmts, where, screen):
         out = []
         for i, s in enumerate(stmts):
+            if (screen, id(s)) in live_branches:
+                c, rec = live_branches[screen, id(s)]
+                field = live_choices[screen][1]
+                def branch_ui(value):
+                    return at(Reply([piece("dependent start", [row_name(screen, rec, field), c.right])]), s) if value is None else at(
+                        If(Cmp("==", value, c.right),
+                           [at(Reply([piece("dependent start", [row_name(screen, rec, field), c.right])]), s)],
+                           [at(Reply([piece("dependent start", [row_name(screen, rec, field), c.right, Text("hidden")])]), s)]), s)
+                out += [at(If(draft_known(screen, rec), [branch_ui(draft_value(screen, rec, field))], [branch_ui(c.left)]), s)]
+                out += convert(s.then, where, screen)
+                out += [at(Reply([piece("dependent end", [])]), s)]
+                continue
             if isinstance(s, CallStmt) and s.call.func.part and where not in ("screen", "part"):
                 fail(f'"{s.call.func.display}" is a part of your own: it is shown on a screen, so put it in on the '
                      f'"..." screen (or in another part of your own).', s)
@@ -1471,6 +1594,15 @@ def lower(root, p):
                     out.append(at(ForEach(row, items, [at(Reply([line]), s)]), s))
                     out.append(at(Reply([piece(prefix + " end", [])]), s))
                     continue
+                if kind == "repeater":
+                    target = args[0].value
+                    rec, items, _ = records[target]
+                    row = inline_bodies[target]
+                    count = var("__inline count " + slug(target), "their repeated row count")
+                    inside = [at(If(Cmp(">=", count, Num(24)), [at(Break(), s)]), s),
+                              at(Assign(count, Bin("+", count, Num(1))), s)]
+                    out.extend([at(Assign(count, Num(0)), s), at(ForEach(rec, items, inside + row), s)])
+                    continue
                 if kind == "button":
                     label = args[0].value
                     buttons.setdefault(label, [])
@@ -1485,6 +1617,16 @@ def lower(root, p):
                     if boxes:                             # the boxes of its screens its tap uses, checked first
                         fields = [f for n, f in boxes.items() if n in used.get(label, ()) or n in saved]
                         parts = parts + [Text("")] * (4 - len(parts)) + [Text(" ".join(fields) or "none")]
+                    if screen in inline_parent:
+                        rec = records[screen][0]
+                        parts[1] = row_join([parts[1], Text("/r"), route_key(screen, rec)])
+                        if boxes and fields:
+                            split = []
+                            for f in fields:
+                                if split:
+                                    split.append(Text(" "))
+                                split.append(row_name(screen, rec, f))
+                            parts[4] = row_join(split)
                     if label in removing:                 # its tap removes the thing of its screen
                         parts = parts + [Text("")] * (5 - len(parts)) + [Text("danger")]
                 elif (kind.endswith(" box") or kind == "choice") and isinstance(args[1], Field):
@@ -1501,18 +1643,44 @@ def lower(root, p):
                     temp = edit_of(screen, f)
                     field = field_of(temp)
                     rules = list(args[2:]) if kind != "choice" else []
+                    for i in range(len(rules)):
+                        if rules[i].value != "matching":
+                            continue
+                        # Only rule tags may introduce a matching argument.
+                        if i not in rule_offsets(rules):
+                            continue
+                        target = rules[i + 1].value
+                        candidates = [st.expr.args[2] for screen_node in screens
+                            if screen_node.cond.args[0].value == screen
+                            for st in screen_node.body
+                            if isinstance(st, Eval) and is_app_marker(st.expr, "app_show")
+                            and st.expr.args[0].value == "text box" and st.expr.args[1].value == target
+                            and isinstance(st.expr.args[2], Field)]
+                        if len(candidates) != 1 or candidates[0].field == f.field:
+                            fail('A matching check names one different top-level text box on the same record screen.', s)
+                        rules[i + 1] = Text(field_of(edit_of(screen, candidates[0])))
                     opts = list(args[2:]) if kind == "choice" else []
                     inputs.setdefault(screen, []).append((kind, temp, field, [a.value for a in rules + opts], f))
-                    if rules:
-                        problem = problem_of(field)
-                        made_box = lambda value: at(Reply([piece(kind, [args[0], Text(field), Concat([value]),
-                                                                        Concat([problem])] + rules)]), s)
+                    if screen in keyed and f.field == records[screen][2]:
+                        fail("A matching record form must not edit its record key.", s)
+                    render_name = row_name(screen, rec, field) if screen in inline_parent else Text(field)
+                    render_rules = list(rules)
+                    if screen in inline_parent:
+                        for i in rule_offsets(rules):
+                            if rules[i].value == "matching":
+                                render_rules[i + 1] = row_name(screen, rec, rules[i + 1].value)
+                    draft = draft_value(screen, rec, field) if screen in keyed else temp
+                    if rules and kind != "choice":
+                        problem = draft_value(screen, rec, field + " problem") if screen in keyed else problem_of(field)
+                        made_box = lambda value: at(Reply([piece(kind, [args[0], render_name, Concat([value]),
+                                                                        Concat([problem if value is draft else Text("")])] + render_rules)]), s)
                     else:
-                        made_box = lambda value: at(Reply([piece(kind, [args[0], Text(field), Concat([value])] + opts)]), s)
-                    out.append(at(If(Cmp("==", editing(screen), href(screen, rec)), [made_box(temp)], [made_box(f)]), s))
-                    if rules:
-                        out.append(at(Assign(problem, Text("")), s))
+                        made_box = lambda value: at(Reply([piece(kind, [args[0], render_name, Concat([value])] + opts)]), s)
+                    present = draft_known(screen, rec) if screen in keyed else Cmp("==", editing(screen), href(screen, rec))
+                    out.append(at(If(present, [made_box(draft)], [made_box(f)]), s))
                     continue
+                elif kind == "text box" and any(args[2:][i].value == "matching" for i in rule_offsets(args[2:])):
+                    fail('A matching check needs a text box editing a field on a record screen.', s)
                 elif kind == "file box":
                     v, field = args[1], field_of(args[1])
                     for sc in screens_of(screen):
@@ -1614,12 +1782,20 @@ def lower(root, p):
     nav = [Text(n) for n in app["nav"]] + [Text(names[n]) for n in app["nav"]]
     if app["nav icons"]:
         nav += [Text(app["nav icons"].get(n, "")) for n in app["nav"]]
+    for sc in screens:
+        name = sc.cond.args[0].value
+        if name in inline_parent:
+            inline_bodies[name] = ([at(Reply([piece("group start", [Text("empty")])]), sc)]
+                                   + convert(sc.body, "screen", name)
+                                   + ([at(Reply([piece("choice refresh", [row_join([Text("/repeat-choice/"),
+                                       Text(slug(name)), Text("/r"), route_key(name, records[name][0])])])]), sc)] if name in live_choices else [])
+                                   + [at(Reply([piece("group end", [])]), sc)])
     made, denied = [], {}
     for s in screens:
         name = s.cond.args[0].value
         path = names[name]
         unnamed = not has_heading(s.body) and not any(has_heading(sig.body) for sig in screen_parts[name].values())
-        body = convert(s.body, "screen", name)
+        body = inline_bodies[name] if name in inline_parent else convert(s.body, "screen", name)
         if unnamed:                       # a screen reader starts with the screen's heading: its name, for it alone
             body = [at(Reply([piece("screen name", [Text(name)])]), s)] + body
         first = []
@@ -1639,6 +1815,10 @@ def lower(root, p):
                 at(Reply([piece("text", [Text(f"Your account can't open the {name} screen.")])]), s),
                 at(Reply([piece("link", [Text(f"Back to {home_name}"), Text(names[home_name])])]), s),
                 at(Reply([piece("group end", [])]), s), end, at(Reply([piece("not allowed", [])]), s)]
+        if name in inline_parent:
+            made.append(at(Handler(Builtin("web_is", [Text("GET"), Text(path + "/{_record}")]),
+                                   [at(Eval(Builtin("redirect", [Text(names[inline_parent[name]])])), s)]), s))
+            continue
         if name not in records:
             made.append(at(Handler(Builtin("web_is", [Text("GET"), Text(path)]), first + top(Text(path)) + body + [end]), s))
             continue
@@ -1649,8 +1829,7 @@ def lower(root, p):
             fail(f'The boxes on the "{name}" screen change the {rec.display} when a button is tapped: add one, like '
                  f'show a button "Save".', s)
         found = var("__found", "their found")
-        after = [at(Assign(editing(name), Text("")), s)] if edits.get(name) else []
-        page = [at(Assign(found, Num(1)), s)] + top(href(name, rec)) + body + after + [end, at(Break(), s)]
+        page = [at(Assign(found, Num(1)), s)] + top(href(name, rec)) + body + [end, at(Break(), s)]
         same = Cmp("==", Concat([Field(rec, key, p.kinds.display_of(key))]), Builtin("form_value", [Text("_record")]))
         home = names[home_name]
         missing = top(Builtin("request_path", [])) + [
@@ -1728,32 +1907,96 @@ def lower(root, p):
             return at(If(Builtin("is_number", [got]), [at(Assign(v, Builtin(conv, [got])), s)], [at(Assign(v, zero), s)]), s)
         return at(Assign(v, got), s)
 
-    def record_tap(s, label, sc):
+    def record_tap(s, label, sc, stage_only=False):
         """A tap on the screen for one thing: find the thing by the address the tap was sent from, keep what was
         typed, check it, change the thing's fields and then do the tap's own work. A tap that removes the thing
         changes none of its fields and goes back to the first screen."""
         rec, items, key = records[sc]
         gone = label in removing
-        boxes = [b for b in inputs.get(sc, []) if b[4] is None or not gone]
-        fills = [fill(kind, v, field, rules, s) for kind, v, field, rules, _ in boxes]
-        tests = [box_check(kind, v, field, rules, problem_of(field), wrong()) for kind, v, field, rules, f in boxes
-                 if rules and kind not in ("file box", "choice") and (f is not None or v.name in used[label])]
+        all_boxes = inputs.get(sc, [])
+        strict = sc in keyed
+        if sc in inline_parent and len(all_boxes) > 5:
+            fail("A repeater supports at most five fields per row.", s)
+        controller = live_choices.get(sc)
+        if strict and any((kind != "text box" and not (kind == "choice" and controller and v.name == controller[3].name))
+                          or f is None for kind, v, _, _, f in all_boxes):
+            fail("A matching record form currently supports only text boxes for fields of its record.", s)
+        read = "body_form_value" if strict else "form_value"
+        name = (lambda field: row_name(sc, rec, field)) if sc in inline_parent else Text
+        boxes = [b for b in all_boxes if b[4] is None or not gone]
+        def visible(v, st):
+            cond = record_input_guards.get((sc, v.name))
+            return at(If(cond, [st]), s) if cond is not None else st
+        fills = [visible(v, at(Assign(v, Builtin(read, [name(field)])), s) if strict else fill(kind, v, field, rules, s)) for kind, v, field, rules, _ in boxes]
+        if strict:
+            fills = [at(Assign(v, Text("")), s) for kind, v, _, _, _ in boxes] + fills
+            if controller and not gone:
+                ctrl = controller[3]
+                fills = [st for st in fills if not isinstance(st, Assign) or not isinstance(st.target, Var) or st.target.name != ctrl.name]
+                fills.insert(0, at(Assign(ctrl, Builtin(read, [name(controller[1])])), s))
+        tests = [visible(v, box_check(kind, v, field, rules, problem_of(field), wrong(), read, name)) for kind, v, field, rules, f in boxes
+                 if rules and kind not in ("file box", "choice") and (f is not None or v.name in used.get(label, ()))]
+        for kind, v, field, rules, f in boxes:
+            if rules and kind not in ("file box", "choice") and (f is not None or v.name in used.get(label, ())):
+                fills.append(at(Assign(problem_of(field), Text("")), s))
         for st in walk_stmts(tests):
             at(st, s)
-        saves = [at(Assign(f, v), s) for _, v, _, _, f in boxes if f is not None]
-        here = lambda: at(Eval(Builtin("redirect", [href(sc, rec)])), s)     # the address again: the key may change
+        def save_field(f, v, field):
+            save = at(Assign(f, v), s)
+            if strict:
+                save = at(If(Builtin("body_form_has", [name(field)]), [save]), s)
+            return visible(v, save)
+        saves = [save_field(f, v, field) for _, v, field, _, f in boxes if f is not None]
+        here = lambda: at(Eval(Builtin("redirect", [Text(names[inline_parent[sc]]) if sc in inline_parent else href(sc, rec)])), s)     # the address again: the key may change
         body = convert(s.body, "tap", None)
+        def draft_slots():
+            return ["active"] + [slot for kind, v, field, rules, f in all_boxes
+                                for slot in ([field, field + " problem"] if rules and kind != "choice" else [field])]
+        clear = [at(RemoveKey(draft_table(sc, slot), draft_key(sc, rec)), s) for slot in draft_slots()] if strict else []
         if saves:
-            body = saves + [at(Assign(editing(sc), Text("")), s), here()] + body
-        if tests:                             # the tap does its work only when every box it uses is right
-            body = [at(Assign(wrong(), Num(0)), s)] + tests + [
-                at(If(Cmp("==", wrong(), Num(0)), body, [at(Assign(editing(sc), href(sc, rec)), s)] if saves else []), s)]
+            body = (clear + saves if strict else saves + [at(Assign(editing(sc), Text("")), s)]) + [here()] + body
+        if gone and edits.get(sc):
+            body = (clear if strict else [at(If(Cmp("==", editing(sc), href(sc, rec)), [at(Assign(editing(sc), Text("")), s)]), s)]) + body
+        if stage_only:
+            keep = [at(Assign(draft_value(sc, rec, "active"), Num(1)), s)]
+            for kind, v, field, rules, f in boxes:
+                keep.append(at(Assign(draft_value(sc, rec, field), v), s))
+                if rules and kind != "choice":
+                    keep.append(at(Assign(draft_value(sc, rec, field + " problem"), Text("")), s))
+            room = Logic("or", [draft_known(sc, rec), Cmp("<", Builtin("length", [draft_table(sc, "active")]), Num(24))])
+            body = [at(If(room, keep), s)]
+        elif tests:                             # the tap does its work only when every box it uses is right
+            invalid = [at(Assign(editing(sc), href(sc, rec)), s)] if saves else []
+            if strict and saves:
+                keep = [at(Assign(draft_value(sc, rec, "active"), Num(1)), s)]
+                for kind, v, field, rules, f in boxes:
+                    keep.append(at(Assign(draft_value(sc, rec, field), v), s))
+                    if rules and kind != "choice":
+                        keep.append(at(Assign(draft_value(sc, rec, field + " problem"), problem_of(field)), s))
+                room = Logic("or", [draft_known(sc, rec), Cmp("<", Builtin("length", [draft_table(sc, "active")]), Num(24))])
+                invalid = [at(If(room, keep, [at(Assign(popup(), Text("There are already 24 unsaved record drafts.")), s)]), s)]
+            body = [at(Assign(wrong(), Num(0)), s)] + tests + [at(If(Cmp("==", wrong(), Num(0)), body, invalid), s)]
         back = names[home_name] if gone else None
         go = at(Eval(Builtin("redirect", [Text(back)])), s) if back else here()
-        same = Cmp("==", href(sc, rec), Builtin("form_value", [Text("_back")]))
+        same = Cmp("==", href(sc, rec), Builtin(read, [Text("_back")]))
+        if sc in inline_parent:
+            row = Field(rec, key, p.kinds.display_of(key))
+            same = Logic("and", [Cmp("==", row_join([Text("r"), Concat([row])]), Builtin("form_value", [Text("__row")])),
+                                 Cmp("==", Builtin(read, [Text("_back")]), Text(names[inline_parent[sc]]))])
+        if strict:
+            same = Logic("and", [Builtin("body_form_valid", []), same])
+        if controller and not gone:
+            options = [Cmp("==", Builtin(read, [name(controller[1])]), Text(v)) for v in controller[2]]
+            valid_choice = options[0] if len(options) == 1 else Logic("or", options)
+            same = Logic("and", [same, valid_choice])
         return [at(Eval(Builtin("redirect", [Text(names[home_name])])), s),     # when the thing is no longer there
                 at(ForEach(rec, items, [at(If(same, [go] + fills + body + [at(Break(), s)]), s)]), s)]
 
+    for sc in live_choices:
+        stage = next(s for s in screens if s.cond.args[0].value == sc)
+        fake = at(Handler(Builtin("app_tap", [Text("__stage")]), []), stage)
+        made.append(at(Handler(Builtin("web_is", [Text("POST"), Text("/repeat-choice/" + slug(sc) + "/{__row}")]),
+                               record_tap(fake, "__stage", sc, stage_only=True)), stage))
     for s in taps:
         label = s.cond.args[0].value
         where = buttons[label]
@@ -1763,7 +2006,7 @@ def lower(root, p):
             fail(f'The button "{label}" is on the "{own[0]}" screen, which shows one {records[own[0]][0].display}, and '
                  f'also on the "{other}" screen: give one of them other words.', s)
         if own:
-            made.append(at(Handler(Builtin("web_is", [Text("POST"), Text("/tap/" + slug(label))]),
+            made.append(at(Handler(Builtin("web_is", [Text("POST"), Text("/tap/" + slug(label) + ("/{__row}" if own[0] in inline_parent else ""))]),
                                    record_tap(s, label, own[0])), s))
             continue
         first = [at(Eval(Builtin("redirect", [Text(names[where[0]])])), s)] if len(where) > 1 else []
@@ -1772,7 +2015,7 @@ def lower(root, p):
             fills = [at(Eval(Builtin("redirect", [Text(names[sc])])), s)]
             tests = []
             for kind, v, field, rules, _ in inputs.get(sc, []):
-                if rules and kind not in ("file box", "choice") and v.name in used[label]:
+                if rules and kind not in ("file box", "choice") and v.name in used.get(label, ()):
                     tests.append(box_check(kind, v, field, rules, problem_of(field), wrong()))
                     for st in walk_stmts(tests[-1:]):
                         at(st, s)

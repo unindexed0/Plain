@@ -1809,6 +1809,13 @@ def app_piece(kind, parts, csrf="", nonce="", visitor_zone=False):
         return '<tr class="opens-row">' + "".join(out) + "</tr>"
     if kind == "table end":
         return '</tbody></table></div><p class="none" hidden>Nothing matches the search.</p></div>'
+    if kind == "dependent start":
+        state = " hidden disabled" if len(parts) > 2 else ""
+        return f'<fieldset data-repeat-controller="{e(parts[0])}" data-repeat-when="{e(parts[1])}"{state}>'
+    if kind == "dependent end":
+        return "</fieldset>"
+    if kind == "choice refresh":
+        return f'<button type="submit" formaction="{e(parts[0])}" formnovalidate data-repeat-refresh>Show fields</button>'
     if kind == "group start":
         return f'<div class="{e(parts[0])}">'
     if kind == "group end":
@@ -1909,6 +1916,9 @@ def app_piece(kind, parts, csrf="", nonce="", visitor_zone=False):
             elif r == "number":
                 typ += f' data-number="{e(rules[i + 1])}"'
                 i += 2
+            elif r == "matching":
+                typ += f' data-matching="{e(rules[i + 1])}" data-matching-message="{e(rules[i + 2])}"'
+                i += 3
             elif r == "like":
                 typ += f' data-like="{e(rules[i + 1])}" data-like-message="{e(rules[i + 2])}"'
                 i += 3

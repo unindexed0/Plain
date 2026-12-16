@@ -1371,11 +1371,54 @@ that's all.
 
 Every tap on that screen first finds the thing by the screen's address, then keeps what was typed in its boxes and
 checks them; when they are right it changes the thing's fields and then runs its own sentences (the address follows a
-changed field). When a box is wrong nothing is changed and the same screen shows what was typed with the messages. A
+changed field). When a box is wrong nothing is changed and the same screen shows what was typed with the messages.
+The visitor's latest invalid record edit for a screen stays visible on refresh at that record's address. It is replaced
+by a later invalid record edit on the same screen, cleared by a successful save on that screen, or cleared when the
+draft's record is removed. Other records show saved fields without the draft's messages. A
 tap that removes the screen's thing (`remove the shard from their shards`) changes none of its fields, goes to the first
 screen of the app (unless it goes somewhere itself), and its button is drawn as one that removes something. An address
 with no such thing is a page that says so, with a link to the first screen, and the answer `404 Not Found`. A screen for
 one thing can't be in the navigation bar, and every link to it says which thing; the compiler checks both.
+
+Conditional record boxes. A direct box in a top-level `if the category of the address is "office"` (or `is not`,
+including the opposite branch) is filled, checked and saved only when that condition is true for the current
+record. The compared text field must not itself have a box on that screen. Use a different field for each conditional
+box. A hidden field keeps its previous saved value; submitting a value for it does not change it. This is a
+server-rendered condition: changing a box in an unsaved form does not toggle another box.
+
+A text box that edits a record can add `matching "City"` to compare with the text submitted for a different,
+top-level text box named "City" on that record screen. The comparison is exact and case-sensitive. Empty values
+pass this comparison unless the box is also `required`. The check runs in the browser as the values are edited,
+on Save, and again on the server. It marks the box that states the check. For example:
+
+```plain
+show a text box "City" as the city of the address, required.
+if the category of the address is "office"
+  show a text box "Confirm city" as the confirmation of the address, required, matching "City".
+that's all.
+```
+
+A record form with a matching rule accepts text boxes editing its record fields, and the one controlling choice in a repeater. Its tap reads
+only URL-encoded POST body fields, not URL query parameters. Duplicate names, malformed encodings or more than
+128 fields reject the tap without changing the record. Missing optional inputs do not overwrite saved fields;
+missing required inputs still fail validation. A matching form must not edit its record key. It holds at most
+24 distinct invalid address drafts per visitor and screen, keyed by the record address. A save or removal clears
+only that record's draft. Refreshing one address does not consume another address's draft.
+
+An ordinary screen can embed one visitor-owned matching record screen by writing `show a repeater "Address".`
+The embedded screen supplies each row's fields and Save and Remove buttons, and the ordinary screen supplies its
+Add button. There is one HTML form. Each row's control names and button routes carry that record's existing key,
+so a Save checks and changes only its own row, and Remove does not check the removed row. The record screen acts
+as a template and its individual URL returns to the ordinary screen. No screen role guards, more than five fields per row, or nesting are supported. At most the first 24 rows are shown.
+
+A repeating row can have one top-level choice controlling one immediate text-box-only branch, such as
+`show a choice "Kind" of "home" and "office" as the category of the address` followed by
+`if the category of the address is "office"`. Changing Kind changes the visible boxes without saving. Hiding a
+branch disables its controls and clears their visible messages; a hidden field cannot be saved. Save checks the
+submitted choice against its offered values before computing the branch on the server. With JavaScript disabled,
+the row's Show fields button updates only the draft and reveals that branch without a save or required-field check.
+
+See `examples/apps/addresses.eng` for Add, Save and Remove in a single form.
 
 Arranging parts. On a phone a screen is one column; on a computer (960 pixels and wider) it is wider and its boxes and
 buttons keep a size made for reading. A group arranges the parts written in it, and groups can be inside each other:

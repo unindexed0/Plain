@@ -1051,6 +1051,12 @@ class Gen:
             return self.truthy("pl_oidc_current", "")
         if n == "web_is":
             return self.truthy("pl_web_is", f"ptr {vs[0]}, ptr {vs[1]}")
+        if n in ("body_form_valid", "body_form_has", "body_form_value"):
+            symbol = "pl_" + n
+            arg = "" if n == "body_form_valid" else f"ptr {a}"
+            ret = "ptr" if n == "body_form_value" else "i32"
+            self.cdecls[symbol] = f"declare {ret} @{symbol}({'ptr' if arg else ''})"
+            return self.call(ret, symbol, arg) if ret == "ptr" else self.truthy(symbol, arg)
         if n == "form_value":
             return self.call("ptr", "pl_form_value", f"ptr {a}")
         if n == "form_choice":

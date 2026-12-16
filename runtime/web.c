@@ -152,6 +152,8 @@ typedef struct {
     Upload uploads[64];
     int upload_count, bad_upload, oidc_response;
     char **keys, **vals;         /* form fields, from the query, the body and the path */
+    List *strict_form;           /* lazily parsed body-only pairs, for opted-in generated forms */
+    int strict_form_state;      /* 0 unread, 1 valid, -1 malformed */
     size_t file_len;
     const char *forced_type, *allow;
 } Request;
@@ -1306,6 +1308,8 @@ static int take_request(void) {
         if (q) *q = 0;
         rq->raw_query = q ? q+1 : "";
         path = target;
+        rq->strict_form_state = 0;
+        rq->strict_form = NULL;
         nfields = 0;
         keys = vals = NULL;
         if (q) add_form(q + 1);
@@ -1844,6 +1848,83 @@ int32_t pl_web_is(const char *m, const char *pattern) {
     return 1;
 }
 
+/* The opted-in address form consumes only canonical URL-encoded body pairs.
+   Parse once per request; do not mutate the older merged form table. */
+static int valid_body_utf8(const unsigned char *p) {
+    while (*p) {
+        unsigned a = *p++, lo = 0x80, hi = 0xbf, n;
+        if (a < 0x80) continue;
+        if (a >= 0xc2 && a <= 0xdf) n = 1;
+        else if (a >= 0xe0 && a <= 0xef) {
+            n = 2;
+            if (a == 0xe0) lo = 0xa0;
+            if (a == 0xed) hi = 0x9f;
+        } else if (a >= 0xf0 && a <= 0xf4) {
+            n = 3;
+            if (a == 0xf0) lo = 0x90;
+            if (a == 0xf4) hi = 0x8f;
+        } else return 0;
+        if (*p < lo || *p > hi) return 0;
+        p++;
+        for (; n > 1; n--, p++)
+            if (*p < 0x80 || *p > 0xbf) return 0;
+    }
+    return 1;
+}
+
+int pl_body_form_valid(void) {
+    if (rq->strict_form_state) return rq->strict_form_state > 0;
+    rq->strict_form_state = -1;
+    const char *media = pl_request_header("Content-Type");
+    size_t ml = strcspn(media, ";");
+    const char *wanted = "application/x-www-form-urlencoded";
+    if (ml != strlen(wanted) || strncasecmp(media, wanted, ml) || strcmp(method, "POST") || rq->raw_len > 65536)
+        return 0;
+    const char *s = rq->raw_body, *end = s + rq->raw_len;
+    if (memchr(s, 0, rq->raw_len)) return 0;
+    List *pairs = pl_list_new();
+    while (s < end) {
+        const char *stop = memchr(s, '&', end - s);
+        if (!stop) stop = end;
+        const char *eq = memchr(s, '=', stop - s);
+        if (!eq || eq == s || pairs->len >= 256) return 0;
+        for (const char *q = s; q < stop; q++) {
+            if (*q != '%') continue;
+            if (stop - q < 3 || hex(q[1]) < 0 || hex(q[2]) < 0 || (q[1] == '0' && q[2] == '0'))
+                return 0;
+            q += 2;
+        }
+        char *k = url_decode(s, eq - s, 1);
+        char *v = url_decode(eq + 1, stop - eq - 1, 1);
+        if (!valid_body_utf8((const unsigned char *)v)) return 0;
+        for (const char *q = k; *q; q++)
+            if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9')) && *q != '-' && *q != '_' && *q != '.' && *q != '%' && *q != '|' && *q != '~')
+                return 0;
+        for (int64_t i = 0; i < pairs->len; i += 2)
+            if (!strcmp(k, (const char *)(intptr_t)pairs->items[i])) return 0;
+        pl_list_add(pairs, (int64_t)(intptr_t)k);
+        pl_list_add(pairs, (int64_t)(intptr_t)v);
+        if (stop == end) break;
+        if (stop + 1 == end) return 0;
+        s = stop + 1;
+    }
+    rq->strict_form = pairs;
+    rq->strict_form_state = 1;
+    return 1;
+}
+
+static const char *body_field(const char *name) {
+    if (!pl_body_form_valid()) return NULL;
+    List *pairs = rq->strict_form;
+    for (int64_t i = 0; i < pairs->len; i += 2)
+        if (!strcmp(name, (const char *)(intptr_t)pairs->items[i]))
+            return (const char *)(intptr_t)pairs->items[i + 1];
+    return NULL;
+}
+
+int pl_body_form_has(const char *name) { return body_field(name) != NULL; }
+char *pl_body_form_value(const char *name) { return pl_strdup(nz(body_field(name))); }
+
 char *pl_form_value(const char *name) {
     for (int i = 0; i < nfields; i++)
         if (!strcmp(keys[i], nz(name))) return vals[i];
@@ -2183,7 +2264,8 @@ static const char APP_CSS[] =
     "1;background:var(--soft);min-height:40px}[data-record-list] .list-heads button{font:inherit}[data-record-list]"
     " [data-sort=ascending] button::after{content:\" \\2191\"}[data-record-list] [data-sort=descending] button::after{"
     "content:\" \\2193\"}[data-record-list] li.opens-row{position:relative}[data-record-list] li:has(.row-link:focus-v"
-    "isible){box-shadow:inset 3px 0 var(--accent)}";
+    "isible){box-shadow:inset 3px 0 var(--accent)}fieldset[data-repeat-controller][hidden],[data-repeat-refresh][hi"
+    "dden]{display:none}";
 
 static const char APP_JS[] =
     "(function () {\nvar zone = Intl.DateTimeFormat().resolvedOptions().timeZone;\nif (zone && zone.length <= 200 && "
@@ -2192,226 +2274,237 @@ static const char APP_JS[] =
     " ? \"; Secure\" : \"\");\nif (zone != \"UTC\" && document.getElementById(\"plain-zone-needed\") && document.cookie.spli"
     "t(/;\\s*/).includes(zoneCookie)) {\nlocation.reload();\nreturn;\n}\n}\n}\nvar outside = function (d, e) {\nvar r = d.g"
     "etBoundingClientRect();\nreturn e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r"
-    ".bottom;\n};\nvar start = function () {\ndocument.querySelectorAll(\"[data-table]\").forEach(function (box) {\nvar t"
-    "able = box.querySelector(\"table\"), list = !table;\nvar body = list ? box.querySelector(\"ul\") : table.tBodies[0]"
-    ";\nvar rows = [].slice.call(list ? body.children : body.rows);\nif (list) rows.forEach(function (row) { row.cell"
-    "s = row.children; });\nvar heads = [].slice.call((list ? box.querySelector(\".list-heads\").children : table.tHea"
-    "d.rows[0].cells)), by = -1, dir = 1;\nvar data = box.querySelector('script[type=\"application/x-plain-rows\"],nos"
-    "cript[data-plain-records]');\nvar refresh;\nif (data) {\nvar decode = function (s) {\nreturn s.replace(/<[^>]+>/g,"
-    " \"\").replace(/&lt;/g, \"<\").replace(/&gt;/g, \">\")\n.replace(/&quot;/g, '\"').replace(/&#39;/g, \"'\").replace(/&amp"
-    ";/g, \"&\");\n};\nrows = data.textContent.trim().split(/\\s*(?=<(?:tr|li)[ >])/).map(function (html, index) {\nvar c"
-    "ells = [], key = html.match(/class=\"row-link\" href=\"([^\"]*)\"/);\nhtml.replace(list ? /<span( class=\"num\")?>([\\s"
-    "\\S]*?)<\\/span>/g : /<td( class=\"num\")?>([\\s\\S]*?)<\\/td>/g, function (_, num, content) {\ncells.push({className:"
-    " num ? \"num\" : \"\", textContent: decode(content)});\n});\nreturn {key: key ? key[1] : String(index), html: html, "
-    "cells: cells, textContent: decode(html)};\n});\ndata.remove();\nvar pane = body.parentNode;\nif (!list) pane = tab"
-    "le.parentNode;\nvar visible = rows, selected = null, height = 52;\npane.classList.add(\"windowed\");\npane.tabIndex"
-    " = 0;\npane.setAttribute(\"aria-label\", (list ? \"List\" : \"Table\") + \". Use arrow keys to select an item.\");\nvar "
-    "pad = function () {\nvar tr = list ? body.appendChild(document.createElement(\"li\")) : body.insertRow();\ntr.setA"
-    "ttribute(\"aria-hidden\", \"true\");\nif (!list) tr.insertCell().colSpan = heads.length;\nreturn tr;\n};\nvar before ="
-    " pad(), after = pad(), mounted = new Map();\nvar paint = function () {\nvar first = Math.max(0, Math.floor(pane."
-    "scrollTop / height) - 4);\nvar end = Math.min(visible.length, Math.ceil((pane.scrollTop + pane.clientHeight) / "
-    "height) + 4);\nvar wanted = new Set(visible.slice(first, end));\nmounted.forEach(function (node, row) {\nif (!wan"
-    "ted.has(row)) {\nif (node.contains(document.activeElement)) pane.focus({preventScroll:true});\nnode.remove();\nmo"
-    "unted.delete(row);\n}\n});\n(list ? before : before.cells[0]).style.height = first * height + \"px\";\n(list ? after"
-    " : after.cells[0]).style.height = (visible.length - end) * height + \"px\";\nvar next = after;\nfor (var j = end -"
-    " 1; j >= first; j--) {\nvar row = visible[j], node = mounted.get(row);\nif (!node) {\nnext.insertAdjacentHTML(\"be"
-    "forebegin\", row.html);\nnode = next.previousElementSibling;\nmounted.set(row, node);\n} else if (node.nextElement"
-    "Sibling !== next) body.insertBefore(node, next);\nif (list) {\nnode.setAttribute(\"aria-posinset\", j + 1);\nnode.s"
-    "etAttribute(\"aria-setsize\", visible.length);\nnode.dataset.selected = row.key === selected;\n} else {\nnode.setAt"
-    "tribute(\"aria-rowindex\", j + 2);\nnode.setAttribute(\"aria-selected\", row.key === selected);\n}\nnext = node;\n}\n};"
-    "\nvar reveal = function (index) {\npane.scrollTop = Math.max(0, index * height - pane.clientHeight / 2);\npaint()"
-    ";\n};\nrefresh = function () {\nvisible = rows.filter(function (r) { return !r.hidden; });\nif (!list) table.setAt"
-    "tribute(\"aria-rowcount\", visible.length + 1);\npaint();\nreveal(visible.findIndex(function (r) { return r.key =="
-    "= selected; }));\n};\nvar select = function (e) {\nvar tr = e.target.closest(list ? \"li[aria-posinset]\" : \"tr[ari"
-    "a-rowindex]\");\nif (!tr) return;\nselected = visible[(list ? Number(tr.getAttribute(\"aria-posinset\")) - 1 : Numb"
-    "er(tr.getAttribute(\"aria-rowindex\")) - 2)].key;\npaint();\n};\nbody.addEventListener(\"click\", select);\nbody.addEv"
-    "entListener(\"focusin\", select);\npane.addEventListener(\"keydown\", function (e) {\nif (e.target !== pane && !body"
-    ".contains(e.target)) return;\nif (!visible.length || e.key !== \"ArrowDown\" && e.key !== \"ArrowUp\") return;\ne.pr"
-    "eventDefault();\nvar old = visible.findIndex(function (r) { return r.key === selected; });\nvar index = Math.max"
-    "(0, Math.min(visible.length - 1, old + (e.key === \"ArrowDown\" ? 1 : -1)));\nselected = visible[index].key;\nreve"
-    "al(index);\nvar link = mounted.get(visible[index]).querySelector(\"a\");\nif (link) link.focus({preventScroll:true"
-    "});\n});\npane.addEventListener(\"scroll\", paint);\nnew ResizeObserver(paint).observe(pane);\nrefresh();\n}\nvar valu"
-    "e = function (row, i) {\nvar cell = row.cells[i];\nreturn cell.className == \"num\" ? parseFloat(cell.textContent."
-    "replace(/,/g, \"\")) : cell.textContent.toLowerCase();\n};\nheads.forEach(function (th, i) {\nif (rows.length && ro"
-    "ws.every(function (r) { return r.cells[i].className == \"num\"; })) th.className = \"num\";\nth.querySelector(\"butt"
-    "on\").addEventListener(\"click\", function () {\ndir = by == i ? -dir : 1;\nby = i;\nheads.forEach(function (h) { h."
-    "removeAttribute(list ? \"data-sort\" : \"aria-sort\"); });\nth.setAttribute(list ? \"data-sort\" : \"aria-sort\", dir ="
-    "= 1 ? \"ascending\" : \"descending\");\nrows.sort(function (a, b) {\nvar x = value(a, i), y = value(b, i);\nif (typeo"
-    "f x != typeof y) return typeof x == \"number\" ? -dir : dir;\nreturn (x < y ? -1 : x > y ? 1 : 0) * dir;\n});\nif ("
-    "refresh) refresh();\nelse rows.forEach(function (r) { body.appendChild(r); });\n});\n});\nvar search = box.querySe"
-    "lector(\".search\"), none = box.querySelector(\".none\");\nif (rows.length > 5) {\nsearch.hidden = false;\nsearch.add"
-    "EventListener(\"keydown\", function (e) { if (e.key == \"Enter\") e.preventDefault(); });\nsearch.addEventListener("
-    "\"input\", function () {\nvar words = search.value.toLowerCase().trim(), shown = 0;\nrows.forEach(function (r) {\nr"
-    ".hidden = words != \"\" && r.textContent.toLowerCase().indexOf(words) < 0;\nif (!r.hidden) shown++;\n});\nnone.hidd"
-    "en = shown > 0;\nif (refresh) refresh();\n});\n}\n});\ndocument.querySelectorAll(\".tabs\").forEach(function (box, n)"
-    " {\nvar tabs = [].slice.call(box.querySelector(\".tablist\").children);\nvar panels = [].slice.call(box.children)."
-    "filter(function (c) { return c.getAttribute(\"role\") == \"tabpanel\"; });\nvar key = \"tab \" + location.pathname + "
-    "\" \" + n;\nvar pick = function (i, focus) {\ntabs.forEach(function (t, j) {\nt.setAttribute(\"aria-selected\", i == "
-    "j ? \"true\" : \"false\");\nt.tabIndex = i == j ? 0 : -1;\npanels[j].hidden = i != j;\n});\nif (focus) tabs[i].focus()"
-    ";\ntry { sessionStorage.setItem(key, i); } catch (e) {}\n};\ntabs.forEach(function (t, i) {\nt.id = \"tab-\" + n + \""
-    "-\" + i;\npanels[i].id = \"panel-\" + n + \"-\" + i;\npanels[i].tabIndex = 0;\nt.setAttribute(\"aria-controls\", panels["
-    "i].id);\npanels[i].setAttribute(\"aria-labelledby\", t.id);\nt.addEventListener(\"click\", function () { pick(i); })"
-    ";\nt.addEventListener(\"keydown\", function (e) {\nvar to = {ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: ta"
-    "bs.length - 1}[e.key];\nif (to === undefined) return;\ne.preventDefault();\npick((to + tabs.length) % tabs.length"
-    ", true);\n});\n});\nvar kept = null;\ntry { kept = sessionStorage.getItem(key); } catch (e) {}\nif (kept !== null &"
-    "& tabs[+kept]) pick(+kept);\n});\ndocument.querySelectorAll(\"dialog.dialog\").forEach(function (d) {\nd.previousEl"
-    "ementSibling.addEventListener(\"click\", function () { d.showModal(); });\nd.querySelector(\".close\").addEventList"
-    "ener(\"click\", function () { d.close(); });\nd.addEventListener(\"click\", function (e) { if (e.target == d && out"
-    "side(d, e)) d.close(); });\nvar wrong = d.querySelector(\"[aria-invalid=true]\");\nif (wrong) {\nd.showModal();\nwro"
-    "ng.focus();\n}\n});\ndocument.querySelectorAll(\"form\").forEach(function (f) { f.noValidate = true; });\nvar said ="
-    " document.getElementById(\"said\"), pop = document.querySelector(\".popup\");\nif (!said) {\nsaid = document.body.ap"
-    "pendChild(document.createElement(\"div\"));\nsaid.id = \"said\";\nsaid.className = \"sr\";\nsaid.setAttribute(\"role\", \""
-    "status\");\n}\nif (pop) {\npop.removeAttribute(\"role\");\npop.setAttribute(\"aria-hidden\", \"true\");\nsetTimeout(functi"
-    "on () { said.textContent = pop.textContent; }, 300);\n} else said.textContent = \"\";\n};\nstart();\nvar problem = f"
-    "unction (box) {\nvar d = box.dataset, v = box.value, bad = box.validity && box.validity.badInput;\nif (d.number "
-    "&& bad) return d.number;\nif (d.required && v == \"\") return d.required;\nif (v == \"\") return \"\";\nif (d.like) {\nt"
-    "ry {\nif (!new RegExp(\"^(?:\" + d.like + \")$\").test(v)) return d.likeMessage;\n} catch (e) {}\n}\nif (d.range) {\nva"
-    "r lo = box.getAttribute(\"min\") || box.getAttribute(\"minlength\");\nvar hi = box.getAttribute(\"max\") || box.getAt"
-    "tribute(\"maxlength\");\nvar x = box.type == \"number\" ? parseFloat(v) : v.length;\nif (x < +lo || x > +hi) return "
-    "d.range;\n}\nreturn \"\";\n};\nvar mark = function (box) {\nvar said = problem(box), m = document.getElementById(box."
-    "getAttribute(\"aria-describedby\"));\nif (said) box.setAttribute(\"aria-invalid\", \"true\");\nelse box.removeAttribut"
-    "e(\"aria-invalid\");\nif (m) m.textContent = said;\nreturn said;\n};\ndocument.addEventListener(\"click\", function (e"
-    ") {\nvar b = e.target.closest && e.target.closest(\"button[data-checks]\"), wrong = null;\nif (!b) return;\nb.datas"
-    "et.checks.split(\" \").forEach(function (name) {\nvar box = b.form.elements[name];\nif (box && mark(box) && !wrong"
-    ") wrong = box;\n});\nif (wrong) {\ne.preventDefault();\ne.stopPropagation();\nwrong.focus();\n}\n}, true);\ndocument.a"
-    "ddEventListener(\"input\", function (e) {\nif (e.target.getAttribute && e.target.getAttribute(\"aria-invalid\")) ma"
-    "rk(e.target);\n});\nvar ask = null, asking = null;\ndocument.addEventListener(\"click\", function (e) {\nvar b = e.t"
-    "arget.closest && e.target.closest(\"button[data-ask]\");\nif (!b || b.dataset.asked) return;\ne.preventDefault();\n"
-    "if (!ask) {\nask = document.createElement(\"dialog\");\nask.className = \"dialog ask\";\nask.setAttribute(\"role\", \"al"
-    "ertdialog\");\nask.appendChild(document.createElement(\"p\")).id = \"ask-text\";\nask.setAttribute(\"aria-describedby\""
-    ", \"ask-text\");\nvar row = ask.appendChild(document.createElement(\"div\")), no = document.createElement(\"button\")"
-    ";\nrow.className = \"actions\";\nno.type = \"button\";\nno.className = \"quiet\";\nno.textContent = \"Cancel\";\nno.addEven"
-    "tListener(\"click\", function () { ask.close(); });\nrow.appendChild(no);\nvar yes = row.appendChild(document.crea"
-    "teElement(\"button\"));\nyes.type = \"button\";\nyes.addEventListener(\"click\", function () {\nask.close();\nasking.dat"
-    "aset.asked = \"1\";\nasking.click();\ndelete asking.dataset.asked;\n});\nask.addEventListener(\"click\", function (e) "
-    "{ if (e.target == ask && outside(ask, e)) ask.close(); });\ndocument.body.appendChild(ask);\n}\nasking = b;\nask.q"
-    "uerySelector(\"p\").textContent = b.dataset.ask;\nask.querySelector(\".actions button:last-child\").textContent = b"
-    ".textContent;\nask.showModal();\nask.querySelector(\".quiet\").focus();\n});\nif (!window.fetch || !window.DOMParser"
-    " || !history.pushState) return;\nhistory.scrollRestoration = \"manual\";\nvar bar = document.createElement(\"div\"),"
-    " fill = bar.appendChild(document.createElement(\"i\")), timer = 0, turn = 0;\nbar.className = \"loading\";\nbar.setA"
-    "ttribute(\"aria-hidden\", \"true\");\ndocument.body.appendChild(bar);\nvar loading = function (on) {\nclearInterval(t"
-    "imer);\nif (on) {\nvar x = 0;\nfill.style.transition = \"none\";\nfill.style.transform = \"scaleX(0)\";\ntimer = setInt"
-    "erval(function () {\nx = x ? x + (0.9 - x) * 0.15 : 0.1;\nfill.style.transition = \"\";\nfill.style.transform = \"sc"
-    "aleX(\" + x + \")\";\nbar.className = \"loading on\";\n}, 150);\n} else if (bar.className == \"loading on\") {\nfill.styl"
-    "e.transform = \"scaleX(1)\";\nbar.className = \"loading done\";\n}\n};\nvar screen = function (url) {\nvar a = document"
-    ".createElement(\"a\");\na.href = url;\nreturn a.origin == location.origin && !/\\.[a-z0-9]+$/i.test(a.pathname) && "
-    "a.pathname.indexOf(\"/tap/\") != 0;\n};\nvar keep = function () {\nhistory.replaceState({y: window.scrollY}, \"\");\n}"
-    ";\nvar flatBadge = function (node) {\nreturn node.nodeType == 1 && node.localName == \"b\" && node.className == \"b"
-    "adge\" &&\nnode.hasAttribute(\"data-v\") && !node.children.length &&\nArray.from(node.attributes).every(function (a"
-    ") { return [\"class\", \"data-v\", \"style\"].includes(a.name); });\n};\nvar badgePresence = function (old, incoming, "
-    "changes) {\nif (!old.matches(\"main > form\") || !incoming.matches(\"main > form\")) return false;\nvar children = f"
-    "unction (parent) {\nreturn Array.from(parent.childNodes).filter(function (node) {\nreturn node.nodeType != 3 || "
-    "/[^\\t\\n\\r ]/.test(node.textContent);\n});\n};\nvar before = children(old), after = children(incoming);\nif (Math.a"
-    "bs(after.length - before.length) != 1) return false;\nvar insert = after.length > before.length, longer = inser"
-    "t ? after : before, shorter = insert ? before : after;\nvar matches = longer.map(function (node, index) { retur"
-    "n flatBadge(node) &&\nshorter.every(function (part, i) { return part.isEqualNode(longer[i < index ? i : i + 1])"
-    "; }) ? index : -1;\n}).filter(function (index) { return index >= 0; });\nif (matches.length != 1) return false;\n"
-    "var index = matches[0];\nchanges.push({parent: old, node: longer[index], insert: insert, before: before[index] "
-    "|| null});\nreturn true;\n};\nvar motion = function (badge, frames) {\nreturn badge.animate && !matchMedia(\"(prefe"
-    "rs-reduced-motion: reduce)\").matches ?\nbadge.animate(frames, {duration: 160, easing: \"ease-out\"}) : null;\n};\nv"
-    "ar leaveBadge = function (badge) {\nif (badge.animate && !matchMedia(\"(prefers-reduced-motion: reduce)\").matche"
-    "s) {\nvar box = badge.getBoundingClientRect(), ghost = badge.cloneNode(true);\nghost.setAttribute(\"aria-hidden\","
-    " \"true\");\nghost.setAttribute(\"inert\", \"\");\nghost.setAttribute(\"data-badge-exit\", \"\");\nObject.assign(ghost.styl"
-    "e, {position: \"fixed\", left: box.left + \"px\", top: box.top + \"px\",\nwidth: box.width + \"px\", height: box.height"
-    " + \"px\", margin: \"0\", pointerEvents: \"none\"});\ndocument.body.append(ghost);\nvar effect = motion(ghost, [{opaci"
-    "ty: 1}, {opacity: 0}]);\nif (effect) effect.finished.then(function () { ghost.remove(); }, function () { ghost."
-    "remove(); });\nelse ghost.remove();\n}\nbadge.remove();\n};\nvar badgeChanges = function (old, incoming, changes) {"
-    "\nif (old.isEqualNode(incoming)) return true;\nif (old.nodeType != 1 || incoming.nodeType != 1 || old.localName "
-    "!= incoming.localName) return false;\nvar badge = flatBadge(old) && flatBadge(incoming);\nvar attrs = function ("
-    "el) {\nreturn Array.from(el.attributes).filter(function (a) { return !badge || (a.name != \"style\" && a.name != "
-    "\"data-v\"); });\n};\nvar before = attrs(old), after = attrs(incoming);\nif (before.length != after.length || befor"
-    "e.some(function (a) { return incoming.getAttribute(a.name) !== a.value; })) return false;\nif (badge) {\nchanges"
-    ".push([old, incoming]);\nreturn true;\n}\nif (old.childNodes.length != incoming.childNodes.length) return badgePr"
-    "esence(old, incoming, changes);\nreturn Array.from(old.childNodes).every(function (node, i) { return badgeChang"
-    "es(node, incoming.childNodes[i], changes); });\n};\nvar updateBadges = function (page, main) {\nif (getComputedSt"
-    "yle(document.documentElement).getPropertyValue(\"--plain-badge-motion\").trim() != \"1\") return false;\nvar curren"
-    "t = document.querySelector(\"main\"), nav = document.querySelector(\"nav.bar\"),\nnext = page.querySelector(\"nav.ba"
-    "r\"), changes = [];\nif (document.title != page.title || document.body.className != page.body.className ||\nBoole"
-    "an(nav) != Boolean(next) || (nav && !nav.isEqualNode(next))) return false;\nif (Array.from(current.querySelecto"
-    "rAll(\"input.search\")).some(function (box) { return box.value; })) return false;\nmain.querySelectorAll(\"form\")."
-    "forEach(function (form) { form.noValidate = true; });\nvar styles = Array.from(document.head.querySelectorAll(\""
-    "style\")), sent = page.head.querySelectorAll(\"style\");\nif (styles.length != sent.length || styles.some(function"
-    " (style, i) { return style.textContent != sent[i].textContent; }) ||\n!badgeChanges(current, main, changes) || "
-    "!changes.length) return false;\nchanges.forEach(function (pair) {\nif (pair.parent) {\nif (pair.insert) {\nvar add"
-    "ed = document.adoptNode(pair.node);\npair.parent.insertBefore(added, pair.before);\nmotion(added, [{opacity: 0},"
-    " {opacity: 1}]);\n} else leaveBadge(pair.node);\nreturn;\n}\nvar badge = pair[0], style = pair[1].getAttribute(\"st"
-    "yle\");\nbadge.textContent = pair[1].textContent;\nbadge.setAttribute(\"data-v\", pair[1].getAttribute(\"data-v\"));\n"
-    "if (style === null) badge.removeAttribute(\"style\");\nelse badge.setAttribute(\"style\", style);\nmotion(badge, [{o"
-    "pacity: 0.55}, {opacity: 1}]);\n});\nif (page.body.dataset.live) document.body.dataset.live = page.body.dataset."
-    "live;\nreturn true;\n};\nvar show = function (html, url, how, focus) {\nhtml = html.replace(/<noscript data-plain-"
-    "records>([\\s\\S]*?)<\\/noscript>/g, function (_, rows) {\nreturn '<script type=\"application/x-plain-rows\">' + row"
-    "s + '</' + 'script>';\n});\nvar page = new DOMParser().parseFromString(html, \"text/html\"), main = page.querySele"
-    "ctor(\"main\");\nif (!main || !page.querySelector(\"main > form\")) return false;\nvar same = url.split(\"#\")[0] == l"
-    "ocation.href.split(\"#\")[0];\nif (same && how != \"pop\" && updateBadges(page, main)) {\nif (focus && document.acti"
-    "veElement == document.body) {\nvar retained = Array.from(document.querySelectorAll(\"main button[formaction]\"))."
-    "find(function (button) {\nreturn button.getAttribute(\"formaction\") == focus;\n});\nif (retained) retained.focus({"
-    "preventScroll: true});\n}\nreturn true;\n}\nvar change = function () {\nif (how == \"push\" && !same) history.pushSta"
-    "te({y: 0}, \"\", url);\nif (how != \"pop\" && same) history.replaceState(history.state, \"\", url);\ndocument.title = "
-    "page.title;\ndocument.body.className = page.body.className;\nif (page.body.dataset.live) document.body.dataset.l"
-    "ive = page.body.dataset.live;\nvar styles = document.head.querySelectorAll(\"style\"), sent = page.head.querySele"
-    "ctorAll(\"style\");\nfor (var i = 0; i < styles.length && i < sent.length; i++) {\nif (styles[i].textContent != se"
-    "nt[i].textContent) styles[i].textContent = sent[i].textContent;\n}\ndocument.querySelector(\"main\").replaceWith(d"
-    "ocument.adoptNode(main));\ntyped = false;\nvar nav = document.querySelector(\"nav.bar\"), next = page.querySelecto"
-    "r(\"nav.bar\");\nif (nav && next) nav.replaceWith(document.adoptNode(next));\nelse if (nav) nav.remove();\nelse if "
-    "(next) document.body.insertBefore(document.adoptNode(next), main.nextSibling);\nstart();\nvar wrong = main.query"
-    "Selector(\"[aria-invalid=true]\");\nif (wrong) {\nif (!wrong.closest(\"dialog\")) wrong.focus();\n} else if (!same) {"
-    "\nvar h = main.querySelector(\"h1\") || main;\nh.tabIndex = -1;\nh.focus({preventScroll: true});\n} else if (focus) "
-    "{\nvar again = main.querySelector('button[formaction=\"' + focus + '\"]');\nif (again) again.focus({preventScroll:"
-    " true});\n}\nif (how == \"pop\") window.scrollTo(0, (history.state && history.state.y) || 0);\nelse if (!same) wind"
-    "ow.scrollTo(0, 0);\n};\nif (document.startViewTransition && !same) document.startViewTransition(change);\nelse ch"
-    "ange();\nreturn true;\n};\nvar go = function (url, how, form, button) {\nvar mine = ++turn, ask = {headers: {\"Acce"
-    "pt\": \"text/html\"}, credentials: \"same-origin\"};\nif (form) {\nask.method = \"POST\";\nvar data = new FormData(form)"
-    ";\nvar token = data.get(\"_csrf\");\nif (token) ask.headers[\"X-Plain-CSRF\"] = token;\nif (form.enctype == \"multipar"
-    "t/form-data\") ask.body = data;\nelse {\nask.body = new URLSearchParams(data);\nask.headers[\"Content-Type\"] = \"app"
-    "lication/x-www-form-urlencoded\";\n}\n}\nif (how != \"pop\") keep();\nif (how != \"live\") loading(true);\ndocument.body"
-    ".setAttribute(\"aria-busy\", \"true\");\nif (button) button.disabled = true;\nvar done = function () {\nif (mine != t"
-    "urn) return false;\nloading(false);\ndocument.body.removeAttribute(\"aria-busy\");\nif (button) button.disabled = f"
-    "alse;\nreturn true;\n};\nfetch(url, ask).then(function (r) {\nreturn r.text().then(function (html) {\nif (!done()) "
-    "return;\nvar type = r.headers.get(\"Content-Type\") || \"\";\nif (r.ok && type.indexOf(\"text/html\") == 0 && show(htm"
-    "l, r.url, how, button && button.getAttribute(\"formaction\"))) return;\nif (how == \"live\") return;\nif (!form) ret"
-    "urn location.assign(r.url);\ndocument.open();\ndocument.write(html);\ndocument.close();\n});\n}).catch(function () "
-    "{\nif (!done() || how == \"live\") return;\nif (!form) return location.assign(url);\nform.action = url;\nHTMLFormEle"
-    "ment.prototype.submit.call(form);\n});\n};\ndocument.addEventListener(\"click\", function (e) {\nvar a = e.target.cl"
-    "osest && e.target.closest(\"a[href]\");\nif (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e."
-    "shiftKey || e.altKey) return;\nif (a.target || a.hasAttribute(\"download\") || !screen(a.href)) return;\nif (a.pat"
-    "hname == location.pathname && a.search == location.search && a.hash) return;\ne.preventDefault();\ngo(a.href, \"p"
-    "ush\");\n});\nfunction pickerDraft(picker, select) {\nvar original = select.querySelector(\"option[selected]\") || s"
-    "elect.options[0];\nvar committed = picker.dataset.pickerCommitted ?? original.value;\npicker.toggleAttribute(\"da"
-    "ta-picker-dirty\", select.value != committed);\n}\ndocument.addEventListener(\"change\", function (event) {\nvar pic"
-    "ker = event.target.closest && event.target.closest(\"[data-keyed-picker]\");\nif (picker && event.target.matches("
-    "\"select\")) pickerDraft(picker, event.target);\n});\ndocument.addEventListener(\"click\", function (event) {\nvar bu"
-    "tton = event.target.closest && event.target.closest(\"button[data-picker-save]\");\nif (!button || button.getAttr"
-    "ibute(\"aria-disabled\") == \"true\") return;\nvar picker = button.closest(\"[data-keyed-picker]\");\nif (!picker || !"
-    "/^[a-z][a-z0-9-]{0,47}$/.test(picker.dataset.pickerEvent || \"\")) return;\nvar select = picker.querySelector(\"se"
-    "lect\"), out = picker.querySelector(\"output\");\nvar form = picker.closest(\"form\"), token = form && form.querySel"
-    "ector('input[name=\"_csrf\"]');\nif (!token || !select || !out) return;\nbutton.setAttribute(\"aria-disabled\", \"tru"
-    "e\");\nvar selected = select.value;\nvar data = new URLSearchParams({key: picker.dataset.keyedPicker, value: sele"
-    "cted});\nfetch(\"/__plain_picker/\" + picker.dataset.pickerEvent, {method: \"POST\", credentials: \"same-origin\", re"
-    "direct: \"error\",\nheaders: {\"X-Plain-CSRF\": token.value}, body: data}).then(function (reply) {\nif (reply.ok) {\n"
-    "picker.dataset.pickerCommitted = selected;\npickerDraft(picker, select);\n}\nout.textContent = reply.ok ? \"Choice"
-    " saved.\" : \"Choice not saved.\";\n}).catch(function () {\nout.textContent = \"Choice not saved.\";\n}).finally(funct"
-    "ion () {\nbutton.removeAttribute(\"aria-disabled\");\n});\n});\nvar pressed = null;\ndocument.addEventListener(\"click"
-    "\", function (e) {\npressed = e.target.closest && e.target.closest(\"button[type=submit]\");\n}, true);\ndocument.ad"
-    "dEventListener(\"submit\", function (e) {\nvar form = e.target, button = e.submitter || pressed;\nvar url = (butto"
-    "n && button.getAttribute(\"formaction\")) || form.getAttribute(\"action\");\nif (e.defaultPrevented || form.method "
-    "!= \"post\" || !url) return;\ne.preventDefault();\nfor (var box of form.querySelectorAll(\"input[data-file-limit]\")"
-    ") {\nvar file = box.files[0], allowed = box.accept.split(\",\");\nbox.setCustomValidity(!file ? \"\" : file.size > +"
-    "box.dataset.fileLimit ? \"The uploaded file is too large.\" :\nallowed.some(function (ext) { return file.name.toL"
-    "owerCase().endsWith(ext); }) ? \"\" :\n\"The uploaded file is not one of the allowed kinds.\");\nif (!box.reportVali"
-    "dity()) return;\n}\ngo(new URL(url, location.href).href, \"push\", form, button);\n});\ndocument.addEventListener(\"c"
-    "hange\", function (e) {\nif (e.target.matches(\"input[data-file-limit]\")) e.target.setCustomValidity(\"\");\n});\nwin"
-    "dow.addEventListener(\"popstate\", function () {\ngo(location.href, \"pop\");\n});\nif (!window.EventSource || !docum"
-    "ent.body.dataset.live) return;\nvar behind = false, typed = false;\nvar busy = function () {\nvar a = document.ac"
-    "tiveElement;\nreturn typed || document.body.hasAttribute(\"aria-busy\") || document.querySelector(\"dialog[open], "
-    "[data-picker-dirty]\") ||\n(a && a.closest && a.closest(\"[data-keyed-picker]\")) ||\n(a && a.closest && a.closest("
-    "\"main\") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));\n};\nvar catchUp = function () {\nif (!behind || busy())"
-    " return;\nif (behind == document.body.dataset.live) { behind = false; return; }\nbehind = false;\ngo(location.hre"
-    "f, \"live\");\n};\ndocument.addEventListener(\"input\", function (e) {\nif (e.target.closest && !e.target.closest(\"[d"
-    "ata-keyed-picker]\") &&\ne.target.closest(\"main form\") && e.target.type != \"search\") typed = true;\n});\ndocument."
-    "addEventListener(\"submit\", function () { typed = false; }, true);\ndocument.addEventListener(\"focusout\", functi"
-    "on () { setTimeout(catchUp, 0); });\ndocument.addEventListener(\"close\", function () { setTimeout(catchUp, 0); }"
-    ", true);\nnew EventSource(\"/events\").addEventListener(\"message\", function (e) {\nif (e.data == document.body.dat"
-    "aset.live) return;\nbehind = e.data;\ncatchUp();\n});\n})();";
+    ".bottom;\n};\nvar repeatVisibility = function () {\ndocument.querySelectorAll('fieldset[data-repeat-controller]')"
+    ".forEach(function (group) {\nvar picker = group.form.elements.namedItem(group.dataset.repeatController);\ngroup."
+    "disabled = group.hidden = !picker || picker.value !== group.dataset.repeatWhen;\nif (group.hidden) group.queryS"
+    "electorAll('[aria-invalid=true]').forEach(function (box) {\nbox.removeAttribute('aria-invalid');\nvar message = "
+    "document.getElementById(box.getAttribute('aria-describedby'));\nif (message) message.textContent = '';\n});\n});\n"
+    "};\ndocument.addEventListener('change', function (event) {\nif (event.target.tagName === 'SELECT') repeatVisibil"
+    "ity();\n});\nvar start = function () {\nrepeatVisibility();\ndocument.querySelectorAll('[data-repeat-refresh]').fo"
+    "rEach(function (button) { button.hidden = true; });\ndocument.querySelectorAll(\"[data-table]\").forEach(function"
+    " (box) {\nvar table = box.querySelector(\"table\"), list = !table;\nvar body = list ? box.querySelector(\"ul\") : ta"
+    "ble.tBodies[0];\nvar rows = [].slice.call(list ? body.children : body.rows);\nif (list) rows.forEach(function (r"
+    "ow) { row.cells = row.children; });\nvar heads = [].slice.call((list ? box.querySelector(\".list-heads\").childre"
+    "n : table.tHead.rows[0].cells)), by = -1, dir = 1;\nvar data = box.querySelector('script[type=\"application/x-pl"
+    "ain-rows\"],noscript[data-plain-records]');\nvar refresh;\nif (data) {\nvar decode = function (s) {\nreturn s.repla"
+    "ce(/<[^>]+>/g, \"\").replace(/&lt;/g, \"<\").replace(/&gt;/g, \">\")\n.replace(/&quot;/g, '\"').replace(/&#39;/g, \"'\")"
+    ".replace(/&amp;/g, \"&\");\n};\nrows = data.textContent.trim().split(/\\s*(?=<(?:tr|li)[ >])/).map(function (html, "
+    "index) {\nvar cells = [], key = html.match(/class=\"row-link\" href=\"([^\"]*)\"/);\nhtml.replace(list ? /<span( clas"
+    "s=\"num\")?>([\\s\\S]*?)<\\/span>/g : /<td( class=\"num\")?>([\\s\\S]*?)<\\/td>/g, function (_, num, content) {\ncells.pu"
+    "sh({className: num ? \"num\" : \"\", textContent: decode(content)});\n});\nreturn {key: key ? key[1] : String(index)"
+    ", html: html, cells: cells, textContent: decode(html)};\n});\ndata.remove();\nvar pane = body.parentNode;\nif (!li"
+    "st) pane = table.parentNode;\nvar visible = rows, selected = null, height = 52;\npane.classList.add(\"windowed\");"
+    "\npane.tabIndex = 0;\npane.setAttribute(\"aria-label\", (list ? \"List\" : \"Table\") + \". Use arrow keys to select an"
+    " item.\");\nvar pad = function () {\nvar tr = list ? body.appendChild(document.createElement(\"li\")) : body.insert"
+    "Row();\ntr.setAttribute(\"aria-hidden\", \"true\");\nif (!list) tr.insertCell().colSpan = heads.length;\nreturn tr;\n}"
+    ";\nvar before = pad(), after = pad(), mounted = new Map();\nvar paint = function () {\nvar first = Math.max(0, Ma"
+    "th.floor(pane.scrollTop / height) - 4);\nvar end = Math.min(visible.length, Math.ceil((pane.scrollTop + pane.cl"
+    "ientHeight) / height) + 4);\nvar wanted = new Set(visible.slice(first, end));\nmounted.forEach(function (node, r"
+    "ow) {\nif (!wanted.has(row)) {\nif (node.contains(document.activeElement)) pane.focus({preventScroll:true});\nnod"
+    "e.remove();\nmounted.delete(row);\n}\n});\n(list ? before : before.cells[0]).style.height = first * height + \"px\";"
+    "\n(list ? after : after.cells[0]).style.height = (visible.length - end) * height + \"px\";\nvar next = after;\nfor "
+    "(var j = end - 1; j >= first; j--) {\nvar row = visible[j], node = mounted.get(row);\nif (!node) {\nnext.insertAd"
+    "jacentHTML(\"beforebegin\", row.html);\nnode = next.previousElementSibling;\nmounted.set(row, node);\n} else if (no"
+    "de.nextElementSibling !== next) body.insertBefore(node, next);\nif (list) {\nnode.setAttribute(\"aria-posinset\", "
+    "j + 1);\nnode.setAttribute(\"aria-setsize\", visible.length);\nnode.dataset.selected = row.key === selected;\n} els"
+    "e {\nnode.setAttribute(\"aria-rowindex\", j + 2);\nnode.setAttribute(\"aria-selected\", row.key === selected);\n}\nnex"
+    "t = node;\n}\n};\nvar reveal = function (index) {\npane.scrollTop = Math.max(0, index * height - pane.clientHeight"
+    " / 2);\npaint();\n};\nrefresh = function () {\nvisible = rows.filter(function (r) { return !r.hidden; });\nif (!lis"
+    "t) table.setAttribute(\"aria-rowcount\", visible.length + 1);\npaint();\nreveal(visible.findIndex(function (r) { r"
+    "eturn r.key === selected; }));\n};\nvar select = function (e) {\nvar tr = e.target.closest(list ? \"li[aria-posins"
+    "et]\" : \"tr[aria-rowindex]\");\nif (!tr) return;\nselected = visible[(list ? Number(tr.getAttribute(\"aria-posinset"
+    "\")) - 1 : Number(tr.getAttribute(\"aria-rowindex\")) - 2)].key;\npaint();\n};\nbody.addEventListener(\"click\", selec"
+    "t);\nbody.addEventListener(\"focusin\", select);\npane.addEventListener(\"keydown\", function (e) {\nif (e.target !=="
+    " pane && !body.contains(e.target)) return;\nif (!visible.length || e.key !== \"ArrowDown\" && e.key !== \"ArrowUp\""
+    ") return;\ne.preventDefault();\nvar old = visible.findIndex(function (r) { return r.key === selected; });\nvar in"
+    "dex = Math.max(0, Math.min(visible.length - 1, old + (e.key === \"ArrowDown\" ? 1 : -1)));\nselected = visible[in"
+    "dex].key;\nreveal(index);\nvar link = mounted.get(visible[index]).querySelector(\"a\");\nif (link) link.focus({prev"
+    "entScroll:true});\n});\npane.addEventListener(\"scroll\", paint);\nnew ResizeObserver(paint).observe(pane);\nrefresh"
+    "();\n}\nvar value = function (row, i) {\nvar cell = row.cells[i];\nreturn cell.className == \"num\" ? parseFloat(cel"
+    "l.textContent.replace(/,/g, \"\")) : cell.textContent.toLowerCase();\n};\nheads.forEach(function (th, i) {\nif (row"
+    "s.length && rows.every(function (r) { return r.cells[i].className == \"num\"; })) th.className = \"num\";\nth.query"
+    "Selector(\"button\").addEventListener(\"click\", function () {\ndir = by == i ? -dir : 1;\nby = i;\nheads.forEach(fun"
+    "ction (h) { h.removeAttribute(list ? \"data-sort\" : \"aria-sort\"); });\nth.setAttribute(list ? \"data-sort\" : \"ari"
+    "a-sort\", dir == 1 ? \"ascending\" : \"descending\");\nrows.sort(function (a, b) {\nvar x = value(a, i), y = value(b,"
+    " i);\nif (typeof x != typeof y) return typeof x == \"number\" ? -dir : dir;\nreturn (x < y ? -1 : x > y ? 1 : 0) *"
+    " dir;\n});\nif (refresh) refresh();\nelse rows.forEach(function (r) { body.appendChild(r); });\n});\n});\nvar search"
+    " = box.querySelector(\".search\"), none = box.querySelector(\".none\");\nif (rows.length > 5) {\nsearch.hidden = fal"
+    "se;\nsearch.addEventListener(\"keydown\", function (e) { if (e.key == \"Enter\") e.preventDefault(); });\nsearch.add"
+    "EventListener(\"input\", function () {\nvar words = search.value.toLowerCase().trim(), shown = 0;\nrows.forEach(fu"
+    "nction (r) {\nr.hidden = words != \"\" && r.textContent.toLowerCase().indexOf(words) < 0;\nif (!r.hidden) shown++;"
+    "\n});\nnone.hidden = shown > 0;\nif (refresh) refresh();\n});\n}\n});\ndocument.querySelectorAll(\".tabs\").forEach(fun"
+    "ction (box, n) {\nvar tabs = [].slice.call(box.querySelector(\".tablist\").children);\nvar panels = [].slice.call("
+    "box.children).filter(function (c) { return c.getAttribute(\"role\") == \"tabpanel\"; });\nvar key = \"tab \" + locati"
+    "on.pathname + \" \" + n;\nvar pick = function (i, focus) {\ntabs.forEach(function (t, j) {\nt.setAttribute(\"aria-se"
+    "lected\", i == j ? \"true\" : \"false\");\nt.tabIndex = i == j ? 0 : -1;\npanels[j].hidden = i != j;\n});\nif (focus) t"
+    "abs[i].focus();\ntry { sessionStorage.setItem(key, i); } catch (e) {}\n};\ntabs.forEach(function (t, i) {\nt.id = "
+    "\"tab-\" + n + \"-\" + i;\npanels[i].id = \"panel-\" + n + \"-\" + i;\npanels[i].tabIndex = 0;\nt.setAttribute(\"aria-cont"
+    "rols\", panels[i].id);\npanels[i].setAttribute(\"aria-labelledby\", t.id);\nt.addEventListener(\"click\", function ()"
+    " { pick(i); });\nt.addEventListener(\"keydown\", function (e) {\nvar to = {ArrowRight: i + 1, ArrowLeft: i - 1, Ho"
+    "me: 0, End: tabs.length - 1}[e.key];\nif (to === undefined) return;\ne.preventDefault();\npick((to + tabs.length)"
+    " % tabs.length, true);\n});\n});\nvar kept = null;\ntry { kept = sessionStorage.getItem(key); } catch (e) {}\nif (k"
+    "ept !== null && tabs[+kept]) pick(+kept);\n});\ndocument.querySelectorAll(\"dialog.dialog\").forEach(function (d) "
+    "{\nd.previousElementSibling.addEventListener(\"click\", function () { d.showModal(); });\nd.querySelector(\".close\""
+    ").addEventListener(\"click\", function () { d.close(); });\nd.addEventListener(\"click\", function (e) { if (e.targ"
+    "et == d && outside(d, e)) d.close(); });\nvar wrong = d.querySelector(\"[aria-invalid=true]\");\nif (wrong) {\nd.sh"
+    "owModal();\nwrong.focus();\n}\n});\ndocument.querySelectorAll(\"form\").forEach(function (f) { f.noValidate = true; "
+    "});\nvar said = document.getElementById(\"said\"), pop = document.querySelector(\".popup\");\nif (!said) {\nsaid = do"
+    "cument.body.appendChild(document.createElement(\"div\"));\nsaid.id = \"said\";\nsaid.className = \"sr\";\nsaid.setAttri"
+    "bute(\"role\", \"status\");\n}\nif (pop) {\npop.removeAttribute(\"role\");\npop.setAttribute(\"aria-hidden\", \"true\");\nset"
+    "Timeout(function () { said.textContent = pop.textContent; }, 300);\n} else said.textContent = \"\";\n};\nstart();\nv"
+    "ar problem = function (box) {\nvar d = box.dataset, v = box.value, bad = box.validity && box.validity.badInput;"
+    "\nif (d.number && bad) return d.number;\nif (d.required && v == \"\") return d.required;\nif (v == \"\") return \"\";\ni"
+    "f (d.like) {\ntry {\nif (!new RegExp(\"^(?:\" + d.like + \")$\").test(v)) return d.likeMessage;\n} catch (e) {}\n}\nif "
+    "(d.range) {\nvar lo = box.getAttribute(\"min\") || box.getAttribute(\"minlength\");\nvar hi = box.getAttribute(\"max\""
+    ") || box.getAttribute(\"maxlength\");\nvar x = box.type == \"number\" ? parseFloat(v) : v.length;\nif (x < +lo || x "
+    "> +hi) return d.range;\n}\nif (d.matching) {\nvar other = box.form.elements.namedItem(d.matching);\nif (!other || "
+    "other.value !== v) return d.matchingMessage;\n}\nreturn \"\";\n};\nvar mark = function (box) {\nvar said = problem(bo"
+    "x), m = document.getElementById(box.getAttribute(\"aria-describedby\"));\nif (said) box.setAttribute(\"aria-invali"
+    "d\", \"true\");\nelse box.removeAttribute(\"aria-invalid\");\nif (m) m.textContent = said;\nreturn said;\n};\ndocument.a"
+    "ddEventListener(\"click\", function (e) {\nvar b = e.target.closest && e.target.closest(\"button[data-checks]\"), w"
+    "rong = null;\nif (!b) return;\nb.dataset.checks.split(\" \").forEach(function (name) {\nvar box = b.form.elements[n"
+    "ame];\nif (box && !box.matches(\":disabled\") && mark(box) && !wrong) wrong = box;\n});\nif (wrong) {\ne.preventDefa"
+    "ult();\ne.stopPropagation();\nwrong.focus();\n}\n}, true);\ndocument.addEventListener(\"input\", function (e) {\nif (e"
+    ".target.getAttribute && (e.target.getAttribute(\"aria-invalid\") || e.target.dataset.matching && e.target.value)"
+    ") mark(e.target);\nif (e.target.form) e.target.form.querySelectorAll(\"[data-matching]\").forEach(function (box) "
+    "{\nif (box.dataset.matching === e.target.name && (box.value || box.hasAttribute(\"aria-invalid\"))) mark(box);\n})"
+    ";\n});\nvar ask = null, asking = null;\ndocument.addEventListener(\"click\", function (e) {\nvar b = e.target.closes"
+    "t && e.target.closest(\"button[data-ask]\");\nif (!b || b.dataset.asked) return;\ne.preventDefault();\nif (!ask) {\n"
+    "ask = document.createElement(\"dialog\");\nask.className = \"dialog ask\";\nask.setAttribute(\"role\", \"alertdialog\");"
+    "\nask.appendChild(document.createElement(\"p\")).id = \"ask-text\";\nask.setAttribute(\"aria-describedby\", \"ask-text\""
+    ");\nvar row = ask.appendChild(document.createElement(\"div\")), no = document.createElement(\"button\");\nrow.classN"
+    "ame = \"actions\";\nno.type = \"button\";\nno.className = \"quiet\";\nno.textContent = \"Cancel\";\nno.addEventListener(\"c"
+    "lick\", function () { ask.close(); });\nrow.appendChild(no);\nvar yes = row.appendChild(document.createElement(\"b"
+    "utton\"));\nyes.type = \"button\";\nyes.addEventListener(\"click\", function () {\nask.close();\nasking.dataset.asked ="
+    " \"1\";\nasking.click();\ndelete asking.dataset.asked;\n});\nask.addEventListener(\"click\", function (e) { if (e.targ"
+    "et == ask && outside(ask, e)) ask.close(); });\ndocument.body.appendChild(ask);\n}\nasking = b;\nask.querySelector"
+    "(\"p\").textContent = b.dataset.ask;\nask.querySelector(\".actions button:last-child\").textContent = b.textContent"
+    ";\nask.showModal();\nask.querySelector(\".quiet\").focus();\n});\nif (!window.fetch || !window.DOMParser || !history"
+    ".pushState) return;\nhistory.scrollRestoration = \"manual\";\nvar bar = document.createElement(\"div\"), fill = bar."
+    "appendChild(document.createElement(\"i\")), timer = 0, turn = 0;\nbar.className = \"loading\";\nbar.setAttribute(\"ar"
+    "ia-hidden\", \"true\");\ndocument.body.appendChild(bar);\nvar loading = function (on) {\nclearInterval(timer);\nif (o"
+    "n) {\nvar x = 0;\nfill.style.transition = \"none\";\nfill.style.transform = \"scaleX(0)\";\ntimer = setInterval(functi"
+    "on () {\nx = x ? x + (0.9 - x) * 0.15 : 0.1;\nfill.style.transition = \"\";\nfill.style.transform = \"scaleX(\" + x +"
+    " \")\";\nbar.className = \"loading on\";\n}, 150);\n} else if (bar.className == \"loading on\") {\nfill.style.transform "
+    "= \"scaleX(1)\";\nbar.className = \"loading done\";\n}\n};\nvar screen = function (url) {\nvar a = document.createEleme"
+    "nt(\"a\");\na.href = url;\nreturn a.origin == location.origin && !/\\.[a-z0-9]+$/i.test(a.pathname) && a.pathname.i"
+    "ndexOf(\"/tap/\") != 0;\n};\nvar keep = function () {\nhistory.replaceState({y: window.scrollY}, \"\");\n};\nvar flatBa"
+    "dge = function (node) {\nreturn node.nodeType == 1 && node.localName == \"b\" && node.className == \"badge\" &&\nnod"
+    "e.hasAttribute(\"data-v\") && !node.children.length &&\nArray.from(node.attributes).every(function (a) { return ["
+    "\"class\", \"data-v\", \"style\"].includes(a.name); });\n};\nvar badgePresence = function (old, incoming, changes) {\ni"
+    "f (!old.matches(\"main > form\") || !incoming.matches(\"main > form\")) return false;\nvar children = function (par"
+    "ent) {\nreturn Array.from(parent.childNodes).filter(function (node) {\nreturn node.nodeType != 3 || /[^\\t\\n\\r ]/"
+    ".test(node.textContent);\n});\n};\nvar before = children(old), after = children(incoming);\nif (Math.abs(after.len"
+    "gth - before.length) != 1) return false;\nvar insert = after.length > before.length, longer = insert ? after : "
+    "before, shorter = insert ? before : after;\nvar matches = longer.map(function (node, index) { return flatBadge("
+    "node) &&\nshorter.every(function (part, i) { return part.isEqualNode(longer[i < index ? i : i + 1]); }) ? index"
+    " : -1;\n}).filter(function (index) { return index >= 0; });\nif (matches.length != 1) return false;\nvar index = "
+    "matches[0];\nchanges.push({parent: old, node: longer[index], insert: insert, before: before[index] || null});\nr"
+    "eturn true;\n};\nvar motion = function (badge, frames) {\nreturn badge.animate && !matchMedia(\"(prefers-reduced-m"
+    "otion: reduce)\").matches ?\nbadge.animate(frames, {duration: 160, easing: \"ease-out\"}) : null;\n};\nvar leaveBadg"
+    "e = function (badge) {\nif (badge.animate && !matchMedia(\"(prefers-reduced-motion: reduce)\").matches) {\nvar box"
+    " = badge.getBoundingClientRect(), ghost = badge.cloneNode(true);\nghost.setAttribute(\"aria-hidden\", \"true\");\ngh"
+    "ost.setAttribute(\"inert\", \"\");\nghost.setAttribute(\"data-badge-exit\", \"\");\nObject.assign(ghost.style, {position"
+    ": \"fixed\", left: box.left + \"px\", top: box.top + \"px\",\nwidth: box.width + \"px\", height: box.height + \"px\", mar"
+    "gin: \"0\", pointerEvents: \"none\"});\ndocument.body.append(ghost);\nvar effect = motion(ghost, [{opacity: 1}, {opa"
+    "city: 0}]);\nif (effect) effect.finished.then(function () { ghost.remove(); }, function () { ghost.remove(); })"
+    ";\nelse ghost.remove();\n}\nbadge.remove();\n};\nvar badgeChanges = function (old, incoming, changes) {\nif (old.isE"
+    "qualNode(incoming)) return true;\nif (old.nodeType != 1 || incoming.nodeType != 1 || old.localName != incoming."
+    "localName) return false;\nvar badge = flatBadge(old) && flatBadge(incoming);\nvar attrs = function (el) {\nreturn"
+    " Array.from(el.attributes).filter(function (a) { return !badge || (a.name != \"style\" && a.name != \"data-v\"); }"
+    ");\n};\nvar before = attrs(old), after = attrs(incoming);\nif (before.length != after.length || before.some(funct"
+    "ion (a) { return incoming.getAttribute(a.name) !== a.value; })) return false;\nif (badge) {\nchanges.push([old, "
+    "incoming]);\nreturn true;\n}\nif (old.childNodes.length != incoming.childNodes.length) return badgePresence(old, "
+    "incoming, changes);\nreturn Array.from(old.childNodes).every(function (node, i) { return badgeChanges(node, inc"
+    "oming.childNodes[i], changes); });\n};\nvar updateBadges = function (page, main) {\nif (getComputedStyle(document"
+    ".documentElement).getPropertyValue(\"--plain-badge-motion\").trim() != \"1\") return false;\nvar current = document"
+    ".querySelector(\"main\"), nav = document.querySelector(\"nav.bar\"),\nnext = page.querySelector(\"nav.bar\"), changes"
+    " = [];\nif (document.title != page.title || document.body.className != page.body.className ||\nBoolean(nav) != B"
+    "oolean(next) || (nav && !nav.isEqualNode(next))) return false;\nif (Array.from(current.querySelectorAll(\"input."
+    "search\")).some(function (box) { return box.value; })) return false;\nmain.querySelectorAll(\"form\").forEach(func"
+    "tion (form) { form.noValidate = true; });\nvar styles = Array.from(document.head.querySelectorAll(\"style\")), se"
+    "nt = page.head.querySelectorAll(\"style\");\nif (styles.length != sent.length || styles.some(function (style, i) "
+    "{ return style.textContent != sent[i].textContent; }) ||\n!badgeChanges(current, main, changes) || !changes.len"
+    "gth) return false;\nchanges.forEach(function (pair) {\nif (pair.parent) {\nif (pair.insert) {\nvar added = documen"
+    "t.adoptNode(pair.node);\npair.parent.insertBefore(added, pair.before);\nmotion(added, [{opacity: 0}, {opacity: 1"
+    "}]);\n} else leaveBadge(pair.node);\nreturn;\n}\nvar badge = pair[0], style = pair[1].getAttribute(\"style\");\nbadge"
+    ".textContent = pair[1].textContent;\nbadge.setAttribute(\"data-v\", pair[1].getAttribute(\"data-v\"));\nif (style =="
+    "= null) badge.removeAttribute(\"style\");\nelse badge.setAttribute(\"style\", style);\nmotion(badge, [{opacity: 0.55"
+    "}, {opacity: 1}]);\n});\nif (page.body.dataset.live) document.body.dataset.live = page.body.dataset.live;\nreturn"
+    " true;\n};\nvar show = function (html, url, how, focus) {\nhtml = html.replace(/<noscript data-plain-records>([\\s"
+    "\\S]*?)<\\/noscript>/g, function (_, rows) {\nreturn '<script type=\"application/x-plain-rows\">' + rows + '</' + '"
+    "script>';\n});\nvar page = new DOMParser().parseFromString(html, \"text/html\"), main = page.querySelector(\"main\")"
+    ";\nif (!main || !page.querySelector(\"main > form\")) return false;\nvar same = url.split(\"#\")[0] == location.href"
+    ".split(\"#\")[0];\nif (same && how != \"pop\" && updateBadges(page, main)) {\nif (focus && document.activeElement =="
+    " document.body) {\nvar retained = Array.from(document.querySelectorAll(\"main button[formaction]\")).find(functio"
+    "n (button) {\nreturn button.getAttribute(\"formaction\") == focus;\n});\nif (retained) retained.focus({preventScrol"
+    "l: true});\n}\nreturn true;\n}\nvar change = function () {\nif (how == \"push\" && !same) history.pushState({y: 0}, \""
+    "\", url);\nif (how != \"pop\" && same) history.replaceState(history.state, \"\", url);\ndocument.title = page.title;\n"
+    "document.body.className = page.body.className;\nif (page.body.dataset.live) document.body.dataset.live = page.b"
+    "ody.dataset.live;\nvar styles = document.head.querySelectorAll(\"style\"), sent = page.head.querySelectorAll(\"sty"
+    "le\");\nfor (var i = 0; i < styles.length && i < sent.length; i++) {\nif (styles[i].textContent != sent[i].textCo"
+    "ntent) styles[i].textContent = sent[i].textContent;\n}\ndocument.querySelector(\"main\").replaceWith(document.adop"
+    "tNode(main));\ntyped = false;\nvar nav = document.querySelector(\"nav.bar\"), next = page.querySelector(\"nav.bar\")"
+    ";\nif (nav && next) nav.replaceWith(document.adoptNode(next));\nelse if (nav) nav.remove();\nelse if (next) docum"
+    "ent.body.insertBefore(document.adoptNode(next), main.nextSibling);\nstart();\nvar wrong = main.querySelector(\"[a"
+    "ria-invalid=true]\");\nif (wrong) {\nif (!wrong.closest(\"dialog\")) wrong.focus();\n} else if (!same) {\nvar h = mai"
+    "n.querySelector(\"h1\") || main;\nh.tabIndex = -1;\nh.focus({preventScroll: true});\n} else if (focus) {\nvar again "
+    "= main.querySelector('button[formaction=\"' + focus + '\"]');\nif (again) again.focus({preventScroll: true});\n}\ni"
+    "f (how == \"pop\") window.scrollTo(0, (history.state && history.state.y) || 0);\nelse if (!same) window.scrollTo("
+    "0, 0);\n};\nif (document.startViewTransition && !same) document.startViewTransition(change);\nelse change();\nretu"
+    "rn true;\n};\nvar go = function (url, how, form, button) {\nvar mine = ++turn, ask = {headers: {\"Accept\": \"text/h"
+    "tml\"}, credentials: \"same-origin\"};\nif (form) {\nask.method = \"POST\";\nvar data = new FormData(form);\nvar token "
+    "= data.get(\"_csrf\");\nif (token) ask.headers[\"X-Plain-CSRF\"] = token;\nif (form.enctype == \"multipart/form-data\""
+    ") ask.body = data;\nelse {\nask.body = new URLSearchParams(data);\nask.headers[\"Content-Type\"] = \"application/x-w"
+    "ww-form-urlencoded\";\n}\n}\nif (how != \"pop\") keep();\nif (how != \"live\") loading(true);\ndocument.body.setAttribut"
+    "e(\"aria-busy\", \"true\");\nif (button) button.disabled = true;\nvar done = function () {\nif (mine != turn) return "
+    "false;\nloading(false);\ndocument.body.removeAttribute(\"aria-busy\");\nif (button) button.disabled = false;\nreturn"
+    " true;\n};\nfetch(url, ask).then(function (r) {\nreturn r.text().then(function (html) {\nif (!done()) return;\nvar "
+    "type = r.headers.get(\"Content-Type\") || \"\";\nif (r.ok && type.indexOf(\"text/html\") == 0 && show(html, r.url, ho"
+    "w, button && button.getAttribute(\"formaction\"))) return;\nif (how == \"live\") return;\nif (!form) return location"
+    ".assign(r.url);\ndocument.open();\ndocument.write(html);\ndocument.close();\n});\n}).catch(function () {\nif (!done("
+    ") || how == \"live\") return;\nif (!form) return location.assign(url);\nform.action = url;\nHTMLFormElement.prototy"
+    "pe.submit.call(form);\n});\n};\ndocument.addEventListener(\"click\", function (e) {\nvar a = e.target.closest && e.t"
+    "arget.closest(\"a[href]\");\nif (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || "
+    "e.altKey) return;\nif (a.target || a.hasAttribute(\"download\") || !screen(a.href)) return;\nif (a.pathname == loc"
+    "ation.pathname && a.search == location.search && a.hash) return;\ne.preventDefault();\ngo(a.href, \"push\");\n});\nf"
+    "unction pickerDraft(picker, select) {\nvar original = select.querySelector(\"option[selected]\") || select.option"
+    "s[0];\nvar committed = picker.dataset.pickerCommitted ?? original.value;\npicker.toggleAttribute(\"data-picker-di"
+    "rty\", select.value != committed);\n}\ndocument.addEventListener(\"change\", function (event) {\nvar picker = event."
+    "target.closest && event.target.closest(\"[data-keyed-picker]\");\nif (picker && event.target.matches(\"select\")) p"
+    "ickerDraft(picker, event.target);\n});\ndocument.addEventListener(\"click\", function (event) {\nvar button = event"
+    ".target.closest && event.target.closest(\"button[data-picker-save]\");\nif (!button || button.getAttribute(\"aria-"
+    "disabled\") == \"true\") return;\nvar picker = button.closest(\"[data-keyed-picker]\");\nif (!picker || !/^[a-z][a-z0"
+    "-9-]{0,47}$/.test(picker.dataset.pickerEvent || \"\")) return;\nvar select = picker.querySelector(\"select\"), out "
+    "= picker.querySelector(\"output\");\nvar form = picker.closest(\"form\"), token = form && form.querySelector('input"
+    "[name=\"_csrf\"]');\nif (!token || !select || !out) return;\nbutton.setAttribute(\"aria-disabled\", \"true\");\nvar sel"
+    "ected = select.value;\nvar data = new URLSearchParams({key: picker.dataset.keyedPicker, value: selected});\nfetc"
+    "h(\"/__plain_picker/\" + picker.dataset.pickerEvent, {method: \"POST\", credentials: \"same-origin\", redirect: \"err"
+    "or\",\nheaders: {\"X-Plain-CSRF\": token.value}, body: data}).then(function (reply) {\nif (reply.ok) {\npicker.datas"
+    "et.pickerCommitted = selected;\npickerDraft(picker, select);\n}\nout.textContent = reply.ok ? \"Choice saved.\" : \""
+    "Choice not saved.\";\n}).catch(function () {\nout.textContent = \"Choice not saved.\";\n}).finally(function () {\nbut"
+    "ton.removeAttribute(\"aria-disabled\");\n});\n});\nvar pressed = null;\ndocument.addEventListener(\"click\", function "
+    "(e) {\npressed = e.target.closest && e.target.closest(\"button[type=submit]\");\n}, true);\ndocument.addEventListen"
+    "er(\"submit\", function (e) {\nvar form = e.target, button = e.submitter || pressed;\nvar url = (button && button."
+    "getAttribute(\"formaction\")) || form.getAttribute(\"action\");\nif (e.defaultPrevented || form.method != \"post\" ||"
+    " !url) return;\ne.preventDefault();\nfor (var box of form.querySelectorAll(\"input[data-file-limit]\")) {\nvar file"
+    " = box.files[0], allowed = box.accept.split(\",\");\nbox.setCustomValidity(!file ? \"\" : file.size > +box.dataset."
+    "fileLimit ? \"The uploaded file is too large.\" :\nallowed.some(function (ext) { return file.name.toLowerCase().e"
+    "ndsWith(ext); }) ? \"\" :\n\"The uploaded file is not one of the allowed kinds.\");\nif (!box.reportValidity()) retu"
+    "rn;\n}\ngo(new URL(url, location.href).href, \"push\", form, button);\n});\ndocument.addEventListener(\"change\", func"
+    "tion (e) {\nif (e.target.matches(\"input[data-file-limit]\")) e.target.setCustomValidity(\"\");\n});\nwindow.addEvent"
+    "Listener(\"popstate\", function () {\ngo(location.href, \"pop\");\n});\nif (!window.EventSource || !document.body.dat"
+    "aset.live) return;\nvar behind = false, typed = false;\nvar busy = function () {\nvar a = document.activeElement;"
+    "\nreturn typed || document.body.hasAttribute(\"aria-busy\") || document.querySelector(\"dialog[open], [data-picker"
+    "-dirty]\") ||\n(a && a.closest && a.closest(\"[data-keyed-picker]\")) ||\n(a && a.closest && a.closest(\"main\") && /"
+    "^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));\n};\nvar catchUp = function () {\nif (!behind || busy()) return;\nif "
+    "(behind == document.body.dataset.live) { behind = false; return; }\nbehind = false;\ngo(location.href, \"live\");\n"
+    "};\ndocument.addEventListener(\"input\", function (e) {\nif (e.target.closest && !e.target.closest(\"[data-keyed-pi"
+    "cker]\") &&\ne.target.closest(\"main form\") && e.target.type != \"search\") typed = true;\n});\ndocument.addEventList"
+    "ener(\"submit\", function () { typed = false; }, true);\ndocument.addEventListener(\"focusout\", function () { setT"
+    "imeout(catchUp, 0); });\ndocument.addEventListener(\"close\", function () { setTimeout(catchUp, 0); }, true);\nnew"
+    " EventSource(\"/events\").addEventListener(\"message\", function (e) {\nif (e.data == document.body.dataset.live) r"
+    "eturn;\nbehind = e.data;\ncatchUp();\n});\n})();";
 
 static const char ICONS[] =
     "activity\t<path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l"
@@ -3019,6 +3112,18 @@ char *pl_app_piece(const char *kind, List *l) {
         if (kind[0] == 'l') buf_puts(&b, "</ul>");
         else buf_puts(&b, "</tbody></table>");
         buf_puts(&b, "</div><p class=\"none\" hidden>Nothing matches the search.</p></div>");
+    } else if (!strcmp(kind, "dependent start")) {
+        buf_puts(&b, "<fieldset data-repeat-controller=\"");
+        put_html(&b, part(l, 0));
+        buf_puts(&b, "\" data-repeat-when=\"");
+        put_html(&b, part(l, 1));
+        buf_puts(&b, l->len > 2 ? "\" hidden disabled>" : "\">");
+    } else if (!strcmp(kind, "dependent end")) {
+        buf_puts(&b, "</fieldset>");
+    } else if (!strcmp(kind, "choice refresh")) {
+        buf_puts(&b, "<button type=\"submit\" formaction=\"");
+        put_html(&b, part(l, 0));
+        buf_puts(&b, "\" formnovalidate data-repeat-refresh>Show fields</button>");
     } else if (!strcmp(kind, "group start")) {
         buf_puts(&b, "<div class=\"");
         put_html(&b, part(l, 0));
@@ -3198,6 +3303,13 @@ char *pl_app_piece(const char *kind, List *l) {
                 put_html(&b, part(l, i + 1));
                 buf_puts(&b, "\"");
                 i += 2;
+            } else if (!strcmp(r, "matching")) {
+                buf_puts(&b, " data-matching=\"");
+                put_html(&b, part(l, i + 1));
+                buf_puts(&b, "\" data-matching-message=\"");
+                put_html(&b, part(l, i + 2));
+                buf_puts(&b, "\"");
+                i += 3;
             } else if (!strcmp(r, "like")) {
                 buf_puts(&b, " data-like=\"");
                 put_html(&b, part(l, i + 1));

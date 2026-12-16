@@ -2439,6 +2439,8 @@ impl Checker {
                 }
                 Ok(if n == "web_status" { int() } else { text_t() })
             }
+            "body_form_valid" | "body_form_has" => Ok(boolean()),
+            "body_form_value" => Ok(text_t()),
             "form_value" | "request_path" | "redirect" => {
                 self.bot_word(match n {
                     "form_value" => "the form field",

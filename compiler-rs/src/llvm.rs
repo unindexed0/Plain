@@ -1450,6 +1450,13 @@ impl<'a> Gen<'a> {
                 self.truthy("pl_oidc_current", "")
             }
             "web_is" => self.truthy("pl_web_is", &format!("ptr {}, ptr {}", vs[0], vs[1])),
+            "body_form_valid" | "body_form_has" | "body_form_value" => {
+                let symbol = format!("pl_{}", n);
+                let arg = if n == "body_form_valid" { String::new() } else { format!("ptr {}", a) };
+                let ret = if n == "body_form_value" { "ptr" } else { "i32" };
+                self.cdecls.insert(symbol.clone(), format!("declare {} @{}({})", ret, symbol, if arg.is_empty() { "" } else { "ptr" }));
+                if ret == "ptr" { self.call(ret, &symbol, &arg) } else { self.truthy(&symbol, &arg) }
+            }
             "form_value" => self.call("ptr", "pl_form_value", &format!("ptr {}", a)),
             "form_choice" => self.call("ptr", "pl_form_choice", &format!("ptr {}, ptr {}", a, vs[1])),
             "request_path" => self.call("ptr", "pl_request_path", ""),

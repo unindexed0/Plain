@@ -462,3 +462,5 @@ body.sharp { --radius-s: 4px; --radius-m: 6px; --radius-l: 8px }
 [data-record-list] [data-sort=descending] button::after { content: " \2193" }
 [data-record-list] li.opens-row { position: relative }
 [data-record-list] li:has(.row-link:focus-visible) { box-shadow: inset 3px 0 var(--accent) }
+
+fieldset[data-repeat-controller][hidden], [data-repeat-refresh][hidden] { display: none; }

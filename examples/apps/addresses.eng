@@ -1,0 +1,34 @@
+the app is called "Addresses".
+a destination has a code, a street, a city and a confirmation and a category.
+when someone opens the app, set their serial to 0.
+
+on the "Addresses" screen
+  show a heading "Addresses".
+  show a repeater "Address".
+  show a button "Add address".
+that's all.
+
+when someone taps "Add address"
+  set their serial to their serial + 1.
+  if their serial is 2
+    add a new destination with code ("Address " and then their serial), street "", city "", confirmation "" and category "office" to their destinations.
+  otherwise
+    add a new destination with code ("Address " and then their serial), street "", city "", confirmation "" and category "home" to their destinations.
+  that's all.
+that's all.
+
+on the "Address" screen for a destination in their destinations by its code
+  show a heading the code of the destination.
+  show a text box "Street" as the street of the destination, required.
+  show a text box "City" as the city of the destination, required.
+  show a choice "Kind" of "home" and "office" as the category of the destination.
+  if the category of the destination is "office"
+    show a text box "Confirm city" as the confirmation of the destination, required, matching "City".
+  that's all.
+  show a button "Save".
+  show a button "Remove".
+  show a link "Back" to the "Addresses" screen.
+that's all.
+
+when someone taps "Save", go to the "Addresses" screen.
+when someone taps "Remove", remove the destination from their destinations.

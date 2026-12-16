@@ -787,6 +787,15 @@ class Interpreter:
                 return False
             self.ctx["form"].update(got)
             return True
+        if n in ("body_form_valid", "body_form_has", "body_form_value"):
+            if "strict_form" not in self.ctx:
+                self.ctx["strict_form"] = self.strict_body_form()
+            fields = self.ctx["strict_form"]
+            if n == "body_form_valid":
+                return fields is not None
+            if n == "body_form_has":
+                return fields is not None and a in fields
+            return fields.get(a, "") if fields is not None else ""
         if n == "form_value":
             return self.ctx["form"].get(a, "")
         if n == "form_choice":
@@ -1978,6 +1987,31 @@ class Interpreter:
             due += timing[0]
             while due <= now:          # a run that took too long skips the times it missed
                 due += timing[0]
+
+    def strict_body_form(self):
+        from urllib.parse import unquote_to_bytes
+        import re
+        ctx = self.ctx
+        media = ctx["headers"].get("Content-Type", "").split(";", 1)[0].lower()
+        body = ctx["body"]
+        if ctx["method"] != "POST" or media != "application/x-www-form-urlencoded" or len(body) > 65536 or b"\0" in body:
+            return None
+        result = {}
+        for pair in body.split(b"&") if body else ():
+            key, eq, value = pair.partition(b"=")
+            if not eq or len(result) >= 128 or re.search(rb"%(?![0-9a-fA-F]{2})|%00", pair):
+                return None
+            key = unquote_to_bytes(key.replace(b"+", b" "))
+            if not re.fullmatch(rb"[a-zA-Z0-9_.%|~-]+", key):
+                return None
+            key = key.decode("ascii")
+            if key in result:
+                return None
+            try:
+                result[key] = unquote_to_bytes(value.replace(b"+", b" ")).decode("utf-8")
+            except UnicodeDecodeError:
+                return None
+        return result
 
     def web_request(self, method, target, body, cookie, request_headers, address):
         path, _, query = target.partition("?")
