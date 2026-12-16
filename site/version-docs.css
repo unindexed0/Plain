@@ -1,0 +1,13 @@
+:root { color-scheme: light dark; font: 17px/1.55 system-ui, sans-serif; }
+body { margin: 0; padding: 1rem; }
+header, main { max-width: 60rem; margin-inline: auto; }
+header { border-bottom: 1px solid GrayText; padding-block: .7rem; }
+nav { display: flex; flex-wrap: wrap; gap: .85rem; }
+[aria-current=page] { font-weight: 700; }
+section, li { margin-block: .5rem; }
+.badge { font-size: .85em; }
+code { overflow-wrap: anywhere; }
+pre { overflow: auto; padding: .8rem; border: 1px solid GrayText; }
+input { box-sizing: border-box; font: inherit; width: min(24rem, 100%); }
+:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+[hidden] { display: none !important; }

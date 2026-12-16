@@ -196,6 +196,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
+        if path in ("/docs", "/docs/"):
+            self.send_response(302)
+            self.send_header("Location", "/docs/index.html")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path.startswith("/docs/") and not os.path.isfile(os.path.join(SITE, "docs", "index.html")):
+            return self.send(404, document("Versioned documentation not built",
+                             "<h1>Versioned documentation not built</h1><p>Build the pinned local documentation first.</p>"),
+                             TYPES[".html"])
         if path == "/guide":
             return self.send(200, markdown_page("AGENTS.md", "The guide"), TYPES[".html"])
         if path == "/spec":
@@ -217,7 +227,10 @@ class Handler(BaseHTTPRequestHandler):
         if not full.startswith(SITE + os.sep) or not os.path.isfile(full) or name == "page.html":
             return self.send(404, document("Not found", "<h1>There is no such page.</h1>"), TYPES[".html"])
         with open(full, "rb") as f:
-            self.send(200, f.read(), TYPES.get(os.path.splitext(full)[1], "application/octet-stream"))
+            suffix = os.path.splitext(full)[1]
+            kind = ("text/plain; charset=utf-8" if path.startswith("/docs/") and suffix in (".eng", ".md")
+                    else TYPES.get(suffix, "application/octet-stream"))
+            self.send(200, f.read(), kind)
 
     def do_POST(self):
         if self.path != "/api/compile":

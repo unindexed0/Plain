@@ -953,3 +953,6 @@ capabilities](WASI-MEMORY.md) for the exact supported subset and host setup.
 
 For proposals that change syntax or meaning, see the [RFC process](rfcs/README.md).
 Selecting the 2027 preview does not change the default edition.
+
+Use the compiler from each [documentation snapshot](site/VERSIONED-DOCS.md) to check its examples.
+Mark a missing example as unavailable instead of copying one from another version.

@@ -115,3 +115,7 @@ The failure prints the seed, zero-based case index and directory containing
 `PLAIN_GRAMMAR_ARTIFACTS` to an existing directory to keep failures there;
 otherwise they go in a fresh system temporary directory. Re-run the command with
 the reported seed and a count greater than the case index to reproduce the input.
+
+Build and browser-check the [versioned documentation](site/VERSIONED-DOCS.md)
+when changing a documented release or example. Confirm the exact release
+commit before publishing any new version page.

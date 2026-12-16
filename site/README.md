@@ -38,3 +38,6 @@ Chromium; it is not online anywhere yet.
 
 The starter-package catalog is a separate static build, with no playground or
 server dependency. See [registry catalog instructions](../registry/README.md#static-catalog).
+
+The [versioned documentation](VERSIONED-DOCS.md) has its own static build.
+Its verified examples are published with the corresponding version pages.

@@ -1,0 +1,46 @@
+{
+  "versions": [
+    {
+      "id": "development",
+      "label": "Development snapshot",
+      "ref": "HEAD"
+    },
+    {
+      "id": "v0.5",
+      "label": "v0.5 release",
+      "ref": "refs/tags/v0.5"
+    }
+  ],
+  "topics": [
+    {
+      "id": "assign-courier",
+      "title": "Assign courier",
+      "category": "Apps",
+      "tags": "Dispatch taps roles SQLite courier assignment",
+      "source": "examples/apps/dispatch.eng",
+      "witness": "when someone taps \"Assign courier\""
+    },
+    {
+      "id": "app-json",
+      "title": "App JSON API",
+      "category": "API",
+      "tags": "endpoint app answers route API JSON response",
+      "source": "examples/apps/api.eng",
+      "witness": "the app answers \"/api/shards\""
+    },
+    {
+      "id": "functions",
+      "title": "Functions and commands",
+      "category": "Syntax",
+      "tags": "function command give back recursion parameters",
+      "source": "examples/functions.eng"
+    },
+    {
+      "id": "reorder-cards",
+      "title": "Reorder cards between lists",
+      "category": "Apps",
+      "tags": "drag drop reorder cards boards move between lists",
+      "source": "examples/apps/reorder/board.eng"
+    }
+  ]
+}
