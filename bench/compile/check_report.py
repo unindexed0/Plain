@@ -55,6 +55,8 @@ def validate(report, workload):
         data = edited if name == "edited_build" else original
         expect(row, name=name, exit_code=0, timed_out=False, lines=data.count(b"\n"),
                bytes=len(data), sha256=measure.digest(data))
+        if "launch_errno" in row:
+            raise ValueError("unexpected launch_errno for " + name)
         rss, seconds = row.get("peak_rss_kib"), row.get("seconds")
         if (type(rss) is not int or rss <= 0 or type(seconds) not in (int, float)
                 or seconds < 0 or (type(seconds) is float and not math.isfinite(seconds))):

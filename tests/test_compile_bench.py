@@ -90,6 +90,11 @@ else:
             with patch.dict(check_report.WORKLOADS, {"small": (2, "default", 10)}):
                 check_report.validate(report, "small")
                 edited = report["scenarios"][-1]
+                for code in (errno.EACCES, 0, None):
+                    edited["launch_errno"] = code
+                    with self.assertRaisesRegex(ValueError, "launch_errno"):
+                        check_report.validate(report, "small")
+                del edited["launch_errno"]
                 expected = edited["sha256"]
                 edited["sha256"] = report["scenarios"][0]["sha256"]
                 with self.assertRaisesRegex(ValueError, "sha256"):
