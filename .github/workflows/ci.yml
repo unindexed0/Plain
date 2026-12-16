@@ -39,7 +39,7 @@ jobs:
           make -j"$(nproc)"
           make install
       - name: Run the tests
-        run: PLAIN_WINDOWS_GC="$HOME/gc-mingw" python -m unittest discover tests
+        run: PLAIN_COMPAT_REQUIRE_RUST=1 PLAIN_WINDOWS_GC="$HOME/gc-mingw" python -m unittest discover tests
       - name: Build the examples as Windows programs
         run: PLAIN_WINDOWS_GC="$HOME/gc-mingw" python tools/windows_examples.py build windows-examples
       - uses: actions/upload-artifact@v4

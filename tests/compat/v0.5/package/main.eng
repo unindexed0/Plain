@@ -1,0 +1,2 @@
+use the package "stats" version "1.0.0".
+say the median of (4, 1 and 7).

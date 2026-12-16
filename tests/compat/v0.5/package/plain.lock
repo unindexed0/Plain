@@ -1,0 +1,12 @@
+{
+  "edition": "2026",
+  "packages": {
+    "https://packages.example.test/stats/1.0.0/stats.eng": "cc2cf43c4938ed5ea19dfd1bbf2dd7819741d5345bf19e4b5717effcccf0818e"
+  },
+  "names": {
+    "stats": {
+      "version": "1.0.0",
+      "url": "https://packages.example.test/stats/1.0.0/stats.eng"
+    }
+  }
+}

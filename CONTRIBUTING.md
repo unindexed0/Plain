@@ -78,6 +78,8 @@ The meaning of words is frozen per edition (`editions/2026.json`; see SPEC secti
 edition you may add phrases that change no existing program. Changing or removing a phrase, or changing
 articles, number words, contractions, symbols or currencies, belongs in the next edition.
 
+See [the compatibility matrix](COMPATIBILITY.md) for CLI, library and data guarantees, the frozen release test gate, and deprecation or migration decisions.
+
 ## Style
 
 - Messages to the programmer are plain English, say what is wrong, and when possible show how to write

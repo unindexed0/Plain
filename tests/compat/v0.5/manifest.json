@@ -1,0 +1,23 @@
+{
+  "release_label": "v0.5",
+  "files": {
+    "edition/legacy.eng": "79d8a23bfa019811a2586643969548a4db3eba6e0416c3aa0d5704d0faa6dbb6",
+    "edition/migrated.eng": "e29d458a4aa40a13ba944af09c1aed13f29ae21ceae1ea01a94ee3d2cd913828",
+    "examples/anyjson.eng": "626b6296b9a6a94e5dcafff085514025c789a0f49929f597fe60ea51a2ed5e18",
+    "examples/anyjson.expected": "7169b6ff38b8057799e24db28a780eadfd473a5242544aca6173dbe87cf84280",
+    "examples/errors.eng": "eea39d9f0fb52a5b24bb929c25af049867eb5b43d40a773806ce5dc1429d61fd",
+    "examples/errors.expected": "0fe9fde0dca5b1568abf9cbc0703ad5d85c43c9e47f7b134bc02a53c005a9483",
+    "examples/module_exports/main.eng": "1a9b1ee37b9f4e5c0ccef90a12187d9375f9910dd61f42841b0de58afc7db59e",
+    "examples/module_exports/main.expected": "084c799cd551dd1d8d5c5f9a5d593b2e931f5e36122ee5c793c1d08a19839cc0",
+    "examples/module_exports/math.eng": "4d5b73fc0da6d4500a8e309caff9db716751c64559d58eddb445aa321297252a",
+    "examples/snapshot.eng": "502b281a32fb7c6cd116a9652f780d9ffecaea2a97a6098a584980dbfb06ba02",
+    "examples/snapshot.expected": "62a716a53d803e163606d9e6a67c3cd17d502d36cd831c5485986a46d3b62178",
+    "examples/type_error.check.json": "98216d4deda355e07c1bd8b7d10d8212dac251594278418f629d1844675948cd",
+    "examples/type_error.eng": "bb43de25e3e4805e543d5ce0f515c6a608f21471af3961c21f6d87984ae40e1e",
+    "memory/ledger.eng": "db50e15e933e177dc3889de72c1f99f3ae318fa7767607bdc2b00515b649e664",
+    "memory/memory.json": "bf3a4b650aaeed493c10fc96eae9171d0bf90f6aff5a30bc8d799336ffe8f2fc",
+    "package/main.eng": "58e82e034e81c2ba9b39eeba924c1720455170b4e4080c0cb94c1c5586cc8ce0",
+    "package/plain.lock": "79e0a9a3e50427ac2b291f7c0534a0d707345d1a50f70791a71eb671d45d88c1",
+    "package/stats-1.0.0.eng": "cc2cf43c4938ed5ea19dfd1bbf2dd7819741d5345bf19e4b5717effcccf0818e"
+  }
+}

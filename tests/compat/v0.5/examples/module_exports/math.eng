@@ -1,0 +1,4 @@
+use export score.
+use private bonus.
+to find bonus of a number, give back the number plus 1.
+to find score of a number, give back bonus of the number.

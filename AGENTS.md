@@ -232,6 +232,9 @@ In an editor using `plain lsp`, field completion can fill the prefix in
 `set the contact n of delivery to "new".` for a visible record, including a local in a command.
 It changes only the field prefix, not the receiver or assigned value.
 
+See [the compatibility matrix](COMPATIBILITY.md) for guarantees for source, CLI, libraries,
+saved data, and migrations.
+
 ## Your own commands and functions
 
 ```plain

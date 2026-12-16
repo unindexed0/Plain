@@ -1,0 +1,10 @@
+remember everything in "memory.json".
+set total to 0.
+when someone opens "/increase"
+  set total to total plus 2.
+  set their visits to their visits plus 1.
+  reply with total and then their visits.
+that's all.
+when someone opens "/"
+  reply with total and then their visits.
+that's all.

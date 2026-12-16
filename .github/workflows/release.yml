@@ -135,6 +135,13 @@ jobs:
           fi
           PLAIN="$PWD/$NAME/bin/plain" python3 tools/native_examples.py
 
+      - name: Check frozen compatibility using the packaged compiler (Linux x86-64)
+        if: matrix.target == 'x86_64-linux'
+        shell: bash
+        run: |
+          PLAIN_COMPAT_REQUIRE_RUST=1 PLAIN_TEST_BINARY="$PWD/$NAME/bin/plain" \
+            python3 -m unittest discover -s tests -p test_compatibility_matrix.py -v
+
       - name: Build a program on a Linux with no C compiler
         if: matrix.target == 'x86_64-linux'
         run: |

@@ -1,0 +1,7 @@
+{
+  "ok": false,
+  "file": "type_error.eng",
+  "line": 2,
+  "message": "\"age\" holds a whole number, so it can't become text.",
+  "ambiguous": false
+}

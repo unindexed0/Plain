@@ -2758,6 +2758,8 @@ and can still be used as names.
 
 The snapshot of the edition is `editions/2026.json`; the `Editions` test checks the vocabulary against it.
 
+See [the compatibility matrix](COMPATIBILITY.md) for CLI, library and data guarantees, the frozen release test gate, and deprecation or migration decisions.
+
 ## 14. What is not there yet
 
 - sites, the network, databases and Python in WebAssembly and Windows programs (12.1);
