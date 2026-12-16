@@ -1086,6 +1086,12 @@ class Gen:
         if n == "db_keep_pair":
             self.cdecls["pl_db_keep_pair"] = "declare void @pl_db_keep_pair(ptr, ptr, ptr, ptr, ptr)"
             return self.call("void", "pl_db_keep_pair", ", ".join(f"ptr {v}" for v in vs))
+        if n in ("redis_get", "redis_set", "redis_delete"):
+            symbol = "pl_" + n
+            sig = ", ".join(llt(tp) for tp in ts)
+            self.cdecls[symbol] = f"declare {llt(t)} @{symbol}({sig})"
+            actual = ", ".join(f"{llt(tp)} {v}" for tp, v in zip(ts, vs))
+            return self.call(llt(t), symbol, actual)
         if n == "db_query":
             values = self.call("ptr", "pl_list_of", f"ptr {self.string('s')}")
             for v, t2 in zip(vs[2:], ts[2:]):
@@ -2159,17 +2165,19 @@ def scalar_preview(prog, file, *, unsupported=False):
     return enabled
 
 
-def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None, *, scalar_steps=False, channel_steps=False, task_deadline=False, _http_probe=False):
+def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None, *, scalar_steps=False, channel_steps=False, task_deadline=False, _http_probe=False, redis=False):
     """Compiled runtime, cached by the hash of its sources."""
     sources = CORE_SOURCES + (NET_SOURCES if net or bot or web else []) + (WEB_SOURCES if web else
                                                                          BOT_SOURCES if bot else []) + \
-        (DB_SOURCES if db else []) + (["python.c"] if py else [])
+        (DB_SOURCES if db else []) + (["python.c"] if py else []) + (["redis.c"] if redis else [])
     if profile == "cpu":
         sources.append("cpu_profile.c")
     if profile == "cpu-physical":
         sources.append("cpu_physical.c")
     h = hashlib.sha256()
     for name in sorted(os.listdir(RUNTIME_DIR)):
+        if name == "redis.c" and not redis:
+            continue
         if name == "http_preview.h" and not _http_probe:
             continue
         if name == "parallel_debug.h":
@@ -2215,6 +2223,7 @@ PLATFORM_LIMITS = [("call ptr @pl_fetch", "fetch pages from the network"), ("cal
                    ("call void @pl_email(", "send email"),
                    ("call void @pl_web_serve(", "serve a site"), ("call i32 @pl_bot_next(", "answer messages"),
                    ("call ptr @pl_db_query(", "use a database"), ("call ptr @pl_db_rows(", "use a database"),
+                   (" @pl_redis_", "use Redis"),
                    ("call i64 @pl_py_call(", "call Python"),
                    ("call i64 @pl_run(", "run other programs"), ("call ptr @pl_run_output(", "run other programs"),
                    ("; plain-link: ", "call C libraries")]
@@ -2349,14 +2358,15 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         web = is_web(prog)
         db = "call ptr @pl_db_query(" in ir or "call ptr @pl_db_rows(" in ir
         py = "call i64 @pl_py_call(" in ir
+        redis = " @pl_redis_" in ir
         links = [f"-l{lib[3:] if lib.startswith('lib') else lib}".split(".so")[0]
                  for lib in (line[len("; plain-link: "):] for line in ir.splitlines() if line.startswith("; plain-link: "))]
         # libcurl and SQLite are loaded when first needed (runtime/libs.h)
         libs = ["-lgc", "-lm"] + (["-ldl"] if (bot or net or web or db) and sys.platform.startswith("linux") else []) + links
         app_flags, runtime_flags, link_flags = native_flags(profile)
-        objs = runtime_objects(bot and not web, net, web, db, py, profile, scalar_steps=scalar_steps, task_deadline=gen.deadline_ms is not None, _http_probe=preview)
+        objs = runtime_objects(bot and not web, net, web, db, py, profile, scalar_steps=scalar_steps, task_deadline=gen.deadline_ms is not None, _http_probe=preview, redis=redis)
         inputs = None
-        if (_partition_cache and not gen.http_probe and not scalar_steps and gen.deadline_ms is None and profile is None and not point
+        if (_partition_cache and not redis and not gen.http_probe and not scalar_steps and gen.deadline_ms is None and profile is None and not point
                 and os.environ.get("PLAIN_EXPERIMENTAL_CHANNELS", "0") in ("0", "")
                 and os.environ.get("PLAIN_EXPERIMENTAL_PARALLEL_DEBUG", "0") in ("0", "")
                 and not (bot or net or web or db or py or links)):

@@ -888,6 +888,12 @@ class Interpreter:
         if n == "fill":
             vt = self.T(e.args[1]).args[1]
             return fill_template(a, {k: fmt(v, vt) for k, v in args[1].items()})
+        if n in ("redis_get", "redis_set", "redis_delete"):
+            from .redis import command, RedisError
+            try:
+                return command(n, args)
+            except RedisError as err:
+                self.fail_as("redis", str(err))
         if n == "db_query":
             return self.db_query(e, args)
         if n == "db_rows":

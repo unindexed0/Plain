@@ -1501,6 +1501,13 @@ impl<'a> Gen<'a> {
                 self.call("void","pl_db_keep_pair",&vs.iter().map(|v|format!("ptr {v}")).collect::<Vec<_>>().join(", "))
             }
             "db_keep" => self.call("i64", "pl_db_keep", &format!("ptr {}, ptr {}, ptr {}", vs[0], vs[1], vs[2])),
+            "redis_get" | "redis_set" | "redis_delete" => {
+                let symbol = format!("pl_{n}");
+                let sig = ts.iter().map(llt).collect::<Vec<_>>().join(", ");
+                self.cdecls.insert(symbol.clone(), format!("declare {} @{symbol}({sig})", llt(t)));
+                let actual = ts.iter().zip(&vs).map(|(tp,v)| format!("{} {v}", llt(tp))).collect::<Vec<_>>().join(", ");
+                self.call(llt(t), &symbol, &actual)
+            }
             "db_query" => {
                 let sd = self.string("s");
                 let values = self.call("ptr", "pl_list_of", &format!("ptr {}", sd));
@@ -3327,8 +3334,9 @@ fn runtime_mode_sources(mode: NativeRuntime) -> Vec<(&'static str, &'static str)
 }
 
 fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py: bool, debug: bool,
-                   profile: Option<&str>, flags: &NativeFlags, mode: NativeRuntime, http_probe: bool) -> Res<Vec<PathBuf>> {
+                   profile: Option<&str>, flags: &NativeFlags, mode: NativeRuntime, http_probe: bool, redis: bool) -> Res<Vec<PathBuf>> {
     let mut runtime = runtime_mode_sources(mode);
+    if redis { runtime.push(("redis.c", include_str!("../../runtime/redis.c"))); }
     if http_probe {
         runtime.extend([
             ("http_preview.h", include_str!("../../runtime/http_preview.h")),
@@ -3373,6 +3381,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     if web {
         sources.push("web.c");
     }
+    if redis { sources.push("redis.c"); }
     if db {
         sources.push("db.c");
     }
@@ -3415,6 +3424,7 @@ const PLATFORM_LIMITS: &[(&str, &str)] = &[
     ("call i32 @pl_bot_next(", "answer messages"),
     ("call ptr @pl_db_query(", "use a database"),
     ("call ptr @pl_db_rows(", "use a database"),
+    (" @pl_redis_", "use Redis"),
     ("call i64 @pl_py_call(", "call Python"),
     ("call i64 @pl_run(", "run other programs"),
     ("call ptr @pl_run_output(", "run other programs"),
@@ -3881,12 +3891,13 @@ fn build_native_units(prog: &[S], ir: &str, output: &Path, debug: bool, profile:
     let web = is_web(prog);
     let db = ir.contains("call ptr @pl_db_query(") || ir.contains("call ptr @pl_db_rows(");
     let py = ir.contains("call i64 @pl_py_call(");
-    let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags, mode, preview)?;
+    let redis = ir.contains(" @pl_redis_");
+    let objs = runtime_objects(&tc, bot && !web, net, web, db, py, debug, profile, &flags, mode, preview, redis)?;
     let mut cmd = tc.command();
     let mut inputs = Vec::new();
     #[cfg(target_os = "linux")]
     if let Some((root, units, trace)) = _partitions.filter(|_| {
-        mode == NativeRuntime::Stock && tc.gc.is_none() && !debug && profile.is_none() && !bot && !net && !web && !db && !py
+        mode == NativeRuntime::Stock && tc.gc.is_none() && !debug && profile.is_none() && !bot && !net && !web && !db && !py && !redis
             && !ir.contains("; plain-link: ")
     }) {
         let prepared: Option<Vec<(PathBuf, bool)>> = units.iter().enumerate().map(|(i, (text, abi))| {

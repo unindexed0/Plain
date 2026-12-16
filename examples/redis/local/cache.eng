@@ -1,0 +1,9 @@
+Note: Run against an isolated Linux Redis process. The configuration is not part of Plain source.
+set endpoint to the environment variable "REDIS_ENDPOINT".
+set secret to the environment variable "REDIS_PASSWORD".
+write to redis (endpoint, "plain:demo:greeting", "hello", 5000, 250, secret).
+read from redis (endpoint, "plain:demo:greeting", 250, secret) into memo.
+say memo defaulting to "missing".
+delete from redis (endpoint, "plain:demo:greeting", 250, secret).
+read from redis (endpoint, "plain:demo:greeting", 250, secret) into memo.
+say memo defaulting to "missing".

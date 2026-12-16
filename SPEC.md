@@ -1556,6 +1556,23 @@ set found to rows as a list of notes.
 - The answer is JSON text: a list of rows, each row an object `{"column": value}`. It reads straight into your kinds: `rows as a list of notes`.
 - A database error is a runtime error of kind `database`: `The database said: no such table: x.`
 
+#### 9.8.1 Redis
+
+```text
+set endpoint to the environment variable "REDIS_ENDPOINT".
+set secret to the environment variable "REDIS_PASSWORD".
+write to redis (endpoint, "greeting", "hello", 5000, 250, secret).
+read from redis (endpoint, "greeting", 250, secret) into memo.
+say memo defaulting to "not found".
+delete from redis (endpoint, "greeting", 250, secret).
+```
+
+- On Linux, use an absolute Unix socket name or `127.0.0.1:PORT`. No default endpoint, DNS, remote host, TLS, clustering, database selection or retries. The optional last argument is the password for the default Redis user; source credentials from the environment.
+- Write replaces the text and TTL together with Redis `SET PX`. TTL is 1 to 2,147,483,647 whole milliseconds. Read gives back text or nothing (absent or expired); empty text is a value. Deleting an absent key succeeds.
+- Timeout is 1 to 60,000 whole milliseconds. One monotonic deadline covers connect, optional AUTH, request and reply. Errors have kind `redis`. A timed-out write may already have reached Redis.
+- Keys, values and passwords are UTF-8 text without NUL, up to 1 MiB each. These operations are not SQLite transactions or app-test fixtures, and cannot run in parallel/background functions. Windows, macOS and WebAssembly are unsupported.
+- Configure persistence in Redis, not Plain. Verify restart behavior only against an isolated Redis instance.
+
 ### 9.9 Functions from C and Python
 
 ```text

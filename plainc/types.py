@@ -1333,6 +1333,14 @@ class Checker:
             for t in ts:
                 self.eq(t, TEXT, "A database file, its table and the rows are text.")
             return TEXT if n == "db_rows" else INT
+        if n in ("redis_get", "redis_set", "redis_delete"):
+            number_at = (3, 4) if n == "redis_set" else (2,)
+            for i, t in enumerate(ts):
+                if i in number_at:
+                    self.eq(t, INT, "Redis TTL and timeout must be whole milliseconds.")
+                else:
+                    self.eq(t, TEXT, "Redis endpoint, key, value and password must be text.")
+            return MaybeT(TEXT) if n == "redis_get" else INT
         if n == "db_query":
             for t in ts[:2]:
                 self.eq(t, TEXT, "The query and the database file must be text in quotes.")
@@ -1706,6 +1714,8 @@ def check_parallel(checker, prog):
                 return "cancel background work"
             if isinstance(x, Builtin) and x.name in ("run", "run_output"):
                 return "run a command"
+            if isinstance(x, Builtin) and x.name in ("redis_get", "redis_set", "redis_delete"):
+                return "use Redis"
             if isinstance(x, Call):
                 why = in_func(x.func)
                 if why:

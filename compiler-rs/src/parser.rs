@@ -3638,6 +3638,32 @@ impl<'a> Parser<'a> {
         let k = toks[0].kind.clone();
         let k = k.as_str();
         let n = toks.len();
+        if n >= 4 && toks[2].is_word(&["redis"])
+            && ((matches!(k, "READ" | "REMOVE") && toks[1].kind == "FROM")
+                || (k == "PRINT" && toks[0].value == "write" && toks[1].kind == "TO"))
+        {
+            let read = k == "READ";
+            let end = if read { n - 2 } else { n };
+            let expected = if k == "PRINT" { 5 } else { 3 };
+            if end < 5 || toks[3].kind != "LP" || toks[end - 1].kind != "RP"
+                || (read && (!toks[n - 2].is_word(&["into"]) || toks[n - 1].kind != "WORD"))
+            {
+                return self.err("Use a parenthesized Redis argument list; read from Redis also needs into NAME.");
+            }
+            let parts = split_top(&toks[4..end - 1], &["COMMA"]);
+            if (parts.len() != expected && parts.len() != expected + 1) || parts.iter().any(|p| p.is_empty()) {
+                return self.err("Redis needs endpoint, key, timeout; writing also needs value and TTL before timeout. Password is optional and last.");
+            }
+            let mut args = parts.into_iter().map(|p| self.one_expr(p, "the Redis argument")).collect::<Res<Vec<_>>>()?;
+            if args.len() == expected { args.push(text("")); }
+            let expr = builtin(match k { "READ" => "redis_get", "PRINT" => "redis_set", _ => "redis_delete" }, args);
+            return Ok(if read {
+                let target = self.define(&toks[n - 1]);
+                self.at(St::Assign { target, expr })
+            } else {
+                self.at(St::Eval(expr))
+            });
+        }
         match k {
             "PRINT" => return self.print_stmt(toks),
             "REPLY" => {

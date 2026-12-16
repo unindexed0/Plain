@@ -2463,6 +2463,16 @@ impl Checker {
                 }
                 Ok(if n == "db_rows" { text_t() } else { int() })
             }
+            "redis_get" | "redis_set" | "redis_delete" => {
+                for (i, t) in ts.iter().enumerate() {
+                    if (n == "redis_set" && matches!(i, 3 | 4)) || (n != "redis_set" && i == 2) {
+                        self.eq(t, &int(), m("Redis TTL and timeout must be whole milliseconds."))?;
+                    } else {
+                        self.eq(t, &text_t(), m("Redis endpoint, key, value and password must be text."))?;
+                    }
+                }
+                Ok(if n == "redis_get" { maybe_t(text_t()) } else { int() })
+            }
             "db_query" => {
                 for t in &ts[..2] {
                     self.eq(t, &text_t(), m("The query and the database file must be text in quotes."))?;
@@ -3200,6 +3210,7 @@ fn check_parallel(c: &Checker, prog: &[S]) -> Res<()> {
                 match &x.k {
                     Ex::Builtin(n, _) if n == "cancel_pending" => return "cancel background work".into(),
                     Ex::Builtin(n, _) if n == "run" || n == "run_output" => return "run a command".into(),
+                    Ex::Builtin(n, _) if matches!(n.as_str(), "redis_get" | "redis_set" | "redis_delete") => return "use Redis".into(),
                     Ex::Call { func, .. } => {
                         let sig = func.borrow().clone();
                         let why = self.in_func(&sig);

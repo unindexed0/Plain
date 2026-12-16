@@ -2207,6 +2207,23 @@ class Parser:
     def simple(self, toks):
         k = toks[0].kind
         n = len(toks)
+        if n >= 4 and is_word(toks[2], "redis") and (
+                (k, toks[1].kind) in (("READ", "FROM"), ("REMOVE", "FROM")) or
+                (k == "PRINT" and toks[0].value == "write" and toks[1].kind == "TO")):
+            read = k == "READ"
+            end = n - 2 if read else n
+            expected = 5 if k == "PRINT" else 3
+            if (end < 5 or toks[3].kind != "LP" or toks[end - 1].kind != "RP"
+                    or (read and (not is_word(toks[-2], "into") or toks[-1].kind != "WORD"))):
+                self.err("Use a parenthesized Redis argument list; read from Redis also needs into NAME.")
+            parts = split_top(toks[4:end - 1], ("COMMA",))
+            if len(parts) not in (expected, expected + 1) or not all(parts):
+                self.err("Redis needs endpoint, key, timeout; writing also needs value and TTL before timeout. Password is optional and last.")
+            args = [self.one_expr(part, "the Redis argument") for part in parts]
+            if len(args) == expected:
+                args.append(Text(""))
+            call = Builtin({"READ": "redis_get", "PRINT": "redis_set", "REMOVE": "redis_delete"}[k], args)
+            return self.at(Assign(self.define(toks[-1]), call) if read else Eval(call))
         if k == "PRINT":
             return self.print_stmt(toks)
         if k == "REPLY":

@@ -691,3 +691,11 @@ To opt in, declare accounts, a shared in-memory list and a rule such as
 Seed flat text records with unique ASCII keys and owner emails at startup, then link to
 `/owned/orders`. Leave the protected list out of custom handlers, aliases and APIs.
 The generated card and JSON PATCH edit only the named text field and require CSRF.
+
+### Local Redis
+
+On Linux use `read from redis (endpoint, key, timeout) into memo.`,
+`write to redis (endpoint, key, text, ttl, timeout).` and `delete from redis (endpoint, key, timeout).`
+Timeout and TTL are whole milliseconds. Read returns text or nothing; use `defaulting to`.
+An optional final password can come from the environment. Use an absolute socket path or
+`127.0.0.1:PORT`. Errors have kind `redis`; a timeout does not prove that a write was not applied.

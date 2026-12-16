@@ -4276,6 +4276,9 @@ class PaymentDispatch(unittest.TestCase):
 
 
 BAD_PROGRAMS = [
+    'read from redis ("127.0.0.1:6379", "k", "fast") into memo.\n',
+    'write to redis ("127.0.0.1:6379", "k", "text", 50).\n',
+
     "set score to",
     'say their time zone.\n',
     'every 5 minutes, say their time zone.\nwhen someone opens "/", reply "Hi".\n',
