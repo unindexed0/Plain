@@ -810,3 +810,7 @@ For a local route use show a routemap with comma-separated groups of
 label, latitude, longitude, and opening an authored record screen.
 Keep the ordered stop links visible: they are the keyboard-accessible
 alternative when the schematic cannot be drawn.
+
+Use the [local component adapter contract](examples/apps/calendar/README.md)
+to enhance a keyed picker. Only load reviewed local code. Keep server checks,
+the native picker fallback, and test disposal on real browser navigation.

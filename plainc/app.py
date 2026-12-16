@@ -104,7 +104,7 @@ def ink_for(hex6):
 
 
 def new_app():
-    return {"name": "", "theme": "light", "accent": "#3b82f6", "ink": "#ffffff", "style": "", "nav": [], "line": 0,
+    return {"name": "", "theme": "light", "accent": "#3b82f6", "ink": "#ffffff", "style": "", "component script": "", "nav": [], "line": 0,
             "wide": False, "tables": 0, "badges": {}, "cards": "", "layout": "", "corners": "", "font": "", "nav icons": {},
             "keeps": {}, "stored": {}, "accounts": None, "email links": False, "only": []}
 
@@ -291,6 +291,12 @@ def app_sentence(p, toks):
         rest = toks[2:]
         if len(rest) == 2 and is_word(rest[0], "full") and is_word(rest[1], "width"):   # on a computer
             app["wide"] = True
+            return "done"
+        if len(rest) == 3 and is_word(rest[0], "component") and is_word(rest[1], "script"):
+            name = rest[2].value
+            if rest[2].kind != "STR" or not re.fullmatch(r"[a-z][a-z0-9-]{0,47}\.js", name) or app["component script"]:
+                p.err("Choose one local component script filename, such as calendar.js.")
+            app["component script"] = name
             return "done"
         if len(rest) == 2 and is_word(rest[0], "style") and rest[1].kind == "STR":    # the app uses the style "x.css"
             style = rest[1].value
@@ -1816,6 +1822,8 @@ def lower(root, p):
             first.append(at(If(Cmp("==", started(), Num(0)), [at(Assign(started(), Num(1)), starts[0])] + start_body),
                             starts[0]))
         encoding = [Text("multipart")] if any(b[0] == "file box" for b in inputs.get(name, [])) else []
+        if app["component script"]:
+            encoding = (encoding or [Text("")]) + [Text(app["component script"])]
         top = lambda here: [at(Reply([piece("page start", [Text(app["name"] or name), Text(name),
                                                           Text(look_classes(app)), Text(app["accent"]), Text(app["ink"]),
                                                           here, popup(), Text(app["style"]), Text(look_css(app))] + encoding)]), s),

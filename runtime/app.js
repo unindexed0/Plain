@@ -20,6 +20,72 @@
   };
   // What each screen needs once it is shown: on the first page and again after every screen that comes without loading.
   // An authored board supplies lanes, unique card keys, a revision and a CSRF-protected move rule.
+  // A declared local bundle may enhance keyed pickers, never replace their event transport.
+  var adapters = new Map(), mounted = new Map();
+  var componentSlug = /^[a-z][a-z0-9-]{0,47}$/;
+  var componentProps = function (picker, select) {
+    var label = select.closest("label");
+    return Object.freeze({
+      key: picker.dataset.keyedPicker,
+      label: label?.firstChild?.textContent.trim() || "",
+      value: picker.dataset.pickerCommitted ?? select.value,
+      options: Object.freeze(Array.from(select.options, function (v) { return v.value; }))
+    });
+  };
+  var mountComponents = function () {
+    if (!adapters.size) return;
+    document.querySelectorAll("main [data-keyed-picker]").forEach(function (picker) {
+      var adapter = adapters.get(picker.dataset.pickerEvent);
+      var select = picker.querySelector("select"), button = picker.querySelector("button[data-picker-save]");
+      if (!adapter || mounted.has(picker) || !select || !button) return;
+      var host = document.createElement("div");
+      host.className = "plain-component";
+      picker.prepend(host);
+      var active = true, hooks;
+      var choose = function (value) {
+        if (!active || !host.isConnected || button.getAttribute("aria-disabled") == "true"
+            || !componentProps(picker, select).options.includes(value)) return false;
+        select.value = value;
+        select.dispatchEvent(new Event("change", {bubbles: true}));
+        button.click();
+        return true;
+      };
+      try {
+        hooks = adapter(host, componentProps(picker, select), choose);
+        if (!hooks || typeof hooks.update !== "function" || typeof hooks.dispose !== "function") throw new Error("A component needs update and dispose.");
+      } catch (error) {
+        active = false;
+        host.remove();
+        console.error(error);
+        return;
+      }
+      mounted.set(picker, {
+        update: function () { hooks.update(componentProps(picker, select)); },
+        dispose: function () {
+          active = false;
+          try { hooks.dispose(); } finally { host.remove(); }
+        }
+      });
+    });
+  };
+  var unmountComponents = function () {
+    mounted.forEach(function (part) {
+      try { part.dispose(); } catch (error) { console.error(error); }
+    });
+    mounted.clear();
+  };
+  if (document.head.querySelector("script[data-plain-components]")) {
+    window.PlainKeyedComponents = Object.freeze({
+      register: function (event, adapter) {
+        if (typeof event !== "string" || !componentSlug.test(event) || typeof adapter !== "function" || adapters.has(event))
+          throw new Error("Register one component per keyed event.");
+        adapters.set(event, adapter);
+        mountComponents();
+      }
+    });
+    window.addEventListener("pagehide", unmountComponents);
+    window.addEventListener("pageshow", function (event) { if (event.persisted) mountComponents(); });
+  }
   var reorderBoard, reorderDraft, reorderPending = false;
   var clearReorder = function () {
     if (!reorderDraft) return;
@@ -702,6 +768,7 @@
       }
       var focusedCard = same && how == "live" && reorderCard(document.activeElement);
       var oldAnnouncement = focusedCard && reorderBoard.announce.textContent;
+      unmountComponents();
       document.querySelector("main").replaceWith(document.adoptNode(main));
       typed = false;
       var nav = document.querySelector("nav.bar"), next = page.querySelector("nav.bar");
@@ -710,6 +777,7 @@
       else if (next) document.body.insertBefore(document.adoptNode(next), main.nextSibling);
       start();
       setupReorder();
+      mountComponents();
       var wrong = main.querySelector("[aria-invalid=true]");
       if (wrong) {
         if (!wrong.closest("dialog")) wrong.focus();
@@ -764,6 +832,7 @@
         if (r.ok && type.indexOf("text/html") == 0 && show(html, r.url, how, button && button.getAttribute("formaction"))) return;
         if (how == "live") return;
         if (!form) return location.assign(r.url);
+        unmountComponents();
         document.open();
         document.write(html);
         document.close();
@@ -826,6 +895,10 @@
         if (reply.ok) {
           picker.dataset.pickerCommitted = selected;
           pickerDraft(picker, select);
+        var component = mounted.get(picker);
+        if (component) {
+          try { component.update(); } catch (error) { console.error(error); }
+        }
         }
         out.textContent = reply.ok ? "Choice saved." : "Choice not saved.";
         return;

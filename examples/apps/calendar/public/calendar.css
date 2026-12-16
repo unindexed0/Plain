@@ -1,0 +1,8 @@
+.plain-component { margin-bottom: var(--space-4); }
+.plain-component .ui-datepicker { max-width: 300px; padding: 8px; border: 1px solid var(--muted); border-radius: 8px; }
+.plain-component .ui-datepicker-header { display: flex; justify-content: space-between; padding-inline: 8px; }
+.plain-component .ui-datepicker table { border-collapse: collapse; width: 100%; }
+.plain-component .ui-datepicker td, .plain-component .ui-datepicker th { text-align: center; padding: 3px; }
+.plain-component .ui-datepicker td :is(a, span) { display: inline-block; min-width: 27px; padding-block: 3px; text-align: center; }
+.plain-component .ui-state-disabled { color: var(--muted); }
+.plain-component a.ui-state-active { outline: 2px solid var(--accent); }

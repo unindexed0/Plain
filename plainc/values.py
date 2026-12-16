@@ -1755,13 +1755,15 @@ def app_piece(kind, parts, csrf="", nonce="", visitor_zone=False):
     nonce_attr = f' nonce="{nonce}"' if nonce else ""
     if kind == "page start":
         name, screen, theme, accent, ink, here, popup, style, more = parts[:9]
-        encoding = ' enctype="multipart/form-data"' if len(parts) > 9 else ""
+        encoding = ' enctype="multipart/form-data"' if len(parts) > 9 and parts[9] else ""
+        script = parts[10] if len(parts) > 10 else ""
         return ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
                 '<meta name="viewport" content="width=device-width, initial-scale=1">'
                 f"<title>{e(screen)} · {e(name)}</title>"
                 '<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg">'
                 f"<style{nonce_attr}>{APP_CSS}</style><style{nonce_attr}>:root{{--accent:{e(accent)};--ink:{e(ink)}}}{more}</style>"
                 + (f'<link rel="stylesheet" href="{e(style)}">' if style else "")
+                + (f'<script defer data-plain-components src="/components/{e(script)}"></script>' if script else "")
                 + f'</head><body class="{e(theme)}" data-live="{LIVE[0]}"><main>'
                 + (f'<div class="popup" role="status">{e(popup)}</div>' if popup else "")
                 + f'<form method="post"{encoding} action="{e(here)}"><input type="hidden" name="_back" value="{e(here)}">'

@@ -1283,6 +1283,9 @@ that's all.
 - Outside an app, `to show …` is still not allowed.
 - The opt-in [keyed choice preview](KEYED-COURIER-PREVIEW.md) adds a reusable
   typed selection with an independent draft, stable key and authored event.
+- An app may enhance those choices via one explicitly local component script.
+  See [local calendar components](examples/apps/calendar/README.md) for the
+  property, event, update and disposal contract.
 - An opt-in [optimistic picker](OPTIMISTIC-PICKER.md) shows the submitted choice while waiting
   and reconciles the same instance with the server's accepted value or refusal.
 

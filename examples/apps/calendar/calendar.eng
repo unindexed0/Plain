@@ -1,0 +1,38 @@
+the app is called "Local booking".
+the app uses the component script "calendar.js".
+the app uses the style "calendar.css".
+serve the files in the folder "public".
+the navigation bar has "Booking" and "Summary".
+
+when someone opens the app
+  set their selected to "2030-06-15".
+  set their saves to 0.
+that's all.
+
+on the "Booking" screen
+  show a heading "Choose a date".
+  show a keyedpicker "booking", their selected, "Date for", "book-date", "2030-06-15", "2030-06-16", "2030-06-17".
+that's all.
+
+on the "Summary" screen
+  show a heading "Booking summary".
+  show their selected.
+  show a stat "Saves" with their saves.
+that's all.
+
+when someone posts to "/__plain_picker/book-date"
+  set date value to the form field "value".
+  if the form field "key" is not "booking"
+    reply with status 404.
+    reply "Unknown booking.".
+  otherwise
+    if date value is "2030-06-15" or date value is "2030-06-16" or date value is "2030-06-17"
+      set their selected to date value.
+      add 1 to their saves.
+      reply "Saved.".
+    otherwise
+      reply with status 400.
+      reply "Unknown date.".
+    that's all.
+  that's all.
+that's all.

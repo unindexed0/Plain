@@ -28,8 +28,8 @@ letters, digits or hyphens. A valid slug posts to same-origin
 the ordinary app CSRF token. The authored POST rule must verify allowed
 values and the visitor's authority over that specific key before updating
 a record, and return a success or error HTTP status. A key is never an
-authorization credential. No arbitrary endpoint, HTML handler, or custom
-script is accepted. The local examples authorize writes only to their
+authorization credential. The picker accepts no arbitrary endpoint, HTML handler, or script-valued
+property. An app can separately declare a [trusted local adapter bundle](examples/apps/calendar/README.md). The local examples authorize writes only to their
 explicit sample rows; they do not model private order access rules.
 
 This is a typed selection/event contract with local draft state, not a

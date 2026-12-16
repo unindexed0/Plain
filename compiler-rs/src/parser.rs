@@ -5271,6 +5271,7 @@ pub struct AppInfo {
     accent: String,
     ink: String,
     style: String,
+    component_script: String,
     nav: Vec<String>,
     line: u32,
     wide: bool,
@@ -5294,6 +5295,7 @@ fn new_app() -> AppInfo {
         accent: "#3b82f6".into(),
         ink: "#ffffff".into(),
         style: String::new(),
+        component_script: String::new(),
         nav: vec![],
         line: 0,
         wide: false,
@@ -5981,6 +5983,18 @@ impl<'a> Parser<'a> {
             if rest.len() == 2 && rest[0].is_word(&["full"]) && rest[1].is_word(&["width"]) {
                 // on a computer
                 self.app.as_mut().unwrap().wide = true;
+                return Ok(Some(Node::Empty));
+            }
+            if rest.len() == 3 && rest[0].is_word(&["component"]) && rest[1].is_word(&["script"]) {
+                let name = &rest[2].value;
+                let valid = name.strip_suffix(".js").is_some_and(|slug| {
+                    slug.len() <= 48 && slug.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                        && slug.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                });
+                if rest[2].kind != "STR" || !valid || !self.app.as_ref().unwrap().component_script.is_empty() {
+                    return self.err("Choose one local component script filename, such as calendar.js.");
+                }
+                self.app.as_mut().unwrap().component_script = name.clone();
                 return Ok(Some(Node::Empty));
             }
             if rest.len() == 2 && rest[0].is_word(&["style"]) && rest[1].kind == "STR" {
@@ -8007,9 +8021,9 @@ impl<'a> Parser<'a> {
         let ctx = Ctx { screens: &screens, keyed: &keyed, inline_parent: &inline_parent, inline_bodies: &inline_bodies, live_choices: &live_choices, live_branches: &live_branches, records: &records, removing: &removing, edits: &edits, names: &names, asks: &asks, checked: &checked, used: &used, shown_on: &shown_on, tap_allowed: &tap_allowed };
         let rest = convert(self, &ctx, rest, "top", "", &mut buttons, &mut inputs)?;
         let start_body = if let Some(st) = starts.first() { convert(self, &ctx, body_of(st), "start", "", &mut buttons, &mut inputs)? } else { vec![] };
-        let (app_name, theme, accent, ink, style, more) = {
+        let (app_name, theme, accent, ink, style, more, component_script) = {
             let a = self.app.as_ref().unwrap();
-            (a.name.clone(), look_classes(a), a.accent.clone(), a.ink.clone(), a.style.clone(), look_css(a))
+            (a.name.clone(), look_classes(a), a.accent.clone(), a.ink.clone(), a.style.clone(), look_css(a), a.component_script.clone())
         };
         let mut nav_parts: Vec<E> = nav.iter().map(|x| text(x)).collect();
         nav_parts.extend(nav.iter().map(|x| text(&names[x])));
@@ -8057,8 +8071,11 @@ impl<'a> Parser<'a> {
                 let popup = p.app_var("__popup", "their popup");
                 let popup2 = p.app_var("__popup", "their popup");
                 let mut parts = vec![text(&shown), text(&name), text(&theme), text(&accent), text(&ink), here, popup, text(&style), text(&more)];
-                if multipart {
-                    parts.push(text("multipart"));
+                if multipart || !component_script.is_empty() {
+                    parts.push(text(if multipart { "multipart" } else { "" }));
+                }
+                if !component_script.is_empty() {
+                    parts.push(text(&component_script));
                 }
                 vec![
                     at(
