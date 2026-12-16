@@ -1300,7 +1300,7 @@ class Checker:
             return INT
         if n == "app_name":
             return INT
-        if n == "as_one_undo":
+        if n in ("as_one_undo", "indexed_undo"):
             return INT
         if n == "new_visit":
             self.bot_word("start a new visit")
@@ -1329,7 +1329,7 @@ class Checker:
             self.eq(a0, TEXT, lambda: f'Only text can be filled in, and "{sub}" is {words(a0)}.')
             self.eq(ts[1], MapT(TEXT, self.new()), lambda: f'"{english(e.args[1])}" must be a table from texts to values.')
             return TEXT
-        if n in ("db_rows", "db_keep", "db_keep_pair"):          # the app keeps shards in the database "ops.db"
+        if n in ("db_rows", "db_keep", "db_keep_pair", "db_indexes"):          # the app keeps shards in the database "ops.db"
             for t in ts:
                 self.eq(t, TEXT, "A database file, its table and the rows are text.")
             return TEXT if n == "db_rows" else INT

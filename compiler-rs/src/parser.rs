@@ -5692,6 +5692,22 @@ impl<'a> Parser<'a> {
         let n = toks.len();
         let k: Vec<&str> = toks.iter().map(|t| t.kind.as_str()).collect();
         let w = |i: usize, words: &[&str]| -> bool { i < n && toks[i].is_word(words) };
+        if w(0, &["app"]) && w(1, &["declares"]) {
+            let how = r#"Write it like: the app declares a unique index for "orders" on "organization" and "number"."#;
+            let unique = w(2, &["unique"]);
+            let at = 2 + usize::from(unique);
+            if n < at + 5 || !w(at, &["index"]) || !w(at + 1, &["for"])
+                || k[at + 2] != "STR" || !w(at + 3, &["on"]) {
+                return self.err(how);
+            }
+            let columns = split_top(&toks[at + 4..], &["AND", "COMMA"]);
+            if columns.iter().any(|part| part.len() != 1 || part[0].kind != "STR") {
+                return self.err(how);
+            }
+            let mut args = vec![text(&toks[at + 2].value), text(if unique { "unique" } else { "" })];
+            args.extend(columns.into_iter().map(|part| text(&part[0].value)));
+            return Ok(Some(Node::Stmt(self.at(St::Eval(builtin("app_index", args))))));
+        }
         if n > 4 && w(0, &["app"]) && w(1, &["serves"]) && toks[4].value == "owned" {
             let help = "Write it like: the app serves \"/api/orders\" as owned \"orders\" keyed by \"code\" owned by \"courier\" editing \"status\".";
             let workspace = matches!(n,19|21) && [n-5,n-4,n-3].into_iter().zip(["in","workspace","field"])
@@ -6810,6 +6826,7 @@ impl<'a> Parser<'a> {
         let mut onlys: Vec<S> = Vec::new();
         let mut apis = Vec::new();
         let mut versions: Vec<(String, S)> = Vec::new();
+        let mut index_nodes = Vec::<S>::new();
         for s in root {
             if let St::Eval(e) = &s.k {
                 if let Some(args) = app_marker(e, "app_api_version") {
@@ -6828,6 +6845,10 @@ impl<'a> Parser<'a> {
                     apis.push(s.clone());
                     continue;
                 }
+                if app_marker(e, "app_index").is_some() {
+                    index_nodes.push(s.clone());
+                    continue;
+                }
                 if let Some(args) = app_marker(e, "app_keeps") {
                     for v in args {
                         kept_root.push(Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: None, k: St::Assign { target: v.clone(), expr: ex(Ex::ListLit(vec![])) } }));
@@ -6844,10 +6865,53 @@ impl<'a> Parser<'a> {
             }
             kept_root.push(s);
         }
+        let mut indexes = IndexMap::<String, IndexMap<(bool, Vec<String>), S>>::new();
+        if let Some(node) = index_nodes.first() {
+            let mutable_api = apis.iter().any(|s| matches!(&s.k, St::Eval(e)
+                if app_marker(e, "app_owned").is_some() || app_marker(e, "app_rest").is_some() || app_marker(e, "app_typed").is_some()));
+            if mutable_api || kept_root.iter().any(|s| is_job(s))
+                || std::env::var("PLAIN_EXPERIMENTAL_ATOMIC_KEPT").as_deref() == Ok("1")
+                || std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
+                return Err(fail(concat!("Model indexes are not combined with owned routes, mutable resources, schedules, ",
+                                        "or the paired-write and OIDC previews.").into(), node));
+            }
+        }
+        for node in index_nodes {
+            let St::Eval(expr) = &node.k else { unreachable!() };
+            let values: Vec<String> = app_marker(expr, "app_index").unwrap().iter().map(|e| {
+                if let Ex::Text(t) = &e.k { t.clone() } else { unreachable!() }
+            }).collect();
+            let (name, unique, fields) = (&values[0], !values[1].is_empty(), &values[2..]);
+            let Some((_, filename, kind, _)) = stored.iter().find(|(v, _, _, _)|
+                matches!(&v.k, Ex::Var(r) if r.name == *name)) else {
+                return Err(fail(format!("The indexed list \"{}\" must be kept in a database by the app.", name), &node));
+            };
+            if unique && stored.len() != 1 {
+                return Err(fail("A unique index currently requires one kept database list in the app.".into(), &node));
+            }
+            if filename.is_empty() || filename == ":memory:" || filename.contains('\0')
+                || filename.contains("://") || filename.to_ascii_lowercase().starts_with("file:") {
+                return Err(fail("A model index needs an ordinary SQLite database filename, not a URI or temporary database.".into(), &node));
+            }
+            if fields.iter().collect::<std::collections::HashSet<_>>().len() != fields.len() {
+                return Err(fail("An index cannot list the same field twice.".into(), &node));
+            }
+            for key in fields {
+                if !kind.fields.contains(key) || matches!(key.as_str(), "_id" | "_order") {
+                    return Err(fail(format!("There is no indexable field \"{}\" in the kept kind \"{}\".", key, kind.name), &node));
+                }
+            }
+            if indexes.entry(name.clone()).or_default().insert((unique, fields.to_vec()), node.clone()).is_some() {
+                return Err(fail("The same index is declared twice.".into(), &node));
+            }
+        }
         let root = kept_root;
         let keeps = self.app.as_ref().unwrap().keeps.clone();
         for st in walk(&root) {
             if let St::Eval(e) = &st.k {
+                if app_marker(e, "app_index").is_some() {
+                    return Err(fail("An app index is declared outside screens, taps and commands.".into(), &st));
+                }
                 if app_marker(e, "app_keeps").is_some() {
                     return Err(fail("What the app keeps is said once for the whole app, outside screens, taps and commands: the app keeps shards.".into(), &st));
                 }
@@ -6881,7 +6945,7 @@ impl<'a> Parser<'a> {
             if let Some(node) = taps.iter().chain(starts.iter()).next() {
                 return Err(fail("An app needs at least one screen: on the \"Home\" screen ... that's all.".into(), node));
             }
-            return self.keep_stored(root, &stored);
+            return self.keep_stored(root, &stored, &indexes);
         }
         if starts.len() > 1 {
             return Err(fail("\"When someone opens the app\" is written twice: keep one.".into(), &starts[1]));
@@ -7983,7 +8047,7 @@ impl<'a> Parser<'a> {
         }
         out.extend(made);
         out.push(home);
-        let mut out = self.keep_stored(out, &stored)?;
+        let mut out = self.keep_stored(out, &stored, &indexes)?;
         for (version, source) in &versions {
             let prefix = format!("/api/{version}");
             let child = format!("{prefix}/");
@@ -8305,13 +8369,15 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn keep_stored(&mut self, out: Vec<S>, stored: &[(E, String, Kind, S)]) -> Res<Vec<S>> {
+    fn keep_stored(&mut self, out: Vec<S>, stored: &[(E, String, Kind, S)],
+                   indexes: &IndexMap<String, IndexMap<(bool, Vec<String>), S>>) -> Res<Vec<S>> {
         if stored.is_empty() {
             return Ok(out);
         }
         Self::lower_atomic_kept(&out,stored)?;
         let mut loads = Vec::new();
         let mut keeps = Vec::new();
+        let protect_unique = indexes.values().any(|defs| defs.keys().any(|(unique, _)| *unique));
         for (v, file, kind, s) in stored {
             let at = |k: St| -> S { Rc::new(Stmt { line: s.line, file: s.file.clone(), authored_if: None, k }) };
             let name = match &v.k {
@@ -8339,6 +8405,32 @@ impl<'a> Parser<'a> {
                 else_: RefCell::new(None),
             }));
             loads.push(at(St::Assign { target: rows.clone(), expr: text("") }));
+            // Migration and restore tooling read the consecutive db_rows/FromJson pair.
+            if let Some(definitions) = indexes.get(&name) {
+                let quote = |part: &str| format!("\"{}\"", part.replace('"', "\"\""));
+                let table = name.replace(' ', "_");
+                let mut columns = Vec::new();
+                let mut entries = Vec::new();
+                for (unique, fields) in definitions.keys() {
+                    for key in fields {
+                        if !columns.contains(key) { columns.push(key.clone()) }
+                    }
+                    let identity = std::iter::once(&table).chain(fields.iter()).map(|key|
+                        key.as_bytes().iter().map(|ch| format!("{ch:02x}")).collect::<String>()
+                    ).collect::<Vec<_>>().join("_");
+                    let index = format!("plain_{}_{}", if *unique { 'u' } else { 'i' }, identity);
+                    let sql = format!("CREATE {}INDEX {} ON {} ({})", if *unique { "UNIQUE " } else { "" },
+                                      quote(&index), quote(&table),
+                                      fields.iter().map(|f| quote(f)).collect::<Vec<_>>().join(", "));
+                    entries.push([index, sql]);
+                }
+                let plan = serde_json::to_string(&(columns, entries)).unwrap();
+                let idx = definitions.first().unwrap().1;
+                let mut args = place.clone();
+                args.push(text(&plan));
+                loads.push(Rc::new(Stmt { line: idx.line, file: idx.file.clone(), authored_if: None,
+                    k: St::Eval(builtin("db_indexes", args)) }));
+            }
             loads.push(at(keep()));
             keeps.push(at(keep()));
         }
@@ -8350,6 +8442,19 @@ impl<'a> Parser<'a> {
         for s in &res {
             if let St::Handler { body, .. } = &s.k {
                 body.borrow_mut().extend(keeps.iter().cloned());
+                if protect_unique {
+                    // The only kept write is last; preserve the SQLite error and undo live
+                    // mutations under the rule lock before another request can observe them.
+                    let at = |k: St| Rc::new(Stmt {
+                        line: s.line, file: s.file.clone(), authored_if: None, k
+                    });
+                    let stmts = std::mem::take(&mut *body.borrow_mut());
+                    let undo = at(St::Eval(builtin("indexed_undo", vec![])));
+                    *body.borrow_mut() = vec![at(St::Try {
+                        body: RefCell::new(stmts),
+                        handler: RefCell::new(Some(vec![undo])),
+                    })];
+                }
             }
         }
         Ok(res)

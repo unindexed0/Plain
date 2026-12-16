@@ -1,0 +1,19 @@
+an order has an organization (text) and a number (number).
+the app keeps orders in the database "orders.db".
+the app declares an index for "orders" on "number".
+the app declares a unique index for "orders" on "organization" and "number".
+the app answers "/api/orders" with the orders as json.
+
+on the "Orders" screen
+  show a heading "Orders".
+  show a button "Add A".
+  show a button "Add B".
+that's all.
+
+when someone taps "Add A"
+  add a new order with organization "A" and number 7 to orders.
+that's all.
+
+when someone taps "Add B"
+  add a new order with organization "B" and number 7 to orders.
+that's all.

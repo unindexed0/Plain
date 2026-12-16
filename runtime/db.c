@@ -411,6 +411,7 @@ typedef struct {
      * Unchanged row JSON is borrowed. */
     char **items, **cols;
     Row *rows;
+    J *index_plan;
     int nitems, ncols, colcap;
     int pre, post, old_middle, new_middle, fresh;
     WriteGroup *group;
@@ -419,6 +420,7 @@ typedef struct {
 struct WriteGroup { sqlite3 *h; Writing *writes; int n; };
 
 static void writing_discard(Writing *w) {
+    if (w->index_plan) jfree(w->index_plan);
     for (int i = 0; i < w->nitems; i++) free(w->items[i]);
     free(w->items);
     free(w->rows);
@@ -428,9 +430,9 @@ static void writing_discard(Writing *w) {
     }
 }
 
-static _Noreturn void writing_fail(Writing *w) {
+static _Noreturn void writing_error(Writing *w, const char *message) {
     char err[1024];
-    snprintf(err, sizeof err, "%s", sqlite3_errmsg(w->h));
+    snprintf(err, sizeof err, "%s", message);
     if (w->st) sqlite3_finalize(w->st);
     if (w->group) {
         WriteGroup *g = w->group;
@@ -447,6 +449,8 @@ static _Noreturn void writing_fail(Writing *w) {
     pthread_mutex_unlock(&kept_lock);
     pl_fail_kind("database", "The database said: %s.", err);
 }
+
+static _Noreturn void writing_fail(Writing *w) { writing_error(w, sqlite3_errmsg(w->h)); }
 
 static void writing_open(Writing *w) {
     pthread_once(&db_once, db_start);
@@ -515,6 +519,64 @@ static void add_columns(Writing *w) {
         writing_run(w, buf_take(&b));
         if (!active_cap) migration_append(w, w->cols[i]);
     }
+}
+
+/* The compiler passes quoted SQL and the columns of one checked kept model. No user data enters this plan. */
+int64_t pl_db_indexes(const char *file, const char *table, const char *plan) {
+#ifdef PL_INTERNAL_MIXED_FIXTURES
+    (void)file; (void)table; (void)plan;
+    pl_fail_kind("database", "Declared indexes are not available in sealed fixtures.");
+#else
+    if (pg_app_target || pg_selected(nz(file)))
+        pl_fail_kind("database", "Declared indexes require an ordinary kept SQLite database.");
+    pthread_mutex_lock(&kept_lock);
+    Writing w = {.k = kept_of(nz(file), nz(table))};
+    writing_open(&w);
+    w.index_plan = jparse(plan);
+    if (!w.index_plan || w.index_plan->type != J_ARR || w.index_plan->len != 2 ||
+        w.index_plan->items[0]->type != J_ARR || w.index_plan->items[1]->type != J_ARR)
+        writing_error(&w, "Invalid declared index plan");
+    writing_run(&w, "BEGIN IMMEDIATE");
+    Buf sql = {0};
+    buf_puts(&sql, "SELECT * FROM ");
+    quoted(&sql, table);
+    buf_puts(&sql, " LIMIT 0");
+    if (sqlite3_prepare_v2(w.h, buf_take(&sql), -1, &w.st, NULL) != SQLITE_OK) writing_fail(&w);
+    J *columns = w.index_plan->items[0];
+    for (int i = 0; i < columns->len; i++) {
+        J *col = columns->items[i];
+        if (col->type != J_STR) writing_error(&w, "Invalid declared index plan");
+        plan_column(&w, col->s, NULL, NULL, 0);
+    }
+    sqlite3_finalize(w.st);
+    w.st = NULL;
+    add_columns(&w);
+    J *entries = w.index_plan->items[1];
+    for (int i = 0; i < entries->len; i++) {
+        J *entry = entries->items[i];
+        if (entry->type != J_ARR || entry->len != 2 ||
+            entry->items[0]->type != J_STR || entry->items[1]->type != J_STR)
+            writing_error(&w, "Invalid declared index plan");
+        const char *name = entry->items[0]->s, *ddl = entry->items[1]->s;
+        if (sqlite3_prepare_v2(w.h, "SELECT sql FROM sqlite_master WHERE name = ? COLLATE NOCASE",
+                               -1, &w.st, NULL) != SQLITE_OK ||
+            sqlite3_bind_text(w.st, 1, name, -1, SQLITE_TRANSIENT) != SQLITE_OK) writing_fail(&w);
+        int rc = sqlite3_step(w.st);
+        if (rc == SQLITE_ROW) {
+            const unsigned char *defined = sqlite3_column_text(w.st, 0);
+            if (!defined || strcmp((const char *)defined, ddl) != 0)
+                writing_error(&w, "A declared index name is already used by a different schema");
+        } else if (rc != SQLITE_DONE) writing_fail(&w);
+        sqlite3_finalize(w.st);
+        w.st = NULL;
+        if (rc == SQLITE_DONE) writing_run(&w, ddl);
+    }
+    writing_run(&w, "COMMIT");
+    cap_close(w.h);
+    writing_discard(&w);
+    pthread_mutex_unlock(&kept_lock);
+    return 0;
+#endif
 }
 
 static void name_column(void *ctx, const char *key, J *v, const char *raw, size_t n) {

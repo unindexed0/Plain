@@ -1499,6 +1499,10 @@ impl<'a> Gen<'a> {
                 let d = self.desc(ts[1].arg(1));
                 self.call("ptr", "pl_fill", &format!("ptr {}, ptr {}, ptr {}", a, vs[1], d))
             }
+            "db_indexes" => {
+                self.cdecls.insert("pl_db_indexes".into(), "declare i64 @pl_db_indexes(ptr, ptr, ptr)".into());
+                self.call("i64", "pl_db_indexes", &format!("ptr {}, ptr {}, ptr {}", vs[0], vs[1], vs[2]))
+            }
             "db_rows" | "db_keep" if self.private_fixture => {
                 assert!(matches!(&args[0].k, Ex::Text(name) if name=="notes.db"));
                 assert!(matches!(&args[1].k, Ex::Text(name) if name=="notes"));

@@ -1759,6 +1759,38 @@ delete from redis (endpoint, "greeting", 250, secret).
 - Keys, values and passwords are UTF-8 text without NUL, up to 1 MiB each. These operations are not SQLite transactions or app-test fixtures, and cannot run in parallel/background functions. Windows, macOS and WebAssembly are unsupported.
 - Configure persistence in Redis, not Plain. Verify restart behavior only against an isolated Redis instance.
 
+#### 9.8.2 Indexes on models kept in SQLite
+
+```text
+an order has an organization (text) and a number (number).
+the app keeps orders in the database "orders.db".
+the app declares an index for "orders" on "number".
+the app declares a unique index for "orders" on "organization" and "number".
+```
+
+- Write the declarations at the top level, outside screens, taps and commands. Name the kept list in quotes.
+  Name one or more stored field keys in quotes, in index order. A multi-word field uses its stored key
+  (for example, `"order_number"` for `order number`). Unknown fields, repeated fields, and duplicate
+  declarations are errors. Both forms accept one field or several.
+- An ordinary index does not restrict values. A unique index rejects a duplicate of the **whole** key
+  with a runtime error of kind `database`: organization A can have order 7 once, and B can also have order 7.
+  SQLite's value comparison and NULL rules apply. In particular, missing fields in legacy rows remain NULL
+  until the app writes those fields; the compiler does not fill existing rows with default values.
+- Use an ordinary SQLite filename, not a database URI or temporary path. On startup, Plain prepares all
+  declared indexes for one table in one SQLite transaction. Existing rows and unknown columns are retained.
+  A conflicting existing definition or duplicate legacy rows makes startup fail instead of dropping,
+  rewriting, or silently accepting data. New indexed columns use the managed SQLite migration journal
+  in the same transaction. Existing managed renames retain SQLite's indexes; a new declaration that
+  uses a renamed key may install its own new index. Removing a declaration does not remove an index.
+- An app declaring uniqueness currently needs exactly one automatically kept database list. A failed
+  kept write restores the rule's live in-memory changes before another rule can see them; the database
+  error is still reported. Other effects, including authored SQL, files, and network calls, are **not**
+  rolled back by this rule. The index declaration is not combined with owned record routes (including
+  workspaces and their caches), mutable generated resources, checked POST rules, schedules, or the paired-write and OIDC previews.
+  Declaring an index does not share SQLite app memory across processes.
+
+See [the orders app](examples/database_indexes/orders.eng) for a complete example.
+
 ### 9.9 Functions from C and Python
 
 ```text

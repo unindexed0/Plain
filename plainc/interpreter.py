@@ -907,6 +907,8 @@ class Interpreter:
                 self.fail_as("redis", str(err))
         if n == "db_query":
             return self.traced_query(e, args, *site) if site else self.db_query(e, args)
+        if n == "db_indexes":
+            return self.db_indexes(a, args[1], args[2])
         if n == "db_rows":
             return self.db_rows(a, args[1])
         if n == "db_keep":
@@ -1470,6 +1472,31 @@ class Interpreter:
             return con
         except sqlite3.Error as err:
             self.fail_as("database", f"The database said: {err}.")
+
+    def db_indexes(self, file, table, plan):
+        import sqlite3
+        quote = lambda name: '"' + name.replace('"', '""') + '"'
+        q = quote(table)
+        columns, indexes = json.loads(plan)
+        con = self.kept_open(file)
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            ascii_lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+            have = {c[0].translate(ascii_lower) for c in con.execute(f"SELECT * FROM {q} LIMIT 0").description}
+            from .db_migrations import apply_columns
+            apply_columns(con, table, [col for col in columns if col.translate(ascii_lower) not in have])
+            for name, sql in indexes:
+                existing = con.execute("SELECT sql FROM sqlite_master WHERE name = ? COLLATE NOCASE", (name,)).fetchone()
+                if existing is None:
+                    con.execute(sql)
+                elif existing[0] != sql:
+                    raise sqlite3.OperationalError("A declared index name is already used by a different schema")
+            con.execute("COMMIT")
+            return 0
+        except sqlite3.Error as err:
+            self.fail_as("database", f"The database said: {err}.")
+        finally:
+            con.close()
 
     def db_rows(self, file, table):
         """The rows of the table as a JSON list of things in their order; "" when the table is new."""

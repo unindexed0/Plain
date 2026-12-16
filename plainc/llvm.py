@@ -1102,6 +1102,9 @@ class Gen:
             return self.call("ptr", "pl_html", f"ptr {text}")
         if n == "fill":
             return self.call("ptr", "pl_fill", f"ptr {a}, ptr {vs[1]}, ptr {self.desc(ts[1].args[1])}")
+        if n == "db_indexes":
+            self.cdecls["pl_db_indexes"] = "declare i64 @pl_db_indexes(ptr, ptr, ptr)"
+            return self.call("i64", "pl_db_indexes", f"ptr {vs[0]}, ptr {vs[1]}, ptr {vs[2]}")
         if n == "db_rows":
             if self._test_notes:
                 if not all(type(a) is Text for a in e.args[:2]) or [a.value for a in e.args[:2]] != ["notes.db", "notes"]:

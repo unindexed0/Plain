@@ -632,6 +632,7 @@ const BUILTIN_FORMS: &[(&str, &str)] = &[
     ("unicode_grapheme_count", "unicode grapheme count of {0}"),
     ("upper", "{0} in uppercase"),
     ("path_part", "{0} as a part of an address"),
+    ("db_indexes", "the declared indexes of the table {1} in the database {0}"),
     ("db_rows", "the rows of the table {1} in the database {0}"),
     ("db_keep", "{2} kept in the table {1} of the database {0}"),
     ("thousands", "{0} with thousands separators"),
@@ -1225,7 +1226,7 @@ pub fn is_as_one(s: &Stmt) -> bool {
         if let Some(h) = handler.borrow().as_ref() {
             if h.len() == 1 {
                 if let St::Eval(e) = &h[0].k {
-                    return matches!(&e.k, Ex::Builtin(n, _) if n == "as_one_undo");
+                    return matches!(&e.k, Ex::Builtin(n, _) if n == "as_one_undo" || n == "indexed_undo");
                 }
             }
         }
@@ -1554,7 +1555,7 @@ pub fn rule_kinds(prog: &[S], temps: &[String]) -> Vec<i32> {
                     }
                     Ex::Apply { .. } => k = k.max(self.func_kind(None)),
                     Ex::Foreign { .. } => k = 2,
-                    Ex::Builtin(n, _) if n == "run" || n == "run_output" => k = 2,
+                    Ex::Builtin(n, _) if n == "run" || n == "run_output" || n == "indexed_undo" => k = 2,
                     Ex::Builtin(n, _) if n == "new_visit" => k = k.max(1),
                     _ => {}
                 }

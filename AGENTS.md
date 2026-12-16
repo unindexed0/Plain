@@ -54,6 +54,15 @@ For explicit local SQLite relationships see
 a composite junction key and schema-level validation and delete-policy triggers.
 Do not rely on a separate `PRAGMA foreign_keys=ON` to enforce later raw queries.
 
+## Indexes on kept SQLite models
+
+Use `the app declares an index for "orders" on "number".` for a lookup index, or
+`the app declares a unique index for "orders" on "organization" and "number".`
+to enforce a complete key. Name the kept list and stored field keys in quotes.
+A unique declaration currently requires exactly one automatically kept database list.
+Treat an invalid write as a database error; don't use a precheck as a substitute for uniqueness.
+See [the orders app](examples/database_indexes/orders.eng) and SPEC 9.8.2.
+
 ## How to work
 
 1. Write the program.

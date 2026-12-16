@@ -600,6 +600,7 @@ BUILTIN_FORMS = {
     "unicode_grapheme_count": "unicode grapheme count of {0}",
     "upper": "{0} in uppercase",
     "path_part": "{0} as a part of an address",
+    "db_indexes": "the declared indexes of the table {1} in the database {0}",
     "db_rows": "the rows of the table {1} in the database {0}",
     "db_keep": "{2} kept in the table {1} of the database {0}",
     "thousands": "{0} with thousands separators",
@@ -1002,7 +1003,7 @@ def job_words(cond):
 def is_as_one(s):
     """do the following as one change: a Try whose handler undoes what its body changed and fails again."""
     return isinstance(s, Try) and s.handler is not None and len(s.handler) == 1 and isinstance(s.handler[0], Eval) \
-        and isinstance(s.handler[0].expr, Builtin) and s.handler[0].expr.name == "as_one_undo"
+        and isinstance(s.handler[0].expr, Builtin) and s.handler[0].expr.name in ("as_one_undo", "indexed_undo")
 
 
 def as_one_names(body, prog, func):
@@ -1178,7 +1179,7 @@ def rule_kinds(prog, temps):
                     k = max(k, func_kind(None))
                 elif isinstance(x, Foreign):
                     k = 2
-                elif isinstance(x, Builtin) and x.name in ("run", "run_output"):
+                elif isinstance(x, Builtin) and x.name in ("run", "run_output", "indexed_undo"):
                     k = 2
                 elif isinstance(x, Builtin) and x.name == "new_visit":
                     k = max(k, 1)

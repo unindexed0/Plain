@@ -133,6 +133,18 @@ def app_sentence(p, toks):
     from .parser import is_word, strip_commas, split_top
     app = p.app
     k = [t.kind for t in toks]
+    if len(toks) >= 2 and is_word(toks[0], "app") and is_word(toks[1], "declares"):
+        how = 'Write it like: the app declares a unique index for "orders" on "organization" and "number".'
+        unique = len(toks) > 2 and is_word(toks[2], "unique")
+        at = 2 + unique
+        if (len(toks) < at + 5 or not is_word(toks[at], "index") or not is_word(toks[at + 1], "for")
+                or k[at + 2] != "STR" or not is_word(toks[at + 3], "on")):
+            p.err(how)
+        columns = split_top(toks[at + 4:], ("AND", "COMMA"))
+        if any(len(part) != 1 or part[0].kind != "STR" for part in columns):
+            p.err(how)
+        return p.at(Eval(Builtin("app_index", [Text(toks[at + 2].value), Text("unique" if unique else ""),
+                                                *[Text(part[0].value) for part in columns]])))
     if len(toks) > 4 and [t.value for t in toks[:2]] == ["app", "serves"] and toks[4].value == "owned":
         help_text = ('Write it like: the app serves "/api/orders" as owned "orders" keyed by "code" '
                      'owned by "courier" editing "status".')
@@ -1058,7 +1070,7 @@ def lower(root, p):
             fail("Initialize at least one owned record before the app starts.", marker)
 
     # the app keeps shards: one list every visitor shares, empty at first
-    kept_root, stored, onlys, apis = [], {}, [], []
+    kept_root, stored, onlys, apis, index_nodes = [], {}, [], [], []
     versions = {}
     for s in root:
         if isinstance(s, Eval) and is_app_marker(s.expr, "app_api_version"):
@@ -1070,6 +1082,8 @@ def lower(root, p):
             onlys.append(s)
         elif isinstance(s, Eval) and (is_app_marker(s.expr, "app_api") or is_app_marker(s.expr, "app_rest") or is_app_marker(s.expr, "app_owned") or is_app_marker(s.expr, "app_typed")):
             apis.append(s)
+        elif isinstance(s, Eval) and is_app_marker(s.expr, "app_index"):
+            index_nodes.append(s)
         elif isinstance(s, Eval) and is_app_marker(s.expr, "app_keeps"):
             for v in s.expr.args:
                 a = Assign(v, ListLit([]))
@@ -1080,6 +1094,37 @@ def lower(root, p):
         else:
             kept_root.append(s)
     root = kept_root
+    indexes = {}
+    protect_unique = False
+    if index_nodes:
+        from .core import is_job
+        if (any(is_app_marker(s.expr, "app_owned") or is_app_marker(s.expr, "app_rest") or is_app_marker(s.expr, "app_typed") for s in apis)
+                or any(is_job(s) for s in kept_root)
+                or os.environ.get("PLAIN_EXPERIMENTAL_ATOMIC_KEPT") == "1"
+                or os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1"):
+            fail("Model indexes are not combined with owned routes, mutable resources, schedules, "
+                 "or the paired-write and OIDC previews.", index_nodes[0])
+    for node in index_nodes:
+        name, unique, *fields = [x.value for x in node.expr.args]
+        if name not in stored:
+            fail(f'The indexed list "{name}" must be kept in a database by the app.', node)
+        if unique and len(stored) != 1:
+            fail("A unique index currently requires one kept database list in the app.", node)
+        protect_unique |= bool(unique)
+        _, filename, kind, _ = stored[name]
+        if (filename in ("", ":memory:") or "\0" in filename or "://" in filename
+                or filename.lower().startswith("file:")):
+            fail("A model index needs an ordinary SQLite database filename, not a URI or temporary database.", node)
+        if len(set(fields)) != len(fields):
+            fail("An index cannot list the same field twice.", node)
+        for key in fields:
+            if key not in kind.fields or key in ("_id", "_order"):
+                fail(f'There is no indexable field "{key}" in the kept kind "{kind.name}".', node)
+        keys = indexes.setdefault(name, {})
+        identity = (bool(unique), tuple(fields))
+        if identity in keys:
+            fail("The same index is declared twice.", node)
+        keys[identity] = node
 
     def keep_stored(out):
         """The lists kept in a database: read back once the program's own first sentences have run, and written
@@ -1097,18 +1142,50 @@ def lower(root, p):
             start = len(loads)
             loads += [Assign(rows, Builtin("db_rows", where)),
                       If(Cmp("!=", rows, Text("")), [Assign(v, FromJson(rows, ("list", ("kind", kind))))]),
-                      Assign(rows, Text("")), keep()]
+                      Assign(rows, Text(""))]
+            # Keep the checked read/FromJson pair consecutive: migration and
+            # restore tooling inspect it to identify managed tables.
+            if name in indexes:
+                import json
+                definitions = indexes[name]
+                columns, entries = [], []
+                quote = lambda value: '"' + value.replace('"', '""') + '"'
+                table = where[1].value
+                for unique, fields in definitions:
+                    columns.extend(f for f in fields if f not in columns)
+                    tag = "u" if unique else "i"
+                    index = "plain_" + tag + "_" + "_".join(k.encode().hex() for k in (table, *fields))
+                    sql = ("CREATE " + ("UNIQUE " if unique else "") + "INDEX " + quote(index) + " ON "
+                           + quote(table) + " (" + ", ".join(map(quote, fields)) + ")")
+                    entries.append([index, sql])
+                plan = json.dumps([columns, entries], ensure_ascii=False, separators=(",", ":"))
+                idx = next(iter(definitions.values()))
+                prepare = Eval(Builtin("db_indexes", where + [Text(plan)]))
+                prepare.line, prepare.file = idx.line, idx.file
+                loads.append(prepare)
+            loads.append(keep())
             keeps.append(keep())
             for st in walk_stmts(loads[start:] + keeps[-1:]):
-                st.line, st.file = s.line, s.file
+                if not getattr(st, "line", 0):
+                    st.line, st.file = s.line, s.file
         last = max((i for i, st in enumerate(out) if not isinstance(st, Handler)), default=-1)
         out = out[:last + 1] + loads + out[last + 1:]
         for st in out:
             if isinstance(st, Handler):
                 st.body = st.body + keeps
+                if protect_unique:
+                    # The only kept write is last. If SQLite rejects it, roll back reachable
+                    # in-memory changes before the rule lock is released; retain the error.
+                    undo = Eval(Builtin("indexed_undo", []))
+                    wrapped = Try(st.body, [undo])
+                    undo.line, undo.file = st.line, st.file
+                    wrapped.line, wrapped.file = st.line, st.file
+                    st.body = [wrapped]
         return out
 
     for st in walk_stmts(root):
+        if isinstance(st, Eval) and is_app_marker(st.expr, "app_index"):
+            fail("An app index is declared outside screens, taps and commands.", st)
         if isinstance(st, Eval) and any(is_app_marker(st.expr, marker)
                                         for marker in ("app_api", "app_rest", "app_owned", "app_api_version", "app_typed")):
             fail("An app API is declared outside screens, taps and commands.", st)
