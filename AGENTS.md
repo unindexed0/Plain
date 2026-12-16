@@ -806,3 +806,7 @@ CSRF-protected move rule. Check revision, source key, bounds and authority; keep
 in application state. See `examples/apps/reorder/board.eng`.
 
 For [optimistic keyed choices](OPTIMISTIC-PICKER.md), keep one pending save per instance; reconcile real server responses without replacing an adjacent draft or moving focus.
+For a local route use show a routemap with comma-separated groups of
+label, latitude, longitude, and opening an authored record screen.
+Keep the ordered stop links visible: they are the keyboard-accessible
+alternative when the schematic cannot be drawn.

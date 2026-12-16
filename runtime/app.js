@@ -206,7 +206,57 @@
   document.addEventListener('change', function (event) {
     if (event.target.tagName === 'SELECT') repeatVisibility();
   });
+  var routeMaps = function () {
+    document.querySelectorAll("[data-route-map]").forEach(function (section) {
+      var visual = section.querySelector("[data-route-visual]"), note = section.querySelector("[data-route-note]");
+      if (!visual.hidden || !note.hidden) return;
+      var points = [], invalid = [];
+      var coord = function (word, limit) {
+        word = word.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+        if (word.length > 64) return null;
+        if (!/^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)$/.test(word)) return null;
+        var n = Number(word);
+        return Number.isFinite(n) && Math.abs(n) <= limit ? n : null;
+      };
+      section.querySelectorAll("ol > li").forEach(function (li) {
+        var lat = coord(li.dataset.lat, 90), lon = coord(li.dataset.lon, 180), link = li.querySelector("a");
+        if (lat === null || lon === null) invalid.push(link.textContent);
+        else points.push({lat: lat, lon: lon, link: link});
+      });
+      if (invalid.length || !points.length) {
+        note.textContent = "Invalid route coordinates for " + invalid.join(", ") +
+          ". Latitude must be -90 to 90 and longitude -180 to 180. Use the route stops below.";
+        note.hidden = false;
+        return;
+      }
+      if (!document.createElementNS) return;
+      var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"),
+          line = document.createElementNS(svg.namespaceURI, "polyline");
+      var lats = points.map(function (p) { return p.lat; }), lons = points.map(function (p) { return p.lon; });
+      var minLat = Math.min.apply(null,lats), maxLat = Math.max.apply(null,lats);
+      var minLon = Math.min.apply(null,lons), maxLon = Math.max.apply(null,lons);
+      var scale = function (n, min, max) { return min == max ? 50 : 14 + 72 * (n - min) / (max - min); };
+      svg.setAttribute("viewBox", "0 0 100 100");
+      svg.setAttribute("preserveAspectRatio", "none");
+      svg.setAttribute("aria-hidden", "true");
+      visual.append(svg);
+      var route = [];
+      points.forEach(function (point) {
+        var x = scale(point.lon,minLon,maxLon), y = 100-scale(point.lat,minLat,maxLat);
+        route.push(x+","+y);
+        var marker = point.link.cloneNode(true);
+        marker.className = "route-marker";
+        marker.style.left = x+"%";
+        marker.style.top = y+"%";
+        visual.append(marker);
+      });
+      line.setAttribute("points", route.join(" "));
+      svg.append(line);
+      visual.hidden = false;
+    });
+  };
   var start = function () {
+  routeMaps();
     repeatVisibility();
     document.querySelectorAll('[data-repeat-refresh]').forEach(function (button) { button.hidden = true; });
   // Tables: a click on a column's title sorts by it (again: the other way); a search box when there are more than 5 rows.

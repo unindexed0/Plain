@@ -2525,3 +2525,21 @@ The optional Linux incremental compilation preview is documented in
 [INCREMENTAL-PREVIEW.md](INCREMENTAL-PREVIEW.md). It does not change Plain syntax,
 ordinary frontend behavior, or the default language edition. Its closed subset
 cached build and ordinary clean build must agree on output and diagnostics.
+### Offline route schematics
+
+    show a routemap "D-101", 51.52, -0.15, opening the "Delivery" screen for north.
+
+A route map shows one to sixteen stops. Repeat the four comma-separated properties
+in route order: a label, latitude, longitude, and a target app screen (optionally
+for a record). Coordinates accept signed decimal notation; latitude is -90 to 90,
+longitude -180 to 180. Unreadable or out-of-bounds coordinates keep the stop link
+and show an error, even without JavaScript; a route with an invalid point is not
+plotted. Navigation remains subject to the target screen's existing access rules.
+
+The built-in browser enhancement plots labelled links and joins their coordinates
+in the given order using a local rectangular fit. It is a schematic, not a
+basemap, navigation service, geocoder, street route, distance or antimeridian-aware
+projection. The ordered stop list is always server-rendered with normal links.
+No scripts, tiles or map-provider requests are fetched. Stop labels should be
+short and distinct; nearby coordinates can overlap visually, so the text list
+remains available.

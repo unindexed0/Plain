@@ -1,0 +1,24 @@
+the app is called "Dispatch route".
+the app keeps deliveries.
+a delivery has a reference and a customer.
+add a new delivery with reference "DLV-1048" and customer "Fable Pharmacy" to the deliveries.
+add a new delivery with reference "DLV-1047" and customer "Lark & Loom" to the deliveries.
+add a new delivery with reference "DLV-1046" and customer "Juniper Coffee" to the deliveries.
+on the "Route" screen
+  show a heading "Dispatch route".
+  set north to item 1 of the deliveries.
+  set harbor to item 2 of the deliveries.
+  set central to item 3 of the deliveries.
+  show a routemap the reference of north, 51.52, -0.15, opening the "Delivery" screen for north, the reference of harbor, 51.49, -0.12, opening the "Delivery" screen for harbor, the reference of central, 51.51, -0.09, opening the "Delivery" screen for central.
+  show a link "Invalid coordinate example" to the "Invalid route" screen.
+that's all.
+on the "Invalid route" screen
+  show a heading "Invalid route".
+  set north to item 1 of the deliveries.
+  show a routemap the reference of north, 91, -0.15, opening the "Delivery" screen for north.
+that's all.
+on the "Delivery" screen for a delivery in the deliveries by its reference
+  show a heading the customer of delivery.
+  say the reference of delivery.
+  show a link "Back to Dispatch route" to the "Route" screen.
+that's all.

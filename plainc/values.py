@@ -1744,6 +1744,12 @@ def chart(kind, parts):
 LIVE = [0]      # how many times what every visitor shares was changed (a tap, work on a schedule): pages say it
 
 
+def _route_coord(text, bound):
+    value = text.strip(" \t\r\n")
+    return (0 < len(value) <= 64 and re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)", value)
+            and abs(float(value)) <= bound)
+
+
 def app_piece(kind, parts, csrf="", nonce="", visitor_zone=False):
     e = html_escape
     nonce_attr = f' nonce="{nonce}"' if nonce else ""
@@ -1929,6 +1935,15 @@ def app_piece(kind, parts, csrf="", nonce="", visitor_zone=False):
         typ += f' aria-describedby="m-{e(name)}"' + (' aria-invalid="true"' if problem else "")
         return (f'<label>{e(label)}<input name="{e(name)}"{typ} value="{e(value)}"></label>'
                 f'<small class="problem" id="m-{e(name)}" aria-live="polite">{e(problem)}</small>')
+    if kind == "routemap":
+        items = []
+        for label, lat, lon, link in zip(parts[::4],parts[1::4],parts[2::4],parts[3::4]):
+            invalid = "" if _route_coord(lat,90) and _route_coord(lon,180) else (
+                " <strong>Invalid coordinates. Latitude must be -90 to 90 and longitude -180 to 180.</strong>")
+            items.append(f'<li data-lat="{e(lat)}" data-lon="{e(lon)}"><a href="{e(link)}">{e(label)}</a> '
+                         f'<span>({e(lat)}, {e(lon)})</span>{invalid}</li>')
+        return ('<section data-route-map aria-label="Route map and stops"><div data-route-visual hidden></div>'
+                '<p data-route-note role="status" hidden></p><h2>Route stops</h2><ol>'+''.join(items)+'</ol></section>')
     if kind == "keyedpicker":
         key, selected, label, event, *options = parts
         optimistic = event.startswith("optimistic-") and os.environ.get("PLAIN_EXPERIMENTAL_OPTIMISTIC_PICKER") == "1"

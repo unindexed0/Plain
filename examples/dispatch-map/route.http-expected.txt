@@ -1,0 +1,4 @@
+The route plots DLV-1048, DLV-1047 and DLV-1046 and joins them in authored order.
+Selecting a marker or its matching text link opens the exact delivery by its reference.
+With JavaScript disabled the ordered Route stops links still work.
+The invalid example rejects latitude 91, explains the bounds, and keeps the DLV-1048 link.

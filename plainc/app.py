@@ -80,7 +80,7 @@ def nearest_color(words):
 
 # The parts a screen can show: "show a ..." followed by one of these words.
 PIECES = ("repeater", "heading", "title", "card", "progress", "stat", "picture", "link", "button", "box", "choice", "popup",
-          "table", "roster")
+          "table", "roster", "routemap")
 ICON_PIECES = ("heading", "title", "card", "stat", "link", "button")     # the parts that can have an icon
 PIECE_LIST = ("heading, title, card, table, progress ring, stat, picture, link, button, text box, number box, "
               "decimal box, password box, choice and popup; any other text is shown with show or say")
@@ -874,6 +874,19 @@ def app_piece(p, toks):
     rest, sign = icon_of(p, toks[1:]) if w in ICON_PIECES else (toks[1:], "")
     sign_part = [Text(sign)] if sign else []         # the icon goes last (a card keeps it with the kinds of its lines)
     show = lambda kind, *args: p.at(Eval(Builtin("app_show", [Text(kind), *args] + (sign_part if kind not in ("card", "link card") else []))))
+    if w == "routemap":
+        fields = split_top(rest, ("COMMA",))
+        help_text = 'Write: show a routemap label, latitude, longitude, opening the "Delivery" screen for delivery.'
+        if not 4 <= len(fields) <= 64 or len(fields) % 4:
+            p.err(help_text)
+        props = []
+        for i in range(0,len(fields),4):
+            destination = opening(p, fields[i+3])
+            if destination is None:
+                p.err(help_text)
+            props.extend(text_of(p, part, "a route stop property") for part in fields[i:i+3])
+            props.append(destination)
+        return show("routemap", *props)
     if w == "repeater":
         if len(rest) != 1 or rest[0].kind != "STR":
             p.err('Write a repeater with the name of a record screen: show a repeater "Address".')

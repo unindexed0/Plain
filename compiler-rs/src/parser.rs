@@ -5261,7 +5261,7 @@ const RULE_HELP: &str = "A box can check: required, like \"a pattern\", from 1 t
 /// The parts that can have an icon.
 const ICON_PIECES: [&str; 6] = ["heading", "title", "card", "stat", "link", "button"];
 
-const PIECES: [&str; 14] = ["repeater", "heading", "title", "card", "progress", "stat", "picture", "link", "button", "box", "choice", "popup", "table", "roster"];
+const PIECES: [&str; 15] = ["repeater", "heading", "title", "card", "progress", "stat", "picture", "link", "button", "box", "choice", "popup", "table", "roster", "routemap"];
 const TEXT_BOXES: [&str; 2] = ["text box", "password box"];
 const PIECE_LIST: &str = "heading, title, card, table, progress ring, stat, picture, link, button, text box, number box, decimal box, password box, choice and popup; any other text is shown with show or say";
 
@@ -6627,6 +6627,18 @@ impl<'a> Parser<'a> {
             p.at(St::Eval(builtin("app_show", all)))
         };
         match w.as_str() {
+            "routemap" => {
+                let fields=split_top(rest,&["COMMA"]);
+                let help="Write: show a routemap label, latitude, longitude, opening the \"Delivery\" screen for delivery.";
+                if !(4..=64).contains(&fields.len()) || fields.len()%4!=0 {return self.err(help);}
+                let mut props=Vec::new();
+                for stop in fields.chunks_exact(4) {
+                    if !stop[3].first().is_some_and(|t| t.is_word(&["opening"])) {return self.err(help);}
+                    for part in &stop[..3] { props.push(self.text_of(part,"a route stop property")?); }
+                    props.push(self.screen_ref(&stop[3][1..])?);
+                }
+                Ok(show(self,"routemap",props))
+            }
             "repeater" => {
                 if rest.len() != 1 || rest[0].kind != "STR" {
                     return self.err("Write a repeater with the name of a record screen: show a repeater \"Address\".");
