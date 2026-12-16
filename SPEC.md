@@ -2136,6 +2136,11 @@ set counts to page as a table of numbers.
 - `text as <type>` reads JSON straight into a type: `a book`, `a list of books`, `a table of numbers`, `a number`, `a decimal`, `text`, `a list of texts`. When reading, a field's key fits with an underscore or with a space.
 - A missing key or a value of another type gives the zero of its type, not an error. Text that is not JSON is the runtime error `The text is not valid JSON.`
 
+The optional [structural format library](standard-formats/README.md) uses the existing
+Python function ABI for XML, YAML and TOML. It maps supported values to JSON text for
+Plain's structural reads and preserves XML attributes and child order. It requires
+Python 3.11 or later (and PyYAML for YAML); there is no new built-in syntax.
+
 #### 11.2.1 JSON of a shape nobody declared
 
 When the shape of the JSON is not known in advance, or only a few values are needed, they are read by a path, without a kind:

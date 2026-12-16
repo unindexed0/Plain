@@ -1,0 +1,10 @@
+catalog:
+  title: "Hello"
+  books:
+    - id: 1
+      title: "History"
+    - id: 2
+      title: "Law"
+active: true
+rating: 1.25
+empty: null

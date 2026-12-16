@@ -1,0 +1,10 @@
+active = true
+rating = 1.25
+[ catalog ]
+title = "Hello"
+[[ catalog.books ]]
+id = 1
+title = "History"
+[[ catalog.books ]]
+id = 2
+title = "Law"

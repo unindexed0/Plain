@@ -1,0 +1,7 @@
+use "format-functions.eng".
+
+for every format in ("xml", "yaml" and "toml")
+  set filename to ("broken.", format) joined with "".
+  read the file filename into source.
+  try to say the parsed structure of source in format from filename, and if that fails, say the error.
+that's all.

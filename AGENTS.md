@@ -836,3 +836,5 @@ Use `binary decimal` for 4- or 8-byte IEEE 754 fields. Positions start at
 one; checked bounds failures have error kind `buffer`.
 
 For [archive work](ARCHIVES.md), use the reserved worker rather than unbounded extraction. Keep the authored destination new, the output limit explicit, and both native and reference tests.
+
+For XML, YAML or TOML, use the optional [structural format library](standard-formats/README.md) with the existing Python ABI. Treat the document as data, provide a safe diagnostic filename and keep structure separate from output formatting.

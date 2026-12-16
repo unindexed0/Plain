@@ -1,0 +1,13 @@
+use "format-functions.eng".
+
+for every format in ("xml", "yaml" and "toml")
+  set filename to ("reference.", format) joined with "".
+  read the file filename into source.
+  set tree to the parsed structure of source in format from filename.
+  set destination to ("roundtrip.", format) joined with "".
+  write (the formatted document of tree in format for destination) to the file destination.
+  read the file destination into backcopy.
+  set restored to the parsed structure of backcopy in format from destination.
+  if tree is restored, say format and then "ok".
+  otherwise, say "Round trip changed " and then format.
+that's all.

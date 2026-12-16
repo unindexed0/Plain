@@ -1,0 +1,9 @@
+to find the parsed structure of a source in a format from a filename
+  set parser to the Python function "plain_formats.parse_request" taking a list of texts and giving back text.
+  give back (parser applied to (format, filename and source)).
+that's all.
+
+to find the formatted document of a tree in a format for a filename
+  set writer to the Python function "plain_formats.write_request" taking a list of texts and giving back text.
+  give back (writer applied to (format, filename and tree)).
+that's all.

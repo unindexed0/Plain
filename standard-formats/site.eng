@@ -1,0 +1,27 @@
+use "format-functions.eng".
+
+when someone opens "/roundtrip/{format}"
+  set format to the form field "format".
+  if format is not "xml" and format is not "yaml" and format is not "toml"
+    reply with status 404.
+    reply "No such format".
+  otherwise
+    set filename to ("reference.", format) joined with "".
+    read the file filename into source.
+    set tree to the parsed structure of source in format from filename.
+    set result to the formatted document of tree in format for filename.
+    reply the parsed structure of result in format from filename.
+  that's all.
+that's all.
+
+when someone opens "/diagnostic/{format}"
+  set format to the form field "format".
+  if format is not "xml" and format is not "yaml" and format is not "toml"
+    reply with status 404.
+    reply "No such format".
+  otherwise
+    set filename to ("broken.", format) joined with "".
+    read the file filename into source.
+    try to reply the parsed structure of source in format from filename, and if that fails, reply the error.
+  that's all.
+that's all.
