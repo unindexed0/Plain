@@ -24,8 +24,11 @@ class AssignmentCompletion(unittest.TestCase):
         tools = [[sys.executable, "-B", str(ROOT / "engc.py"), "lsp"]]
         if RUST.is_file():
             tools.append([str(RUST), "lsp"])
-        for head, label, detail in [("set the courier of delivery to", "rider", "a driver"),
-                                    ("set count to ", "count", "a whole number")]:
+        for head, expected in [
+                ("set the courier of delivery to", [{"label": "rider", "kind": 6, "detail": "a driver"}]),
+                ("set count to ", [{"label": "count", "kind": 6, "detail": "a whole number"}]),
+                ("set the missing of delivery to ", []),
+            ]:
             text = source + head + '\nsay ( .\nset future to a new driver with name "Grace".'
             stream = b"".join(frame(m) for m in [
                 {"method": "initialize", "id": 1, "params": {}},
@@ -43,4 +46,4 @@ class AssignmentCompletion(unittest.TestCase):
                         message, out = json.loads(body[:n]), body[n:]
                         if "id" in message:
                             replies[message["id"]] = message["result"]
-                    self.assertEqual(replies[2]["items"], [{"label": label, "kind": 6, "detail": detail}])
+                    self.assertEqual(replies[2]["items"], expected)

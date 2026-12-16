@@ -3167,16 +3167,22 @@ def assignment_values(src, file, line, character):
     rows = src.split("\n")
     if not 0 <= line < len(rows) or character < 0:
         return None
+    field_target = False
     try:
         head = rows[line].encode("utf-16-le")[:2 * character].decode("utf-16-le")
         toks = canonical(head, line + 1, file, Lexicon())
         if len(toks) < 3 or toks[0].kind != "SET" or toks[-1].kind != "TO":
             return None
+        # A field target that fails on this line is not a newly declared name.
+        field_target = (len(toks) >= 5 and toks[-3].kind == "WORD" and toks[-3].value == "of"
+                        and toks[-2].kind == "WORD" and all(t.kind == "WORD" for t in toks[1:-3]))
         # Read the target back into itself. Only check the prefix, never run it.
         probe = "\n".join(rows[:line] + [head + " " + show(toks[1:-1]) + "."])
         prog, funcs = parse_program(probe, file)
         types = check(prog, funcs)
-    except (EngError, UnicodeError, RecursionError):
+    except EngError as error:
+        return [] if field_target and error.file == file and error.line == line + 1 else None
+    except (UnicodeError, RecursionError):
         return None
     stmt = next((s for s in walk_stmts(prog) if isinstance(s, Assign)
                  and s.line == line + 1 and s.file == file), None)

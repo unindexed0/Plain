@@ -9242,11 +9242,23 @@ pub fn assignment_values(src: &str, file: &str, line: usize, character: usize) -
     if toks.len() < 3 || toks[0].kind != "SET" || toks.last()?.kind != "TO" {
         return None;
     }
+    // A field target that fails on this line is not a newly declared name.
+    let field_target = toks.len() >= 5 && toks[toks.len()-3].is_word(&["of"])
+        && toks[toks.len()-2].kind == "WORD" && toks[1..toks.len()-3].iter().all(|t| t.kind == "WORD");
+    let fallback = |error: crate::syntax::EngError| {
+        (field_target && error.file == file && error.line as usize == line + 1).then(Vec::new)
+    };
     // Read the target back into itself. Only check the prefix, never run it.
     let mut probe: String = src.split_inclusive('\n').take(line).collect();
     probe.push_str(&format!("{} {}.", head, show(&toks[1..toks.len()-1])));
-    let (mut prog, funcs) = parse_program(&probe, file, &mut lx, false).ok()?;
-    let types = check(&mut prog, &funcs).ok()?;
+    let (mut prog, funcs) = match parse_program(&probe, file, &mut lx, false) {
+        Ok(parsed) => parsed,
+        Err(error) => return fallback(error),
+    };
+    let types = match check(&mut prog, &funcs) {
+        Ok(types) => types,
+        Err(error) => return fallback(error),
+    };
     let stmt = walk(&prog).into_iter().find(|s| s.line as usize == line + 1 && s.file == file && matches!(s.k, St::Assign { .. }))?;
     let St::Assign { expr, .. } = &stmt.k else { return None };
     if !matches!(expr.k, Ex::Field { .. } | Ex::Var(_) | Ex::Lookup { .. }) {
