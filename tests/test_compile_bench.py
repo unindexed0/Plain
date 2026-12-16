@@ -133,6 +133,46 @@ else:
             self.assertIsNone(row["peak_rss_kib"])
             self.assertFalse(row["timed_out"])
 
+    def test_failed_timer_start_terminates_and_reaps_child(self):
+        children = []
+        launch = subprocess.Popen
+
+        def capture(*args, **kwargs):
+            children.append(launch(*args, **kwargs))
+            return children[-1]
+
+        with patch.object(measure.subprocess, "Popen", capture), \
+             patch.object(measure.threading.Timer, "start", side_effect=RuntimeError("no threads")):
+            with self.assertRaisesRegex(RuntimeError, "no threads"):
+                measure.measure(["/bin/sleep", "1"], ".", os.environ, 0.1)
+        child, = children
+        self.assertEqual(child.returncode, -measure.signal.SIGKILL)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(child.pid, os.WNOHANG)
+
+    def test_interrupted_start_disarms_launched_timer(self):
+        start = measure.threading.Timer.start
+        timers = []
+
+        def interrupt(timer):
+            start(timer)
+            timers.append(timer)
+            raise KeyboardInterrupt
+
+        with patch.object(measure.threading.Timer, "start", interrupt), \
+             patch.object(os, "killpg", wraps=os.killpg) as kill:
+            with self.assertRaises(KeyboardInterrupt):
+                measure.measure(["/bin/sleep", "1"], ".", {}, 2)
+            timer, = timers
+            try:
+                self.assertTrue(timer.finished.is_set())
+                kill.side_effect = lambda *args: None
+                timer.function()  # Model a callback already past cancellation.
+                self.assertEqual(kill.call_count, 1)
+            finally:
+                timer.cancel()
+                timer.join()
+
     def test_timeout(self):
         result = measure.measure([sys.executable, "-c", "import time; time.sleep(10)"], ".", os.environ, 0.1)
         self.assertTrue(result["timed_out"])

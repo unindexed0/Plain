@@ -42,12 +42,19 @@ def inputs(parts, seed):
 def measure(cmd, cwd, env, timeout):
     expired = threading.Event()
 
+    stop_lock = threading.Lock()
+
     def stop():
-        expired.set()
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        # start() may raise after launching the timer. Never signal a group
+        # twice, especially after the context manager has reaped its leader.
+        with stop_lock:
+            if expired.is_set():
+                return
+            expired.set()
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
     start = time.perf_counter()
     try:
@@ -59,8 +66,15 @@ def measure(cmd, cwd, env, timeout):
                 "exit_code": 127 if error.errno == errno.ENOENT else 126,
                 "timed_out": False, "launch_errno": error.errno}
     with child as proc:
-        timer = threading.Timer(timeout, stop)
-        timer.start()
+        timer = None
+        try:
+            timer = threading.Timer(timeout, stop)
+            timer.start()
+        except BaseException:
+            if timer is not None:
+                timer.cancel()
+            stop()
+            raise
         try:
             _, status, usage = os.wait4(proc.pid, 0)
             proc.returncode = os.waitstatus_to_exitcode(status)
