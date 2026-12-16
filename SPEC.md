@@ -2006,6 +2006,11 @@ say median applied to (3.0, 1.0 and 7.0).
   bounded extraction, and single-file GZIP compression/decompression. It does not change ordinary Python calls.
 - A Python error is a runtime error of kind `python`: `The Python function "math.sqrt" failed: ValueError: math domain error`.
 - The answer is checked against the declared type: `The Python function "math.floor" gave back 2, which is not text.` is also of kind `python`. A thing may lack fields (they become zero), but a wrong type does not pass.
+- Linux can opt into [a serialized local Python worker](PYTHON-WORKER.md) with
+  `PLAIN_PYTHON_MODE=reuse`; fresh per-call processes remain the default. Declare explicit
+  typed list batches using existing function types. Module state persists only inside a
+  worker's bounded lifetime; the setting is for one mutually trusted program, not isolation
+  across callers or tenants. Standard archive functions keep their independent isolated process.
 - What the function prints with `print` goes to stderr and does not get in the way of the answer.
 - If the C function does not exist, the interpreter reports an error of kind `library` when calling it, and `build` does not build the program.
 - The interpreter calls C through `ctypes`; a built program calls it directly.

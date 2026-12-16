@@ -1,0 +1,5 @@
+set batch work to the Python function "worker_example.squares_plus" taking a list of numbers and giving back a list of numbers.
+set values to an empty list.
+for every offset from 1 to 257, add offset to values.
+try to say batch work applied to values, and if that fails, say the error kind and then the error.
+say batch work applied to (1 and 2).

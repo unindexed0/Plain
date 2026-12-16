@@ -1,0 +1,6 @@
+set count calls to the Python function "worker_example.next_count" taking a number and giving back a number.
+set close worker to the Python function "worker_example.close_worker" taking a number and giving back a number.
+say count calls applied to 0.
+say count calls applied to 0.
+try to say close worker applied to 0, and if that fails, say the error kind.
+say count calls applied to 0.

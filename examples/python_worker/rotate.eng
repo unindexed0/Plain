@@ -1,0 +1,5 @@
+set count calls to the Python function "worker_example.next_count" taking a number and giving back a number.
+for every n from 1 to 1025
+  set current to count calls applied to 0.
+  if n is 1024 or n is 1025, say current.
+that's all.

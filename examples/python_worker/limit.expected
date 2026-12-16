@@ -1,0 +1,2 @@
+python The Python function "worker_example.squares_plus" failed: ValueError: Python batch arguments are limited to 256 items
+2 and 5

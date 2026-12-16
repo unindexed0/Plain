@@ -1,0 +1,8 @@
+set square root to the Python function "math.sqrt" taking a decimal and giving back a decimal.
+try to say square root applied to -1.0, and if that fails, say the error kind and then the error.
+set bad result to the Python function "worker_example.square_plus" taking a number and giving back text.
+try to say bad result applied to 9, and if that fails, say the error kind and then the error.
+set bad batch to the Python function "worker_example.squares_plus" taking a list of numbers and giving back a list of texts.
+try to say bad batch applied to (1 and 2), and if that fails, say the error kind and then the error.
+set work to the Python function "worker_example.square_plus" taking a number and giving back a number.
+say work applied to 9.

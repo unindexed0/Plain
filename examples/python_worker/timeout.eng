@@ -1,0 +1,4 @@
+set slow work to the Python function "worker_example.wait_too_long" taking a number and giving back a number.
+set work to the Python function "worker_example.square_plus" taking a number and giving back a number.
+try to say slow work applied to 0, and if that fails, say the error kind and then the error.
+say work applied to 9.

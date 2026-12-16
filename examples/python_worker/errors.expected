@@ -1,0 +1,4 @@
+python The Python function "math.sqrt" failed: ValueError: math domain error
+python The Python function "worker_example.square_plus" gave back 82, which is not text.
+python The Python function "worker_example.squares_plus" gave back [2, 5], which is not a list of texts.
+82

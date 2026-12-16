@@ -1,0 +1,2 @@
+set work to the Python function "worker_example.square_plus" taking a number and giving back a number.
+for every n from 1 to 96, say work applied to n.

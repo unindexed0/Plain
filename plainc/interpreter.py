@@ -237,6 +237,8 @@ class Interpreter:
         from .query_trace import threshold
         self.slow_query_ns = threshold()
         self.operations = None
+        from .pyworker import PythonWorker, reuse_enabled
+        self._python_worker = PythonWorker() if reuse_enabled() else None
         self.inp = inp
         self.line, self.file = 0, ""
         self.globals = {name: zero(t) for name, _, t in types.variables("global")}
@@ -1256,21 +1258,28 @@ class Interpreter:
         data = "[" + ", ".join(json_text(v, t) for v, t in zip(args, ft.args[1:])) + "]"
         self.out.flush()
         archive = node.symbol.startswith("_plain_std_archive.")
-        if archive:
-            runner_path = os.path.join(os.path.dirname(__file__), "..", "runtime", "archive_std.py")
-            with open(runner_path, encoding="utf-8") as archive_source:
-                runner = archive_source.read()
+        if self._python_worker is not None and not archive:
+            if not sys.platform.startswith("linux"):
+                self.fail_as("python", "Python worker reuse is supported on Linux only.")
+            status, raw = self._python_worker.call(node.symbol, data)
+            if status == "error":
+                self.fail_as("python", f'The Python function "{node.symbol}" failed: {raw}')
         else:
-            runner = PY_RUNNER
-        argv = [os.environ.get("PLAIN_PYTHON") or "python3"] + (["-I"] if archive else [])
-        p = subprocess.run([*argv, "-c", runner, node.symbol],
-                           input=data.encode("utf-8"), capture_output=True)
-        err = p.stderr.decode("utf-8", "replace")
-        if p.returncode != 0:
-            lines = [l for l in err.splitlines() if l.strip()]
-            self.fail_as("python", f'The Python function "{node.symbol}" failed: {lines[-1] if lines else "no answer"}')
-        sys.stderr.write(err)       # what the function printed
-        raw = p.stdout.decode("utf-8", "replace")
+            if archive:
+                runner_path = os.path.join(os.path.dirname(__file__), "..", "runtime", "archive_std.py")
+                with open(runner_path, encoding="utf-8") as archive_source:
+                    runner = archive_source.read()
+            else:
+                runner = PY_RUNNER
+            argv = [os.environ.get("PLAIN_PYTHON") or "python3"] + (["-I"] if archive else [])
+            p = subprocess.run([*argv, "-c", runner, node.symbol],
+                               input=data.encode("utf-8"), capture_output=True)
+            err = p.stderr.decode("utf-8", "replace")
+            if p.returncode != 0:
+                lines = [l for l in err.splitlines() if l.strip()]
+                self.fail_as("python", f'The Python function "{node.symbol}" failed: {lines[-1] if lines else "no answer"}')
+            sys.stderr.write(err)       # what the function printed
+            raw = p.stdout.decode("utf-8", "replace")
 
         def strict(c):
             raise ValueError(c)
@@ -2286,4 +2295,9 @@ class Interpreter:
 
 
 def run(prog, types, argv=(), out=sys.stdout, inp=sys.stdin):
-    Interpreter(prog, types, argv, out, inp).run()
+    vm = Interpreter(prog, types, argv, out, inp)
+    try:
+        vm.run()
+    finally:
+        if vm._python_worker is not None:
+            vm._python_worker.close()

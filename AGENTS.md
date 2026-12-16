@@ -864,3 +864,6 @@ close and port reuse.
 Use the [typed C packet ABI](examples/c_packet/README.md) for a trusted C
 library that consumes a tag/scale header and a length-aware buffer. Declare
 the matching release symbol; writers must not keep or mutate borrowed input.
+
+For trusted Linux Python integrations, see [worker reuse and typed list batches](PYTHON-WORKER.md).
+Do not enable reuse for functions requiring per-call state reset or across separate trust domains.

@@ -1,0 +1,7 @@
+set batch work to the Python function "worker_example.squares_plus" taking a list of numbers and giving back a list of numbers.
+for every block from 0 to 7
+  set values to an empty list.
+  for every offset from 1 to 12, add (block * 12 + offset) to values.
+  set results to batch work applied to values.
+  for every value in results, say value.
+that's all.
