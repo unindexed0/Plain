@@ -1,4 +1,4 @@
-"""Check a manual single-project report against this checkout, not its authenticity."""
+"""Check a single-project report against this checkout, not its authenticity."""
 import argparse
 import json
 import math

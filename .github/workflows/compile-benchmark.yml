@@ -1,5 +1,7 @@
 name: Large compiler benchmark
 'on':
+  schedule:
+    - cron: '41 6 * * 4'
   workflow_dispatch:
     inputs:
       workload:
@@ -18,19 +20,23 @@ jobs:
   measure:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
+    env:
+      WORKLOAD: ${{ github.event_name == 'schedule' && 'large-200k-default' || inputs.workload }}
     steps:
+      - name: Record selected workload
+        run: printf 'event=%s\nworkload=%s\ncommit=%s\n' "$GITHUB_EVENT_NAME" "$WORKLOAD" "$GITHUB_SHA" > "$RUNNER_TEMP/compile-run.log"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Install native build dependencies
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang lld libgc-dev
+          sudo apt-get update 2>&1 | tee -a "$RUNNER_TEMP/compile-run.log"
+          sudo apt-get install -y clang lld libgc-dev 2>&1 | tee -a "$RUNNER_TEMP/compile-run.log"
       - name: Build the local compiler
-        run: cargo build --release --locked --manifest-path compiler-rs/Cargo.toml
+        shell: bash
+        run: cargo build --release --locked --manifest-path compiler-rs/Cargo.toml 2>&1 | tee -a "$RUNNER_TEMP/compile-run.log"
       - name: Measure selected workload
-        env:
-          WORKLOAD: ${{ inputs.workload }}
         shell: bash
         run: |
           case "$WORKLOAD" in
@@ -39,15 +45,16 @@ jobs:
             bounded-debug) args=(--parts 1000 --profile debug --timeout 90) ;;
             *) echo "Unknown benchmark workload" >&2; exit 2 ;;
           esac
-          python3 bench/compile/measure.py "${args[@]}" --seed 2026 --output compile-results.json
+          python3 bench/compile/measure.py "${args[@]}" --seed 2026 --output compile-results.json 2>&1 | tee -a "$RUNNER_TEMP/compile-run.log"
       - name: Verify the complete report matches the selected workload
-        env:
-          WORKLOAD: ${{ inputs.workload }}
-        run: python3 bench/compile/check_report.py "$WORKLOAD" compile-results.json
+        shell: bash
+        run: python3 bench/compile/check_report.py "$WORKLOAD" compile-results.json 2>&1 | tee -a "$RUNNER_TEMP/compile-run.log"
       - name: Preserve results, including a failed or timed-out scenario
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: compile-results-${{ inputs.workload }}
-          path: compile-results.json
+          name: compile-results-${{ env.WORKLOAD }}
+          path: |
+            compile-results.json
+            ${{ runner.temp }}/compile-run.log
           if-no-files-found: error

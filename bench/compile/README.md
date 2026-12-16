@@ -55,7 +55,7 @@ python3 bench/compile/measure.py --output smoke.json
 python3 bench/compile/measure.py --parts 3000 --seed 2026 --timeout 600 --output compile-results.json
 ```
 
-For a downloaded manual report, run
+For a downloaded single-project report, run
 `python3 bench/compile/check_report.py large-default compile-results.json`
 from the workflow revision, substituting the selected workload. This checks
 the local measurement and generator hashes, regenerated inputs and scenario
@@ -138,8 +138,11 @@ Wednesday at 06:17 UTC. It records an independent Debug result with a
 105-second overall benchmark budget, including structured partial results.
 The report includes host/runner image identifiers where available, entry
 bytes and lines, per-entry and aggregate elapsed time, and max wait4 RSS.
-The manual **Large compiler benchmark** remains unchanged. This schedule
-has been validated locally only; no hosted measurements are available.
+The separate **Large compiler benchmark** selects `large-200k-default`
+weekly on Thursday at 06:41 UTC (one 204,001-line project). Manual runs retain
+the existing three choices and their timeouts. The artifact includes the
+JSON report when available and a run log even if setup fails. No hosted
+measurements are established by the workflow definition alone.
 
 The multi-app report records SHA-256 digests of the part generator and
 the partition/edit harness under `generator`. These complement the input
@@ -151,10 +154,10 @@ input hashes: the timeout or RSS implementation can change independently
 of the generated program. Older reports without this field have unknown
 measurement code provenance.
 
-## Local dispatch smoke test
+## Local weekly and dispatch smoke test
 
 On Linux with Bash and PyYAML, run `python3 bench/compile/smoke_workflow.py` from a trusted
 checkout. It executes the workflow's measurement and verification shell snippets in temporary
-directories with real generated inputs but a stub compiler. It checks all dispatch choices,
-an unknown choice, a partial failure report and the artifact configuration. It does not run
+directories with real generated inputs but a stub compiler. It checks the weekly selector, all dispatch choices,
+an unknown choice, simulated setup failure, a partial failure report and the artifact configuration. It does not run
 setup, compile programs, contact GitHub or verify hosted uploads. Discard these synthetic timings.
