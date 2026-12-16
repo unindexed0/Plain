@@ -415,7 +415,7 @@ char *pl_db_rows(const char *file, const char *table) {
     k->n = 0;
     sqlite3 *h = kept_open(file);
     sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(h, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", -1, &st, NULL) !=
+    if (sqlite3_prepare_v2(h, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", -1, &st, NULL) !=
         SQLITE_OK)
         kept_fail(h, st);
     sqlite3_bind_text(st, 1, table, -1, SQLITE_TRANSIENT);

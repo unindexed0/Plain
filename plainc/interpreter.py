@@ -1414,7 +1414,7 @@ class Interpreter:
         self.kept[(file, table)] = rows
         con = self.kept_open(file)
         try:
-            if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchall():
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? COLLATE NOCASE", (table,)).fetchall():
                 con.execute(f'CREATE TABLE {q} (_id INTEGER PRIMARY KEY, "_order" REAL NOT NULL)')
                 return ""
             cur = con.execute(f'SELECT * FROM {q} ORDER BY "_order", _id')

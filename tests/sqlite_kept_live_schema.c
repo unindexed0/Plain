@@ -32,9 +32,13 @@ int main(int argc, char **argv) {
     const char *file = argv[1];
     sqlite3 *db = NULL;
     assert(sqlite3_open(file, &db) == SQLITE_OK);
-    sql(db, "CREATE TABLE items (_ID INTEGER PRIMARY KEY, _OrDeR REAL, name TEXT)");
+    sql(db, "CREATE TABLE ItEmS (_ID INTEGER PRIMARY KEY, _OrDeR REAL, name TEXT)");
     sql(db, "INSERT INTO items VALUES (7, 1, 'existing')");
-    assert(!pl_db_keep(file, "items", pl_db_rows(file, "items")));
+    sql(db, "CREATE TABLE \xC3\x85 (_id INTEGER PRIMARY KEY, _order REAL)");
+    assert(!strcmp(pl_db_rows(file, "\xC3\xA5"), ""));
+    const char *raw = pl_db_rows(file, "items");
+    assert(!strcmp(raw, "[{\"name\": \"existing\"}]"));
+    assert(!pl_db_keep(file, "items", raw));
     sql(db, "ALTER TABLE items ADD COLUMN TIER");
     sql(db, "CREATE TRIGGER stop_update BEFORE UPDATE ON items BEGIN SELECT RAISE(ABORT, 'rejected'); END");
     const char *change = "[{\"name\": \"existing\", \"tier\": \"silver\", \"note\": \"new\"}]";
