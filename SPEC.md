@@ -1987,6 +1987,8 @@ visitor and an empty working directory. App setup runs again, including setup fo
 memory paths. Test cases use loopback HTTP in both execution modes. Their forms go through the
 ordinary site routes. Use test settings when the app calls external services or uses absolute paths.
 
+The opt-in [Linux mixed fixture preview](docs/mixed-fixture-preview.md) runs the supported app cases in isolated groups of up to four. Reports stay in source order; ordinary fixture runs keep their existing behavior.
+
 The commands report every case in source order and identify a failed expectation by its source line,
 expected value and actual value. A failure makes the command exit 1. `run` and `build` leave out test actions.
 

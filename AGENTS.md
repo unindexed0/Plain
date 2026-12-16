@@ -664,3 +664,5 @@ cached solved signatures into contextual inference. The acceptance scripts in
 `bench/partition_build_check/` compare both frontends and count checked bodies
 and compiled objects rather than timing. This opt-in cannot be combined with
 the scalar, nested-cancel, channel, task-deadline, HTTP or parallel-debug previews.
+
+For the opt-in [Linux mixed fixture preview](docs/mixed-fixture-preview.md), keep each case's port, file, SQLite state, and environment separate. Keep reports in source order and do not change ordinary fixture runs.

@@ -201,6 +201,7 @@ struct Gen<'a> {
     timers: IndexMap<String, i64>,
     coverage: Option<(String, Vec<TracePoint>)>,
     coverage_preview: Option<CoveragePreview>,
+    private_fixture: bool,
 }
 
 impl<'a> Gen<'a> {
@@ -263,6 +264,7 @@ impl<'a> Gen<'a> {
             http_probe: std::env::var("PLAIN_EXPERIMENTAL_HTTP").as_deref() == Ok("1"),
             coverage: None,
             coverage_preview: None,
+            private_fixture: false,
         };
         g.main_locals = g.private_globals();
         g
@@ -1396,6 +1398,10 @@ impl<'a> Gen<'a> {
                 self.call("ptr", "pl_to_text", &format!("i64 {}, ptr {}", s, d))
             }
             "is_number" => self.truthy("pl_text_is_number", &format!("ptr {}", a)),
+            "file_text" if self.private_fixture => {
+                assert!(matches!(&args[0].k, Ex::Text(name) if name=="state.txt"));
+                self.call("ptr","pl_test_state_read","")
+            }
             "file_text" => self.call("ptr", "pl_file_read", &format!("ptr {}", a)),
             "file_exists" => self.truthy("pl_file_exists", &format!("ptr {}", a)),
             "arguments" => self.call("ptr", "pl_arguments", ""),
@@ -1471,6 +1477,12 @@ impl<'a> Gen<'a> {
             "fill" => {
                 let d = self.desc(ts[1].arg(1));
                 self.call("ptr", "pl_fill", &format!("ptr {}, ptr {}, ptr {}", a, vs[1], d))
+            }
+            "db_rows" | "db_keep" if self.private_fixture => {
+                assert!(matches!(&args[0].k, Ex::Text(name) if name=="notes.db"));
+                assert!(matches!(&args[1].k, Ex::Text(name) if name=="notes"));
+                if n == "db_rows" { self.call("ptr","pl_test_notes_rows","") }
+                else { self.call("i64","pl_test_notes_keep",&format!("ptr {}",vs[2])) }
             }
             "db_rows" => self.call("ptr", "pl_db_rows", &format!("ptr {}, ptr {}", vs[0], vs[1])),
             "db_keep" => self.call("i64", "pl_db_keep", &format!("ptr {}, ptr {}, ptr {}", vs[0], vs[1], vs[2])),
@@ -1971,7 +1983,12 @@ impl<'a> Gen<'a> {
                 self.cover_full_statement(s, arm);
                 let p = self.expr(path)?;
                 let text = self.glued(parts)?;
-                self.call("void", "pl_file_write", &format!("ptr {}, ptr {}, i32 {}", p, text, *append as i32));
+                if self.private_fixture {
+                    assert!(!*append && matches!(&path.k,Ex::Text(name) if name=="state.txt"));
+                    self.call("void","pl_test_state_write",&format!("ptr {}",text));
+                } else {
+                    self.call("void", "pl_file_write", &format!("ptr {}, ptr {}, i32 {}", p, text, *append as i32));
+                }
             }
             St::CopyFile(xs) => {
                 self.cover_full_statement(s, TraceArm::CopyFile);
@@ -3125,6 +3142,14 @@ pub(crate) fn verify_owned_fixture(prog: &[S], types: &Types, file: &str, expect
     assert_eq!(caller_owner.imports[&format!("plain.{}", leaf.name)], abi);
     assert_eq!(whole, emit(prog, types, file)?);
     Ok(())
+}
+
+
+pub(crate) fn emit_private_fixture(prog: &[S], types: &Types, file: &str) -> Res<String> {
+    let mut g=Gen::new(prog,types,file);
+    g.private_fixture=true;
+    g.http_probe=false;
+    Ok(g.module()? + "\ndeclare ptr @pl_test_notes_rows()\ndeclare i64 @pl_test_notes_keep(ptr)\ndeclare ptr @pl_test_state_read()\ndeclare void @pl_test_state_write(ptr)\n")
 }
 
 // ───────────── building ─────────────

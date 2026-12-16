@@ -1,0 +1,33 @@
+a note has a name and a code.
+the app keeps notes in the database "notes.db".
+on the "Home" screen
+  show a button "Add".
+  show a button "Reject".
+  say the contents of the file "state.txt".
+  for every note in the notes, show a card with the name of note.
+that's all.
+when someone taps "Add"
+  add a new note with name "Third" and code "C" to the notes.
+  write "local file changed" to the file "state.txt".
+that's all.
+when someone taps "Reject"
+  add a new note with name "Rejected" and code "X" to the notes.
+that's all.
+test "First"
+  expect the screen to show "First".
+  expect the screen to show "initial file seed".
+  tap "Add".
+  expect the screen to show "Third".
+  expect the screen to show "local file changed".
+that's all.
+test "Mismatch"
+  expect the screen to show "Not displayed".
+that's all.
+test "Fresh"
+  expect the screen to show "Second".
+  expect the screen to show "initial file seed".
+that's all.
+test "Tail"
+  tap "Add".
+  expect the screen to show "Third".
+that's all.

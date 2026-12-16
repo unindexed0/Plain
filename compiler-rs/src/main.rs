@@ -124,6 +124,15 @@ fn finish_incremental_build(program: &Program, out: &str, root: &std::path::Path
 
 fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
+    if all == ["--internal-mixed-fixture-ir"] {
+        use std::io::Read;
+        let mut source = String::new();
+        std::io::stdin().take(65537).read_to_string(&mut source).unwrap_or_else(|_| exit(2));
+        if source.len() > 65536 { exit(2); }
+        let program = compile_source(&source, "preview.eng").unwrap_or_else(|e| { eprintln!("{}",e.report("preview.eng")); exit(1) });
+        print!("{}",llvm::emit_private_fixture(&program.prog,&program.types,&program.file).unwrap_or_else(|e| { eprintln!("{}",e.report("preview.eng")); exit(1) }));
+        return;
+    }
     let as_json = all.iter().any(|a| a == "--json");
     let mut args: Vec<String> = all.into_iter().filter(|a| a != "--json").collect();
     let mut vocabulary = syntax::LEXICON_JSON;
@@ -379,6 +388,19 @@ fn main() {
         update::notify();
     }
     if cmd == "test" {
+        if args[2..].iter().any(|arg| arg == "--mixed-fixtures-preview") {
+            if args.len()!=4 || args[2]!="--mixed-fixtures-preview" {
+                report(EngError::new("Use --mixed-fixtures-preview alone with its JSON manifest.",0,path));
+            }
+            let helper=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plainc/mixed_preview.py");
+            let compiler=std::env::current_exe().unwrap_or_else(|_| exit(2));
+            let status=std::process::Command::new("python3").arg("-I").arg(helper)
+                .arg(path).arg(&args[3]).arg(compiler).status();
+            match status {
+                Ok(status)=>exit(status.code().unwrap_or(2)),
+                Err(e)=>report(EngError::new(format!("Mixed fixture preview needs Python 3: {e}"),0,path)),
+            }
+        }
         if std::path::Path::new(path).is_dir() {
             if args.len() > 2 {
                 let option = args[2..].iter().map(String::as_str)

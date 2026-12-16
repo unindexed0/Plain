@@ -269,7 +269,8 @@ class Gen:
     _ownership = None
     _partition_names = None
 
-    def __init__(self, prog, funcs, types, file):
+    def __init__(self, prog, funcs, types, file, *, _test_notes=False):
+        self._test_notes = _test_notes
         self.scalar_resume_probe = False
         self.deadline_ms = None
         self.deadline_shape = None
@@ -277,7 +278,7 @@ class Gen:
         self.nested_cancel_name = None
         self.profile_line = None
         self.cpu = False
-        self.http_probe = os.environ.get("PLAIN_EXPERIMENTAL_HTTP") == "1"
+        self.http_probe = not _test_notes and os.environ.get("PLAIN_EXPERIMENTAL_HTTP") == "1"
         self.cpu_physical_probe = False
         self.prog = prog
         self.funcs = funcs
@@ -993,6 +994,10 @@ class Gen:
         if n == "is_number":
             return self.truthy("pl_text_is_number", f"ptr {a}")
         if n == "file_text":
+            if self._test_notes:
+                if type(e.args[0]) is not Text or e.args[0].value != "state.txt":
+                    raise ValueError("unattested file read")
+                return self.call("ptr", "pl_test_state_read", "")
             return self.call("ptr", "pl_file_read", f"ptr {a}")
         if n == "file_exists":
             return self.truthy("pl_file_exists", f"ptr {a}")
@@ -1067,8 +1072,16 @@ class Gen:
         if n == "fill":
             return self.call("ptr", "pl_fill", f"ptr {a}, ptr {vs[1]}, ptr {self.desc(ts[1].args[1])}")
         if n == "db_rows":
+            if self._test_notes:
+                if not all(type(a) is Text for a in e.args[:2]) or [a.value for a in e.args[:2]] != ["notes.db", "notes"]:
+                    raise ValueError("unattested notes fixture")
+                return self.call("ptr", "pl_test_notes_rows", "")
             return self.call("ptr", "pl_db_rows", f"ptr {vs[0]}, ptr {vs[1]}")
         if n == "db_keep":
+            if self._test_notes:
+                if not all(type(a) is Text for a in e.args[:2]) or [a.value for a in e.args[:2]] != ["notes.db", "notes"]:
+                    raise ValueError("unattested notes fixture")
+                return self.call("i64", "pl_test_notes_keep", f"ptr {vs[2]}")
             return self.call("i64", "pl_db_keep", f"ptr {vs[0]}, ptr {vs[1]}, ptr {vs[2]}")
         if n == "db_query":
             values = self.call("ptr", "pl_list_of", f"ptr {self.string('s')}")
@@ -1337,7 +1350,12 @@ class Gen:
         elif isinstance(s, WriteFile):
             path = self.expr(s.path)
             text = self.glued(s.parts)
-            self.call("void", "pl_file_write", f"ptr {path}, ptr {text}, i32 {1 if s.append else 0}")
+            if self._test_notes:
+                if type(s.path) is not Text or s.path.value != "state.txt" or s.append:
+                    raise ValueError("unattested file write")
+                self.call("void", "pl_test_state_write", f"ptr {text}")
+            else:
+                self.call("void", "pl_file_write", f"ptr {path}, ptr {text}, i32 {1 if s.append else 0}")
         elif isinstance(s, CopyFile):
             a, b, size, *limit = map(self.expr, s.args)
             self.call("void", "pl_file_copy", f"ptr {a}, ptr {b}, i64 {size}, i64 {limit[0] if limit else 9223372036854775807}")

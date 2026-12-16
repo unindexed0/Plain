@@ -42,3 +42,37 @@ def seeded(prefix, fixtures, path, line):
             except OSError as err:
                 raise EngError(f"Cannot prepare fixture {name}: {err}", line, path) from None
         yield working
+
+
+@contextmanager
+def seeded_file_descriptor(working, basename, path, line):
+    """Own a descriptor for one existing seed until the child is reaped.
+
+    This is preparation only. Callers must pass only this descriptor at exec
+    and must not admit file effects until runtime dispatch uses it exclusively.
+    """
+    import os
+    import stat
+
+    error = "Cannot bind a regular test fixture descriptor"
+    if (os.name != "posix" or os.open not in os.supports_dir_fd
+            or not all(hasattr(os, flag) for flag in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK"))
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,60}\.txt", basename)):
+        raise EngError(error, line, path)
+    fd = None
+    try:
+        try:
+            directory = os.open(working, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fd = os.open(basename, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            finally:
+                os.close(directory)
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("not a single-link regular file")
+        except (OSError, ValueError) as exc:
+            raise EngError(error, line, path) from exc
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
