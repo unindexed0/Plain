@@ -53,6 +53,18 @@ python3 bench/compile/measure.py --output smoke.json
 python3 bench/compile/measure.py --parts 3000 --seed 2026 --timeout 600 --output compile-results.json
 ```
 
+For a downloaded manual report, run
+`python3 bench/compile/check_report.py large-default compile-results.json`
+from the workflow revision, substituting the selected workload. This checks
+the local measurement and generator hashes, regenerated inputs and scenario
+records. It checks the compiler digest's format, not its value or the origin
+of the timings. Do not infer a compiler revision from local Git HEAD: the
+binary may be stale or selected with `--plain`. For attribution, retain the
+trusted run URL, attempt and full checkout SHA with the artifact, verify the
+measurement and validation steps succeeded (failed runs upload too), and
+compare the report's compiler digest with the actual binary from that build
+when available. A commit string in JSON alone proves none of this.
+
 Use `--plain FILE` to select a different local binary. The original corpus is
 deterministic: 34 lines per part plus one final line. Two parts are the default;
 3,000 produce 102,001 lines and 6,000 produce 204,001. The seed selects a
