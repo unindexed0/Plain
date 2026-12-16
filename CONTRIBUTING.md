@@ -44,6 +44,10 @@ python3 -m unittest discover tests
 GitHub Actions also checks Windows and WebAssembly builds. The workflow shows the full CI setup.
 [CI configuration](.github/workflows/ci.yml)
 
+The [edition conformance samples](conformance/) use hand-written expected observations and the
+same adapter protocol for Python, Rust and independent implementations. Run both when changing
+edition-sensitive behavior. An intentional control exercises the numbered-rule mismatch report.
+
 ## How the project is built
 
 - `plainc/` and `engc.py`: the reference compiler and interpreter, in Python. Changes start here.

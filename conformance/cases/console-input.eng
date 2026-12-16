@@ -1,0 +1,2 @@
+ask "Label?" and remember the answer as label.
+say label.

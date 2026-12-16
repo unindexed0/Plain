@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "cases": [
+    {"id":"sentences.quoted-period","rule":"1.1","source":"cases/quoted-period.eng","operation":"run","editions":{
+      "2026":{"status":"ok","stdout":"quoted.. value\n"},
+      "2027":{"status":"ok","stdout":"quoted.. value\n"}}},
+    {"id":"arith.bracket-group","rule":"3.3","source":"cases/group-arithmetic.eng","operation":"run","editions":{
+      "2026":{"status":"ok","stdout":"24\n"},
+      "2027":{"status":"ok","stdout":"24\n"}}},
+    {"id":"arith.missing-bracket","rule":"3.3","source":"cases/unclosed-group.eng","operation":"run","editions":{
+      "2026":{"status":"rejected","diagnostic":{"code":"unclosed-parenthesis","line":1}},
+      "2027":{"status":"rejected","diagnostic":{"code":"unclosed-parenthesis","line":1}}}},
+    {"id":"arith.mixed-words","rule":"3.3","source":"cases/ambiguous-arithmetic.eng","operation":"run","editions":{
+      "2026":{"status":"rejected","diagnostic":{"code":"ambiguous-expression","line":1}},
+      "2027":{"status":"rejected","diagnostic":{"code":"ambiguous-expression","line":1}}}},
+    {"id":"arith.divide-by-zero","rule":"3.3","source":"cases/divide-by-zero.eng","operation":"run","editions":{
+      "2026":{"status":"runtime-error","stdout":"","diagnostic":{"code":"division-by-zero","line":1}},
+      "2027":{"status":"runtime-error","stdout":"","diagnostic":{"code":"division-by-zero","line":1}}}},
+    {"id":"condition.text-not-truthy","rule":"5.4","source":"cases/text-condition.eng","operation":"run","editions":{
+      "2026":{"status":"rejected","diagnostic":{"code":"non-boolean-condition","line":1}},
+      "2027":{"status":"rejected","diagnostic":{"code":"non-boolean-condition","line":1}}}},
+    {"id":"input.text-answer","rule":"5.7","source":"cases/console-input.eng","stdin":"north\n","operation":"run","editions":{
+      "2026":{"status":"ok","stdout":"Label? north\n"},
+      "2027":{"status":"ok","stdout":"Label? north\n"}}},
+    {"id":"arith.group-check","rule":"3.3","source":"cases/group-arithmetic.eng","operation":"check","editions":{
+      "2026":{"status":"ok","stdout":""},
+      "2027":{"status":"ok","stdout":""}}},
+    {"id":"comparison.closed-edge","rule":"8","source":"cases/closed-comparison.eng","operation":"run","editions":{
+      "2026":{"status":"ok","stdout":"edge\n"},
+      "2027":{"status":"ok","stdout":"edge\n"}}},
+    {"id":"edition.bool-keyword","rule":"13","source":"cases/bool-keyword.eng","operation":"run","editions":{
+      "2026":{"status":"ok","stdout":"TRUE\n"},
+      "2027":{"status":"ok","stdout":"true\n"}}},
+    {"id":"edition.bool-name","rule":"13","source":"cases/old-name.eng","operation":"run","editions":{
+      "2026":{"status":"ok","stdout":"17\n"},
+      "2027":{"status":"rejected","diagnostic":{"code":"reserved-name","line":1}}}},
+    {"id":"edition.quoted-bools","rule":"13","source":"cases/quoted-bools.eng","operation":"run","editions":{
+      "2026":{"status":"ok","stdout":"true\nFALSE\n"},
+      "2027":{"status":"ok","stdout":"true\nFALSE\n"}}},
+    {"id":"edition.false-branch","rule":"13","source":"cases/false-branch.eng","operation":"run","editions":{
+      "2026":{"status":"rejected","diagnostic":{"code":"non-boolean-condition","line":1}},
+      "2027":{"status":"ok","stdout":"off\n"}}}
+  ]
+}

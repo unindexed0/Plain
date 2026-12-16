@@ -2763,6 +2763,9 @@ See [the compatibility matrix](COMPATIBILITY.md) for CLI, library and data guara
 For discussion and decisions, see [language RFCs](rfcs/README.md) and the
 [worked boolean literal example](rfcs/examples/boolean-literals.md).
 
+The independent [conformance samples](conformance/) pair small source files with expected
+observations by edition. Their adapter protocol does not use either compiler's internal IR.
+
 ## 14. What is not there yet
 
 - sites, the network, databases and Python in WebAssembly and Windows programs (12.1);

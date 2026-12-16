@@ -12,6 +12,9 @@ The one rule that matters most: **the compiler never guesses.** If a sentence ca
 ways, it is an error that lists both readings. You fix it with brackets or by rewriting the
 sentence. So a program that compiles means exactly one thing, and you can check what that thing is.
 
+For edition-sensitive changes, run the [conformance samples](conformance/) with both compilers.
+Each sample cites the specification rule and carries its expected outputs independently.
+
 For independent type conflicts in simple assignment/display code, `plain check FILE --all-type-errors`
 reports separate errors when fresh inference can verify they are unrelated. Add `--json` for the
 same exact sentence ranges the LSP uses; see [type diagnostics](TYPE-ERRORS.md).

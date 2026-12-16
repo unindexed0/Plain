@@ -1,0 +1,2 @@
+if FALSE, say "bad".
+otherwise, say "off".

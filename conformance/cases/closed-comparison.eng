@@ -1,0 +1,2 @@
+if 9 is no greater than 9, say "edge".
+if 10 is no greater than 9, say "bad".
