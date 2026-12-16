@@ -75,3 +75,10 @@ hidden directories, dependency caches, symbolic links, and files that do not
 check. The preview limits a workspace to 256 sources and 512 directories,
 and indexes source files at most 1 MiB each. It does not index new unsaved
 files without an on-disk entry, dynamic calls, or package cache files.
+
+For a uniquely located single-word field typo in a read, the server can suggest a
+Quick Fix labelled with the old and new spelling. Review the proposed replacement
+before selecting it. The action only edits that word and carries the document
+version so a compatible editor rejects it if the buffer has changed. No field
+action is offered for an unversioned buffer or version zero (some clients treat
+zero as unchecked); a subsequent positive-version edit enables the action.

@@ -2927,6 +2927,43 @@ class Tools(unittest.TestCase):
             self.assertEqual(other, answers[0])
         return answers[0]
 
+    def test_verified_field_quickfix(self):
+        uri = "file://" + os.path.join(BUILD, "field.eng")
+        prefix = 'a parcel has a weight (number).\nset box to a new parcel with weight 7.\n'
+        row = 'say "\U0001f600". say the wieght of box.'
+        requests = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}]
+        cases = [(row, 2, 19, "quickfix", True),
+                 (row, 0, 19, "quickfix", False),
+                 (row, None, 19, "quickfix", False),
+                 (row, 3, 3, "quickfix", False),
+                 (row, 4, 19, "refactor", False),
+                 ('say "wieght". say the wieght of box.', 5, 24, "quickfix", False),
+                 (row + ' say (1 plus 2.', 6, 19, "quickfix", False)]
+        for i, (text, version, col, kind, _) in enumerate(cases, 1):
+            doc = {"uri": uri, "text": prefix + text}
+            if version is not None:
+                doc["version"] = version
+            point = {"line": 2, "character": col}
+            requests.extend([
+                {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": doc}},
+                {"jsonrpc": "2.0", "id": i, "method": "textDocument/codeAction", "params": {
+                    "textDocument": {"uri": uri}, "range": {"start": point, "end": point},
+                    "context": {"diagnostics": [], "only": [kind]}}},
+                {"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri}}},
+            ])
+        requests.append({"jsonrpc": "2.0", "method": "exit"})
+        reports = {r["id"]: r["result"] for r in self.lsp_replies(requests) if "id" in r}
+        for i, (_, version, _, _, offered) in enumerate(cases, 1):
+            if not offered:
+                self.assertEqual(reports[i], [])
+                continue
+            action, = reports[i]
+            self.assertEqual(action["title"], 'Replace field "wieght" with "weight"')
+            change, = action["edit"]["documentChanges"]
+            self.assertEqual(change["textDocument"], {"uri": uri, "version": version})
+            self.assertEqual(change["edits"], [{"newText": "weight", "range": {
+                "start": {"line": 2, "character": 18}, "end": {"line": 2, "character": 24}}}])
+
     def test_verified_word_quickfix(self):
         uri = "file://" + os.path.join(BUILD, "word.eng")
         cases = [('prnit "Hi".', 0), ('say "😀". prnit "prnit".', 10),

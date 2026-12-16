@@ -103,6 +103,47 @@ class Server:
                 "newText": new}
         return [{"title": f'Replace "{old}" with "{new}"', "kind": "quickfix", "edit": {"changes": {uri: [edit]}}}]
 
+    def field_fix(self, uri, selection):
+        """Offer a versioned edit only for one uniquely located field-read suggestion."""
+        import engc
+        import re
+        version = self.versions.get(uri)
+        if type(version) is not int or not 1 <= version <= 2147483647:
+            return []
+        path = path_of(uri)
+        try:
+            self.compile(uri)
+            return []
+        except EngError as error:
+            if error.more or not error.line or (error.file and os.path.abspath(error.file) != os.path.abspath(path)):
+                return []
+            hint = re.search(r' There is no field "([A-Za-z]+)"\. Did you mean "([A-Za-z]+)"\?$', error.message)
+            if not hint:
+                return []
+            line = error.line - 1
+            old, new = hint.groups()
+        lines = self.docs[uri].split("\n")
+        if line >= len(lines):
+            return []
+        raw = lines[line]
+        matches = list(re.finditer(r"(?<!\w)" + re.escape(old) + r"(?!\w)", raw))
+        if len(matches) != 1:
+            return []
+        i, j = matches[0].span()
+        if not re.match(r"[ \t]+[Oo][Ff](?!\w)", raw[j:]):
+            return []
+        start, end = (len(raw[:pos].encode("utf-16-le")) // 2 for pos in (i, j))
+        lo, hi = selection.get("start", {}), selection.get("end", {})
+        if ((line, end) < (lo.get("line", 0), lo.get("character", 0)) or
+                (line, start) > (hi.get("line", line), hi.get("character", end))):
+            return []
+        lines[line] = raw[:i] + new + raw[j:]
+        engc.compile_source("\n".join(lines), path)
+        return [{"title": f'Replace field "{old}" with "{new}"', "kind": "quickfix", "edit": {
+            "documentChanges": [{"textDocument": {"uri": uri, "version": version}, "edits": [{
+                "range": {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}},
+                "newText": new}]}]}}]
+
     def diagnose(self, uri):
         import engc
         found = []
@@ -235,7 +276,7 @@ class Server:
             result = []
             if uri in self.docs and "quickfix" in params.get("context", {}).get("only", ["quickfix"]):
                 try:
-                    result = self.quickfix(uri, params.get("range", {}))
+                    result = self.quickfix(uri, params.get("range", {})) or self.field_fix(uri, params.get("range", {}))
                 except (EngError, RecursionError):
                     pass
                 try:

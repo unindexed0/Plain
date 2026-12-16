@@ -323,6 +323,7 @@ fn phrases() -> Vec<String> {
 struct Editor {
     docs: indexmap::IndexMap<String, String>,
     phrases: Vec<String>,
+    versions: std::collections::HashMap<String, i64>,
 }
 
 impl Editor {
@@ -366,6 +367,44 @@ impl Editor {
         let edit = json!({"range": {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}},
                           "newText": new});
         Some(json!({"title": format!("Replace \"{}\" with \"{}\"", old, new), "kind": "quickfix", "edit": {"changes": {(uri): [edit]}}}))
+    }
+
+    fn field_fix(&self, uri: &str, selection: &Value) -> Option<Value> {
+        let version = *self.versions.get(uri)?;
+        if !(1..=i32::MAX as i64).contains(&version) { return None; }
+        let path = path_of(uri);
+        let error = self.compile(uri).err()?;
+        if !error.more.is_empty() || (!error.file.is_empty() && crate::parser::abspath(&error.file) != crate::parser::abspath(&path)) {
+            return None;
+        }
+        let (_, hint) = error.message.rsplit_once(" There is no field \"")?;
+        let (old, rest) = hint.split_once("\". Did you mean \"")?;
+        let new = rest.strip_suffix("\"?")?;
+        if ![old, new].iter().all(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphabetic())) { return None; }
+        let line = error.line.checked_sub(1)? as usize;
+        let mut lines: Vec<_> = self.docs[uri].split('\n').collect();
+        let raw = *lines.get(line)?;
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut matches = raw.match_indices(old).filter(|(i, text)| {
+            !raw[..*i].chars().next_back().is_some_and(word) && !raw[*i+text.len()..].chars().next().is_some_and(word)
+        });
+        let (i, _) = matches.next()?;
+        if matches.next().is_some() { return None; }
+        let j = i + old.len();
+        let tail = raw[j..].trim_start_matches([' ', '\t']);
+        if tail.len() == raw[j..].len() || !tail.get(..2).is_some_and(|s| s.eq_ignore_ascii_case("of"))
+            || tail[2..].chars().next().is_some_and(word) { return None; }
+        let (start, end) = (raw[..i].encode_utf16().count(), raw[..j].encode_utf16().count());
+        let position = |key: &str, l: usize, c: usize| {
+            (selection[key]["line"].as_u64().map_or(l, |v| v as usize), selection[key]["character"].as_u64().map_or(c, |v| v as usize))
+        };
+        if (line, end) < position("start", 0, 0) || (line, start) > position("end", line, end) { return None; }
+        let fixed = format!("{}{}{}", &raw[..i], new, &raw[j..]);
+        lines[line] = &fixed;
+        compile_source(&lines.join("\n"), &path).ok()?;
+        let edit = json!({"range": {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}}, "newText": new});
+        Some(json!({"title": format!("Replace field \"{}\" with \"{}\"", old, new), "kind": "quickfix",
+            "edit": {"documentChanges": [{"textDocument": {"uri": uri, "version": version}, "edits": [edit]}]}}))
     }
 
     fn diagnose(&self, uri: &str, out: &mut impl Write) {
@@ -514,9 +553,8 @@ pub fn lsp() {
     let stdin = std::io::stdin();
     let mut inp = stdin.lock();
     let mut out = std::io::stdout();
-    let mut ed = Editor { docs: indexmap::IndexMap::new(), phrases: phrases() };
+    let mut ed = Editor { docs: indexmap::IndexMap::new(), phrases: phrases(), versions: Default::default() };
     let mut definition_links = false;
-    let mut versions = std::collections::HashMap::new();
     let mut reference_root = None;
     while let Some(msg) = read_message(&mut inp) {
         let method = msg["method"].as_str().unwrap_or("").to_string();
@@ -537,13 +575,14 @@ pub fn lsp() {
                     params["contentChanges"].as_array().and_then(|c| c.last()).and_then(|c| c["text"].as_str())
                 };
                 ed.docs.insert(uri.clone(), text.unwrap_or("").to_string());
-                versions.insert(uri.clone(), params["textDocument"]["version"].as_i64());
+                ed.versions.remove(&uri);
+                if let Some(version) = params["textDocument"]["version"].as_i64() { ed.versions.insert(uri.clone(), version); }
                 ed.diagnose(&uri, &mut out);
             }
             "textDocument/didClose" => {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("").to_string();
                 ed.docs.shift_remove(&uri);
-                versions.remove(&uri);
+                ed.versions.remove(&uri);
                 write_message(&mut out, &json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
                                                "params": {"uri": uri, "diagnostics": []}}));
             }
@@ -551,9 +590,9 @@ pub fn lsp() {
                 let uri = params["textDocument"]["uri"].as_str().unwrap_or("");
                 result = json!([]);
                 if ed.docs.contains_key(uri) && params["context"]["only"].as_array().map_or(true, |a| a.iter().any(|v| v == "quickfix")) {
-                    let mut fixes: Vec<_> = ed.quickfix(uri, &params["range"]).into_iter().collect();
+                    let mut fixes: Vec<_> = ed.quickfix(uri, &params["range"]).or_else(|| ed.field_fix(uri, &params["range"])).into_iter().collect();
                     fixes.extend(crate::auto_imports::suggestions(&ed.docs[uri], &path_of(uri), uri,
-                        &params["range"], versions.get(uri).copied().flatten(), &ed.docs));
+                        &params["range"], ed.versions.get(uri).copied(), &ed.docs));
                     result = Value::Array(fixes);
                 }
             }
