@@ -910,7 +910,19 @@ use the package "colours".
 ```
 
 - A registry is a JSON index: `{"packages": {"geometry": {"description": "…", "versions": {"1.2.0": {"url": "https://…/geometry.eng", "sha256": "…"}}}}}`. The default index is `registry/index.json` on the release repository’s main branch. Set `PLAIN_REGISTRY` to use a different index or to configure a checkout without a release repository.
-- Versions are numbers with dots. `version "1.2"` takes the newest `1.2.x`, `version "1"` the newest `1.x`, and no version the newest of all. `plain get` chooses, checks that the file has the SHA-256 the registry lists, downloads it with what it uses (7.1), and records the choice under `names` in `plain.lock`. Compiling reads only `plain.lock`: `The package "geometry" version "1.2" is not in plain.lock yet. Run: plain get program.eng`. Two different versions of one package in one program are an error.
+- Versions are dotted decimal numbers. `version "1.2"` requires the prefix `1.2`, `version "1"`
+  the prefix `1`, and omitting the version accepts any version. All reachable imports of the same
+  name must agree on one version. For example, `1` and `1.2` can share the newest viable `1.2.x`;
+  `1` and `2` cannot, and the error shows the import chains.
+- `plain get` tries candidates newest first, with package names considered in alphabetical order.
+  It checks the SHA-256 listed by the registry before following a selected package's imports.
+  If a candidate's dependencies cannot agree, it tries the next candidate. A download, checksum
+  or malformed-source failure is not a reason to silently downgrade. Only the resulting reachable
+  graph is installed and recorded under `names` and `packages` in `plain.lock`.
+- Resolution and checks happen before the cache or lock are changed; an ordinary installation
+  error restores the previous cache. Do not run concurrent installers in the same project.
+  A regular `get` resolves afresh; use `get --locked` to restore the exact versions and digests
+  already recorded. Compiling always reads only the lock, not the registry.
 - `plain search WORD` lists the packages whose name or description has the word, with their newest version.
 - The default registry is the folder `registry/` of the language's repository, with the starter packages `stats`, `geometry`, `validate`, `csv`, `calendar` and `collections` (`registry/README.md`).
 - `python3 tools/registry_catalog.py NEW_DIRECTORY` builds a portable

@@ -3,6 +3,10 @@
 //! SHA-256 of every file into plain.lock; compiling checks every downloaded file against it.
 
 use indexmap::IndexMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path};
 
 use crate::parser::{abspath, dirname, join_path};
 use crate::pyfmt::{basename, json_str};
@@ -123,7 +127,7 @@ fn names_json(names: &IndexMap<String, (String, String)>) -> String {
     format!("{{\n{}\n  }}", rows.join(",\n"))
 }
 
-pub fn write_lock(root: &str, packages: &IndexMap<String, String>, names: &IndexMap<String, (String, String)>) -> Res<()> {
+fn lock_text(packages: &IndexMap<String, String>, names: &IndexMap<String, (String, String)>) -> String {
     let mut keys: Vec<&String> = packages.keys().collect();
     keys.sort();
     let body = if keys.is_empty() {
@@ -132,8 +136,7 @@ pub fn write_lock(root: &str, packages: &IndexMap<String, String>, names: &Index
         let rows: Vec<String> = keys.iter().map(|k| format!("    {}: {}", json_str(k), json_str(&packages[*k]))).collect();
         format!("{{\n{}\n  }}", rows.join(",\n"))
     };
-    let text = format!("{{\n  \"edition\": \"2026\",\n  \"packages\": {},\n  \"names\": {}\n}}\n", body, names_json(names));
-    std::fs::write(join_path(root, LOCK), text).map_err(|e| EngError::new(e.to_string(), 0, ""))
+    format!("{{\n  \"edition\": \"2026\",\n  \"packages\": {},\n  \"names\": {}\n}}\n", body, names_json(names))
 }
 
 // ── the registry: an index of named packages and their versions ──
@@ -167,8 +170,8 @@ fn is_version(v: &str) -> bool {
     v.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
 }
 
-fn version_key(v: &str) -> Vec<u64> {
-    v.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+fn version_key(v: &str) -> Vec<(usize, &str)> {
+    v.split('.').map(|p| { let significant = p.trim_start_matches('0'); (significant.len(), significant) }).collect()
 }
 
 /// 1.2.5 fits "1.2" and "1"; "" takes any.
@@ -203,27 +206,6 @@ fn read_index() -> Res<serde_json::Value> {
     Ok(v["packages"].clone())
 }
 
-/// (version, address, sha256) of the newest version that fits.
-fn choose(index: &serde_json::Value, name: &str, wanted: &str, line: u32, file: &str) -> Res<(String, String, String)> {
-    let versions = index[name]["versions"].as_object().cloned().unwrap_or_default();
-    let mut fitting: Vec<&String> = versions.keys().filter(|v| is_version(v) && fits_version(v, wanted)).collect();
-    fitting.sort_by_key(|v| version_key(v));
-    match fitting.last() {
-        None => {
-            let what = if wanted.is_empty() {
-                format!("package \"{}\"", name)
-            } else {
-                format!("version \"{}\" of the package \"{}\"", wanted, name)
-            };
-            Err(EngError::new(format!("The registry has no {}.", what), line, file))
-        }
-        Some(v) => {
-            let e = &versions[v.as_str()];
-            Ok((v.to_string(), e["url"].as_str().unwrap_or("").to_string(), e["sha256"].as_str().unwrap_or("").to_string()))
-        }
-    }
-}
-
 /// Lines that describe the packages whose name or description has the word.
 pub fn search(word: &str) -> Res<Vec<String>> {
     let index = read_index()?;
@@ -234,7 +216,7 @@ pub fn search(word: &str) -> Res<Vec<String>> {
         let info = &index[&name];
         let desc = info["description"].as_str().unwrap_or("");
         let mut versions: Vec<String> = info["versions"].as_object().map(|o| o.keys().filter(|v| is_version(v)).cloned().collect()).unwrap_or_default();
-        versions.sort_by_key(|v| version_key(v));
+        versions.sort_by(|a, b| (version_key(a), a).cmp(&(version_key(b), b)));
         if format!("{} {}", name, desc).to_lowercase().contains(&word.to_lowercase()) {
             if let Some(last) = versions.last() {
                 out.push(format!("{} {}: {}", name, last, desc));
@@ -281,7 +263,7 @@ pub fn open_package(root: &str, main: &str, url: &str, line: u32, file: &str) ->
 
 fn download(url: &str) -> Result<Vec<u8>, String> {
     let out = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "30", "-A", "plain-get", url])
+        .args(["-fsSL", "--max-time", "30", "--max-filesize", "8388608", "-A", "plain-get", "--", url])
         .output()
         .map_err(|e| format!("curl is needed to download packages ({})", e))?;
     if !out.status.success() {
@@ -290,94 +272,230 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
-/// Download everything main uses by address; gives the number of packages.
-pub fn get(main: &str, lx: &crate::syntax::Lexicon) -> Res<usize> {
-    let root = dirname(&abspath(main));
-    let mut found: IndexMap<String, String> = IndexMap::new();
-    let mut done = std::collections::HashSet::new();
-    done.insert(abspath(main));
-    let src = std::fs::read_to_string(main).map_err(|_| EngError::new(format!("I can't find the file {}.", main), 0, ""))?;
-    let mut names: IndexMap<String, (String, String)> = IndexMap::new();
-    let mut index: Option<serde_json::Value> = None;
-    let mut g = Getting { root: &root, lx, found: &mut found, done: &mut done, names: &mut names, index: &mut index };
-    g.visit(&src, main, None)?;
-    write_lock(&root, &found, &names)?;
-    Ok(found.len())
-}
+const MAX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FILE: usize = 8 * 1024 * 1024;
+const MAX_SOURCES: usize = 512;
+const MAX_STEPS: usize = 4096;
+const MAX_CHOICES: usize = 256;
+const LIMIT: &str = "Package resolution limit exceeded.";
 
-struct Getting<'a> {
-    root: &'a str,
+type Edges = Vec<(String, u32, String)>;
+type Names = IndexMap<String, (String, String)>;
+type Files = BTreeMap<String, (String, Vec<u8>)>;
+type Requirements = BTreeSet<(String, String)>;
+
+struct Solver<'a> {
+    main: String,
+    root: String,
     lx: &'a crate::syntax::Lexicon,
-    found: &'a mut IndexMap<String, String>,
-    done: &'a mut std::collections::HashSet<String>,
-    names: &'a mut IndexMap<String, (String, String)>,
-    index: &'a mut Option<serde_json::Value>,
+    index: Option<serde_json::Value>,
+    blobs: Files,
+    edges: HashMap<(bool, String), Edges>,
+    total: usize,
+    steps: usize,
 }
 
-impl Getting<'_> {
-    fn fetch_into(&mut self, address: &str, line: u32, file: &str, digest: Option<&str>, what: &str) -> Res<Option<Vec<u8>>> {
-        check_address(address, line, file)?;
-        if self.found.contains_key(address) {
-            return Ok(None);
-        }
-        let data = download(address).map_err(|e| EngError::new(format!("I couldn't download \"{}\": {}.", address, e), line, file))?;
-        if let Some(d) = digest {
-            if sha256(&data) != d {
-                return Err(EngError::new(format!("The file of the package {} is not the one the registry lists.", what), line, file));
-            }
-        }
-        self.found.insert(address.to_string(), sha256(&data));
-        let path = cached(self.root, address);
-        std::fs::create_dir_all(dirname(&path)).map_err(|e| EngError::new(e.to_string(), line, file))?;
-        std::fs::write(&path, &data).map_err(|e| EngError::new(e.to_string(), line, file))?;
-        Ok(Some(data))
-    }
-
-    fn visit(&mut self, src: &str, place: &str, url: Option<&str>) -> Res<()> {
-        for s in crate::syntax::split_sentences(src, place)? {
-            let target = match crate::parser::use_target(&s, self.lx)? {
-                Some(t) => t,
-                None => continue,
-            };
-            if let Some(rest) = target.strip_prefix("package:") {
-                let (name, wanted) = rest.split_once('@').unwrap_or((rest, ""));
-                if self.index.is_none() {
-                    *self.index = Some(read_index()?);
-                }
-                let (version, address, digest) = choose(self.index.as_ref().unwrap(), name, wanted, s.line, &s.file)?;
-                if let Some((v, _)) = self.names.get(name) {
-                    if *v != version {
-                        return Err(EngError::new(
-                            format!("The package \"{}\" is used with versions {} and {}. Use one version.", name, v, version),
-                            s.line,
-                            &s.file,
-                        ));
-                    }
-                }
-                self.names.insert(name.to_string(), (version.clone(), address.clone()));
-                let what = format!("\"{}\" {}", name, version);
-                if let Some(data) = self.fetch_into(&address, s.line, &s.file, Some(&digest), &what)? {
-                    let path = cached(self.root, &address);
-                    self.visit(&String::from_utf8_lossy(&data), &path, Some(&address))?;
-                }
-                continue;
-            }
-            if is_address(&target) || url.is_some() {
-                let address = if is_address(&target) { target.clone() } else { joined(url.unwrap(), &target) };
-                if let Some(data) = self.fetch_into(&address, s.line, &s.file, None, "")? {
-                    let path = cached(self.root, &address);
-                    self.visit(&String::from_utf8_lossy(&data), &path, Some(&address))?;
-                }
-            } else {
-                let path = join_path(&dirname(place), &target);
-                if !self.done.insert(abspath(&path)) {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|_| EngError::new(format!("I can't find the file \"{}\".", target), s.line, &s.file))?;
-                self.visit(&text, &path, None)?;
-            }
+impl Solver<'_> {
+    fn account(&mut self, bytes: usize) -> Res<()> {
+        self.total += bytes;
+        if bytes > MAX_FILE || self.total > MAX_BYTES {
+            return Err(EngError::new(LIMIT.to_string(), 0, ""));
         }
         Ok(())
     }
+
+    fn check_source(&mut self, url: &str, line: u32, file: &str) -> Res<()> {
+        if !self.blobs.contains_key(url) {
+            if self.blobs.len() >= MAX_SOURCES {
+                return Err(EngError::new(LIMIT.to_string(), 0, ""));
+            }
+            let data = download(url).map_err(|_| EngError::new(format!("I couldn't download \"{url}\"."), line, file))?;
+            self.account(data.len())?;
+            self.blobs.insert(url.to_string(), (sha256(&data), data));
+        }
+        Ok(())
+    }
+
+    fn load(&mut self, remote: bool, place: &str, line: u32, file: &str) -> Res<Edges> {
+        let node = (remote, place.to_string());
+        if let Some(edges) = self.edges.get(&node) {
+            return Ok(edges.clone());
+        }
+        if self.edges.len() >= MAX_SOURCES {
+            return Err(EngError::new(LIMIT.to_string(), 0, ""));
+        }
+        let mut local = Vec::new();
+        let data = if remote {
+            self.check_source(place, line, file)?;
+            &self.blobs[place].1
+        } else {
+            fs::File::open(place)
+                .and_then(|source| source.take((MAX_FILE + 1) as u64).read_to_end(&mut local))
+                .map_err(|_| EngError::new(format!("I can't find the file \"{place}\"."), line, file))?;
+            self.account(local.len())?;
+            &local
+        };
+        let text = std::str::from_utf8(data).map_err(|_| EngError::new("Package source is not UTF-8.".to_string(), line, file))?;
+        let display = if remote { cached(&self.root, place) } else { place.to_string() };
+        let mut edges = Vec::new();
+        for s in crate::syntax::split_sentences(text, &display)? {
+            if let Some(target) = crate::parser::use_target(&s, self.lx)? {
+                edges.push((target, s.line, s.file));
+            }
+        }
+        self.edges.insert(node, edges.clone());
+        Ok(edges)
+    }
+
+    fn candidates(&mut self, name: &str, requirements: &Requirements) -> Res<Vec<String>> {
+        if self.index.is_none() {
+            self.index = Some(read_index()?);
+        }
+        let Some(versions) = self.index.as_ref().unwrap()[name]["versions"].as_object() else { return Ok(Vec::new()); };
+        let mut list: Vec<_> = versions.keys().filter(|v| is_version(v) && requirements.iter().all(|(w, _)| fits_version(v, w))).cloned().collect();
+        list.sort_by(|a, b| (version_key(b), b).cmp(&(version_key(a), a)));
+        Ok(list)
+    }
+
+    fn selection(&mut self, chosen: &mut BTreeMap<String, String>) -> Res<std::result::Result<(BTreeSet<String>, Names), String>> {
+        self.steps += 1;
+        if self.steps > MAX_STEPS || chosen.len() > MAX_CHOICES {
+            return Err(EngError::new(LIMIT.to_string(), 0, ""));
+        }
+        let mut needs: BTreeMap<String, Requirements> = BTreeMap::new();
+        let mut found = Names::new();
+        let mut seen = HashSet::from([(false, self.main.clone())]);
+        let mut queue = VecDeque::from([(self.main.clone(), false, basename(&self.main).to_string(), 0, String::new())]);
+        while let Some((place, remote, chain, line, file)) = queue.pop_front() {
+            for (target, line, file) in self.load(remote, &place, line, &file)? {
+                let (next_place, next_remote, there) = if let Some(rest) = target.strip_prefix("package:") {
+                    let (name, wanted) = rest.split_once('@').unwrap_or((rest, ""));
+                    let there = format!("{chain} -> {name}@{}", if wanted.is_empty() { "*" } else { wanted });
+                    needs.entry(name.to_string()).or_default().insert((wanted.to_string(), there.clone()));
+                    let Some(version) = chosen.get(name) else { continue; };
+                    let row = &self.index.as_ref().unwrap()[name]["versions"][version];
+                    if !row.is_object() {
+                        return Err(EngError::new(format!("The registry entry for package \"{name}\" {version} is invalid."), line, &file));
+                    }
+                    let address = row["url"].as_str().unwrap_or("").to_string();
+                    if !is_address(&address) {
+                        return Err(EngError::new(format!("The registry entry for package \"{name}\" {version} has an invalid address."), line, &file));
+                    }
+                    let expected = row["sha256"].as_str().unwrap_or("").to_string();
+                    check_address(&address, line, &file)?;
+                    self.check_source(&address, line, &file)?;
+                    if self.blobs[&address].0 != expected {
+                        return Err(EngError::new(format!("The file of the package \"{name}\" {version} is not the one the registry lists."), line, &file));
+                    }
+                    found.insert(name.to_string(), (version.clone(), address.clone()));
+                    (address, true, there)
+                } else if is_address(&target) || remote {
+                    let address = if is_address(&target) { target.clone() } else { joined(&place, &target) };
+                    check_address(&address, line, &file)?;
+                    (address, true, format!("{chain} -> {target}"))
+                } else {
+                    (abspath(&join_path(&dirname(&place), &target)), false, format!("{chain} -> {target}"))
+                };
+                if seen.insert((next_remote, next_place.clone())) {
+                    queue.push_back((next_place, next_remote, there, line, file));
+                }
+            }
+        }
+        let mut pending = None;
+        for (name, wanted) in &needs {
+            let candidates = self.candidates(name, wanted)?;
+            if candidates.is_empty() || chosen.get(name).is_some_and(|v| !candidates.contains(v)) {
+                let chains: BTreeSet<_> = wanted.iter().map(|(_, origin)| format!("  {origin}")).collect();
+                let prefixes: BTreeSet<_> = wanted.iter().map(|(prefix, _)| prefix).collect();
+                let header = if candidates.is_empty() && prefixes.len() == 1 {
+                    let prefix = prefixes.first().unwrap();
+                    let what = if prefix.is_empty() { format!("package \"{name}\"") } else {
+                        format!("version \"{prefix}\" of the package \"{name}\"")
+                    };
+                    format!("The registry has no {what}.")
+                } else {
+                    format!("The package \"{name}\" has no version that satisfies all requirements:")
+                };
+                return Ok(Err(format!("{header}\n{}", chains.into_iter().collect::<Vec<_>>().join("\n"))));
+            }
+            if pending.is_none() && !chosen.contains_key(name) {
+                pending = Some((name, candidates));
+            }
+        }
+        if let Some((name, candidates)) = pending {
+            let mut first = None;
+            for version in candidates {
+                chosen.insert(name.clone(), version);
+                let result = self.selection(chosen)?;
+                chosen.remove(name);
+                match result {
+                    Ok(solution) => return Ok(Ok(solution)),
+                    Err(reason) if first.is_none() => first = Some(reason),
+                    Err(_) => {}
+                }
+            }
+            return Ok(Err(first.expect("a candidate was tried")));
+        }
+        Ok(Ok((seen.into_iter().filter_map(|(remote, url)| remote.then_some(url)).collect(), found)))
+    }
+}
+
+fn install(root: &str, urls: &BTreeSet<String>, files: &Files, names: &Names) -> Res<()> {
+    let root = Path::new(root);
+    let stage = (0..64).find_map(|n| {
+        let path = root.join(format!(".plain-get-{}-{n}", std::process::id()));
+        fs::create_dir(&path).ok().map(|_| path)
+    }).ok_or_else(|| EngError::new("Could not stage package installation.".to_string(), 0, ""))?;
+    let cache = root.join(FOLDER);
+    let pending = stage.join("cache");
+    let previous = stage.join("previous");
+    let mut old = false;
+    let mut installed = false;
+    let result = (|| -> std::io::Result<()> {
+        for url in urls {
+            let path = cached("", url);
+            let relative = Path::new(&path).strip_prefix(FOLDER).map_err(std::io::Error::other)?;
+            if relative.as_os_str().is_empty() || !relative.components().all(|part| matches!(part, Component::Normal(_))) {
+                return Err(std::io::Error::other("Unsafe package cache location."));
+            }
+            let target = pending.join(relative);
+            fs::create_dir_all(target.parent().unwrap())?;
+            let mut handle = fs::OpenOptions::new().write(true).create_new(true).open(target)?;
+            std::io::Write::write_all(&mut handle, &files[url].1)?;
+        }
+        let lock = stage.join(LOCK);
+        let digests = urls.iter().map(|url| (url.clone(), files[url].0.clone())).collect();
+        fs::write(&lock, lock_text(&digests, names))?;
+        if !urls.is_empty() {
+            match fs::symlink_metadata(&cache) {
+                Ok(_) => {
+                    fs::rename(&cache, &previous)?;
+                    old = true;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            fs::rename(&pending, &cache)?;
+            installed = true;
+        }
+        fs::rename(lock, root.join(LOCK))
+    })();
+    if let Err(error) = result {
+        if (installed && fs::rename(&cache, &pending).is_err()) || (old && fs::rename(&previous, &cache).is_err()) {
+            return Err(EngError::new(format!("Could not restore the previous package cache; stage retained at {}.", stage.display()), 0, ""));
+        }
+        let _ = fs::remove_dir_all(stage);
+        return Err(EngError::new(format!("Could not install packages: {error}."), 0, ""));
+    }
+    let _ = fs::remove_dir_all(stage);
+    Ok(())
+}
+
+/// Resolve and verify the reachable graph before publishing it.
+pub fn get(main: &str, lx: &crate::syntax::Lexicon) -> Res<usize> {
+    let mut solver = Solver { main: abspath(main), root: dirname(&abspath(main)), lx, index: None,
+        blobs: Files::new(), edges: HashMap::new(), total: 0, steps: 0 };
+    let (files, names) = solver.selection(&mut BTreeMap::new())?.map_err(|why| EngError::new(why, 0, ""))?;
+    install(&solver.root, &files, &solver.blobs, &names)?;
+    Ok(files.len())
 }

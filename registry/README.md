@@ -21,7 +21,12 @@ say the median of (3, 1 and 2).
 if "ana@example.com" is an email, say "an email".
 ```
 
-Run `plain get program.eng` once: it downloads the packages, checks their SHA-256 and writes `plain.lock`.
+Run `plain get program.eng` once: it resolves all reachable version prefixes,
+checks registry SHA-256 digests and writes the chosen graph to `plain.lock`.
+A package required at `1` and `1.2` uses one compatible version; conflicting
+requirements report their import chains and leave the existing installation
+alone. To reproduce an existing lock in a missing cache, use `plain get --locked`
+on GNU/Linux.
 `plain search WORD` finds packages.
 
 ## Stats 1.1.0

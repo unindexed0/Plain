@@ -875,3 +875,7 @@ and run the exact version-page snippet through the loopback install check.
 To test verified registry ownership, use `tools/registry_owners.py` with a disposable loopback database.
 An invited verified publisher must accept before publishing, and revocation blocks subsequent releases.
 Reserve and assign existing names through the local operator instead of claiming them.
+
+Package versions are solved across the reachable import graph before installing.
+Test compatible prefixes, both conflict chains, rejected candidates and unchanged
+lock and cache on failure with a loopback registry; compare both CLI lock files.
