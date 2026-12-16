@@ -1777,6 +1777,18 @@ def app_piece(kind, parts, csrf="", nonce="", visitor_zone=False):
         if visitor_zone:
             out += '<span id="plain-zone-needed" hidden></span>'
         return out + f"<script{nonce_attr}>{APP_JS}</script></body></html>"
+    if kind.startswith("list "):
+        suffix = kind[5:]
+        markup = app_piece("table " + suffix, parts, csrf, nonce, visitor_zone)
+        if suffix == "start":
+            return (markup.replace('data-table>', 'data-table data-record-list>')
+                    .replace('Search the table', 'Search the list')
+                    .replace('<table><thead><tr>', '<div class="list-heads">')
+                    .replace('<th scope="col">', '<span>').replace('</th>', '</span>')
+                    .replace('</tr></thead><tbody>', '</div><ul aria-label="Records">'))
+        if suffix == "end":
+            return markup.replace('</tbody></table>', '</ul>')
+        return markup.replace('<tr', '<li', 1).replace('</tr>', '</li>').replace('<td', '<span').replace('</td>', '</span>')
     if kind == "table start":
         return ('<div class="table" data-table><input type="search" class="search" placeholder="Search" '
                 'aria-label="Search the table" hidden><div class="scroll"><table><thead><tr>'

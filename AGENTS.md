@@ -798,3 +798,5 @@ Do not add unrelated popups or structural changes if a tap is meant to update ju
 Reduced-motion users get the final badge without its fade. For presence transitions, use one
 optional flat badge directly in the screen form, without simultaneously changing other content.
 Interactive or general structural replacements keep the ordinary screen path.
+
+For a sortable record list use `show a roster of their shards with the columns name and zone, opening the "Shard" screen.` See [windowed tables and rosters](WINDOW-TABLES.md); arbitrary card loops are unchanged.

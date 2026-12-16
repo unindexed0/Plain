@@ -80,7 +80,7 @@ def nearest_color(words):
 
 # The parts a screen can show: "show a ..." followed by one of these words.
 PIECES = ("heading", "title", "card", "progress", "stat", "picture", "link", "button", "box", "choice", "popup",
-          "table")
+          "table", "roster")
 ICON_PIECES = ("heading", "title", "card", "stat", "link", "button")     # the parts that can have an icon
 PIECE_LIST = ("heading, title, card, table, progress ring, stat, picture, link, button, text box, number box, "
               "decimal box, password box, choice and popup; any other text is shown with show or say")
@@ -579,7 +579,7 @@ def accent_css(app):
     return f':root{{{";".join(shades)}}}' if shades else ""
 
 
-def table_piece(p, rest, show):
+def table_piece(p, rest, show, layout="table"):
     """show a table of their shards with the columns name, zone and iops as "IOPS"."""
     from .parser import Tok, is_word, split_top
     from .core import Field
@@ -628,8 +628,8 @@ def table_piece(p, rest, show):
             cells.append(Concat([p.one_expr(col[:j] + [Tok("WORD", "of", "of"), row_tok] + col[j:],
                                             "a column of the table")]))
     if opens is not None:
-        return show("table", row, items, ListLit(heads), ListLit(cells), Builtin("app_href", [Text(opens), row]))
-    return show("table", row, items, ListLit(heads), ListLit(cells))
+        return show(layout, row, items, ListLit(heads), ListLit(cells), Builtin("app_href", [Text(opens), row]))
+    return show(layout, row, items, ListLit(heads), ListLit(cells))
 
 
 def chart_piece(p, kind, rest):
@@ -893,8 +893,8 @@ def app_piece(p, toks):
         if href is not None:
             return show("link card", href, Text(kinds + ("|" + sign if sign else "")), *lines)
         return show("card", Text(kinds + ("|" + sign if sign else "")), *lines)
-    if w == "table":
-        return table_piece(p, rest, show)
+    if w in ("table", "roster"):
+        return table_piece(p, rest, show, "list" if w == "roster" else w)
     if w == "progress":
         bad = 'Write it like: show a progress ring of burned out of their goal with the label "kcal".'
         if not rest or not is_word(rest[0], "ring") or len(rest) < 2 or not is_word(rest[1], "of"):
@@ -1462,13 +1462,14 @@ def lower(root, p):
                     out.append(at(Reply([Builtin("app_piece", [Text(kind), args[0]])]), s))
                     out.append(at(Reply([piece("chart end", [])]), s))
                     continue
-                if kind == "table":
+                if kind in ("table", "list"):
+                    prefix = "table" if kind == "table" else "list"
                     row, items, heads, cells = args[:4]
-                    line = piece("table row", cells.items) if len(args) == 4 else \
-                        piece("table link row", [resolve(args[4], s)] + cells.items)     # each row opens its screen
-                    out.append(at(Reply([piece("table start", heads.items)]), s))
+                    line = piece(prefix + " row", cells.items) if len(args) == 4 else \
+                        piece(prefix + " link row", [resolve(args[4], s)] + cells.items)     # each row opens its screen
+                    out.append(at(Reply([piece(prefix + " start", heads.items)]), s))
                     out.append(at(ForEach(row, items, [at(Reply([line]), s)]), s))
-                    out.append(at(Reply([piece("table end", [])]), s))
+                    out.append(at(Reply([piece(prefix + " end", [])]), s))
                     continue
                 if kind == "button":
                     label = args[0].value

@@ -902,6 +902,14 @@ class Interpreter:
             if a == "page start":
                 self.is_app = True                    # then /events is answered (live pages)
             nonce = self.ctx.get("nonce", "")
+            if a in ("table start", "list start"):
+                self.ctx["table_first"] = len(self.ctx["reply"]) + 1
+            if a in ("table end", "list end"):
+                lines = self.ctx["reply"]
+                first = self.ctx["table_first"]
+                if len(lines) - first > 100:
+                    lines[first] = "<noscript data-plain-records>" + lines[first]
+                    lines[-1] += "\n</noscript>"
             return app_piece(a, args[1], self.csrf() if nonce else "", nonce, "visitor_zone" in self.ctx)
         if n == "serve_files":
             self.files_dir = a

@@ -444,3 +444,21 @@ body.sharp { --radius-s: 4px; --radius-m: 6px; --radius-l: 8px }
   *, *::before, *::after { transition-duration: 1ms !important }
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important }
 }
+
+.table .windowed { max-height: min(60vh, 640px); overflow-anchor: none }
+.table .windowed th { z-index: 1 }
+.table .windowed tbody tr[aria-rowindex] { height: 52px }
+.table .windowed tbody td { padding-block: 0 }
+.table .windowed tbody tr[aria-hidden] td { border: 0; padding: 0; line-height: 0 }
+.table .windowed tbody tr[aria-selected=true] td { background: var(--soft); box-shadow: inset 0 -3px var(--accent) }
+
+[data-record-list] ul { margin: 0; padding: 0; list-style: none }
+[data-record-list] li:not([aria-hidden]), .list-heads { display: flex; align-items: center; gap: var(--space-4); padding-inline: var(--space-4); min-width: max-content }
+[data-record-list] li:not([aria-hidden]) { min-height: 52px; box-shadow: inset 0 -1px var(--line) }
+[data-record-list] li[data-selected=true] { background: var(--soft); box-shadow: inset 0 -3px var(--accent) }
+[data-record-list] .list-heads { position: sticky; top: 0; z-index: 1; background: var(--soft); min-height: 40px }
+[data-record-list] .list-heads button { font: inherit }
+[data-record-list] [data-sort=ascending] button::after { content: " \2191" }
+[data-record-list] [data-sort=descending] button::after { content: " \2193" }
+[data-record-list] li.opens-row { position: relative }
+[data-record-list] li:has(.row-link:focus-visible) { box-shadow: inset 3px 0 var(--accent) }

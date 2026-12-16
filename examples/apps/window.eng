@@ -1,0 +1,11 @@
+the app is called "Window".
+a shard has a code and iops (number).
+when someone opens the app
+  for every n from 1 to 10000, add a new shard with code ("s-" and then n) and iops n to their shards.
+that's all.
+on the "Shards" screen
+  show a table of their shards with the columns code and iops, opening the "Shard" screen.
+that's all.
+on the "Shard" screen for a shard in their shards by its code
+  show a heading the code of the shard.
+that's all.

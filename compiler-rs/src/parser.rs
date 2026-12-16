@@ -5261,7 +5261,7 @@ const RULE_HELP: &str = "A box can check: required, like \"a pattern\", from 1 t
 /// The parts that can have an icon.
 const ICON_PIECES: [&str; 6] = ["heading", "title", "card", "stat", "link", "button"];
 
-const PIECES: [&str; 12] = ["heading", "title", "card", "progress", "stat", "picture", "link", "button", "box", "choice", "popup", "table"];
+const PIECES: [&str; 13] = ["heading", "title", "card", "progress", "stat", "picture", "link", "button", "box", "choice", "popup", "table", "roster"];
 const TEXT_BOXES: [&str; 2] = ["text box", "password box"];
 const PIECE_LIST: &str = "heading, title, card, table, progress ring, stat, picture, link, button, text box, number box, decimal box, password box, choice and popup; any other text is shown with show or say";
 
@@ -6504,7 +6504,7 @@ impl<'a> Parser<'a> {
         Ok(builtin("app_href", vec![text(&toks[0].value), thing]))
     }
 
-    fn table_piece(&mut self, rest: &[Tok]) -> Res<S> {
+    fn table_piece(&mut self, rest: &[Tok], layout: &str) -> Res<S> {
         let bad = "Write it like: show a table of their shards with the columns name, zone and iops as \"IOPS\".";
         if rest.is_empty() || !rest[0].is_word(&["of"]) {
             return self.err(bad);
@@ -6579,7 +6579,7 @@ impl<'a> Parser<'a> {
                 cells.push(ex(Ex::Concat(vec![e])));
             }
         }
-        let mut args = vec![text("table"), row.clone(), items, ex(Ex::ListLit(heads)), ex(Ex::ListLit(cells))];
+        let mut args = vec![text(layout), row.clone(), items, ex(Ex::ListLit(heads)), ex(Ex::ListLit(cells))];
         if let Some(opens) = opens {
             args.push(builtin("app_href", vec![text(&opens), row]));
         }
@@ -6681,7 +6681,8 @@ impl<'a> Parser<'a> {
                 let label = if lab < b.len() { self.text_of(&b[lab + 2..], "the label")? } else { ex(Ex::Concat(vec![text("")])) };
                 Ok(show(self, "ring", vec![value, total, label]))
             }
-            "table" => self.table_piece(rest),
+            "table" => self.table_piece(rest, "table"),
+            "roster" => self.table_piece(rest, "list"),
             "stat" => {
                 let cut = rest.iter().position(|t| t.is_word(&["with"]));
                 let Some(cut) = cut.filter(|&c| c > 0) else {
@@ -7348,26 +7349,27 @@ impl<'a> Parser<'a> {
                             out.push(at(St::Reply { parts: vec![piece("chart end", vec![])], buttons: vec![] }, &s));
                             continue;
                         }
-                        if kind == "table" {
+                        if kind == "table" || kind == "list" {
+                            let prefix = if kind == "table" { "table" } else { "list" };
                             let list_of = |e: &E| match &e.k {
                                 Ex::ListLit(xs) => xs.clone(),
                                 _ => vec![],
                             };
                             let line = if args.len() == 4 {
-                                piece("table row", list_of(&args[3]))
+                                piece(&format!("{prefix} row"), list_of(&args[3]))
                             } else {
                                 // each row opens its screen
                                 let mut cells = vec![resolve(p, ctx, &args[4], &s)?];
                                 cells.extend(list_of(&args[3]));
-                                piece("table link row", cells)
+                                piece(&format!("{prefix} link row"), cells)
                             };
-                            out.push(at(St::Reply { parts: vec![piece("table start", list_of(&args[2]))], buttons: vec![] }, &s));
+                            out.push(at(St::Reply { parts: vec![piece(&format!("{prefix} start"), list_of(&args[2]))], buttons: vec![] }, &s));
                             let row = at(St::Reply { parts: vec![line], buttons: vec![] }, &s);
                             out.push(at(
                                 St::ForEach { var: args[0].clone(), items: args[1].clone(), body: body(vec![row]), kind: RefCell::new(String::new()) },
                                 &s,
                             ));
-                            out.push(at(St::Reply { parts: vec![piece("table end", vec![])], buttons: vec![] }, &s));
+                            out.push(at(St::Reply { parts: vec![piece(&format!("{prefix} end"), vec![])], buttons: vec![] }, &s));
                             continue;
                         }
                         let parts: Vec<E> = if kind == "button" {

@@ -22,8 +22,106 @@
   var start = function () {
   // Tables: a click on a column's title sorts by it (again: the other way); a search box when there are more than 5 rows.
   document.querySelectorAll("[data-table]").forEach(function (box) {
-    var table = box.querySelector("table"), body = table.tBodies[0], rows = [].slice.call(body.rows);
-    var heads = [].slice.call(table.tHead.rows[0].cells), by = -1, dir = 1;
+    var table = box.querySelector("table"), list = !table;
+    var body = list ? box.querySelector("ul") : table.tBodies[0];
+    var rows = [].slice.call(list ? body.children : body.rows);
+    if (list) rows.forEach(function (row) { row.cells = row.children; });
+    var heads = [].slice.call((list ? box.querySelector(".list-heads").children : table.tHead.rows[0].cells)), by = -1, dir = 1;
+    var data = box.querySelector('script[type="application/x-plain-rows"],noscript[data-plain-records]');
+    var refresh;
+    if (data) {
+      // Only server-rendered table cells occur in the inert block. Keep their HTML
+      // as strings, not detached DOM nodes. Keys live for this screen snapshot.
+      var decode = function (s) {
+        return s.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+          .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+      };
+      rows = data.textContent.trim().split(/\s*(?=<(?:tr|li)[ >])/).map(function (html, index) {
+        var cells = [], key = html.match(/class="row-link" href="([^"]*)"/);
+        html.replace(list ? /<span( class="num")?>([\s\S]*?)<\/span>/g : /<td( class="num")?>([\s\S]*?)<\/td>/g, function (_, num, content) {
+          cells.push({className: num ? "num" : "", textContent: decode(content)});
+        });
+        return {key: key ? key[1] : String(index), html: html, cells: cells, textContent: decode(html)};
+      });
+      data.remove();
+      var pane = body.parentNode;
+      if (!list) pane = table.parentNode;
+      var visible = rows, selected = null, height = 52;
+      pane.classList.add("windowed");
+      pane.tabIndex = 0;
+      pane.setAttribute("aria-label", (list ? "List" : "Table") + ". Use arrow keys to select an item.");
+      var pad = function () {
+        var tr = list ? body.appendChild(document.createElement("li")) : body.insertRow();
+        tr.setAttribute("aria-hidden", "true");
+        if (!list) tr.insertCell().colSpan = heads.length;
+        return tr;
+      };
+      var before = pad(), after = pad(), mounted = new Map();
+      var paint = function () {
+        var first = Math.max(0, Math.floor(pane.scrollTop / height) - 4);
+        var end = Math.min(visible.length, Math.ceil((pane.scrollTop + pane.clientHeight) / height) + 4);
+        var wanted = new Set(visible.slice(first, end));
+        mounted.forEach(function (node, row) {
+          if (!wanted.has(row)) {
+            if (node.contains(document.activeElement)) pane.focus({preventScroll:true});
+            node.remove();
+            mounted.delete(row);
+          }
+        });
+        (list ? before : before.cells[0]).style.height = first * height + "px";
+        (list ? after : after.cells[0]).style.height = (visible.length - end) * height + "px";
+        var next = after;
+        for (var j = end - 1; j >= first; j--) {
+          var row = visible[j], node = mounted.get(row);
+          if (!node) {
+            next.insertAdjacentHTML("beforebegin", row.html);
+            node = next.previousElementSibling;
+            mounted.set(row, node);
+          } else if (node.nextElementSibling !== next) body.insertBefore(node, next);
+          if (list) {
+            node.setAttribute("aria-posinset", j + 1);
+            node.setAttribute("aria-setsize", visible.length);
+            node.dataset.selected = row.key === selected;
+          } else {
+            node.setAttribute("aria-rowindex", j + 2);
+            node.setAttribute("aria-selected", row.key === selected);
+          }
+          next = node;
+        }
+      };
+      var reveal = function (index) {
+        pane.scrollTop = Math.max(0, index * height - pane.clientHeight / 2);
+        paint();
+      };
+      refresh = function () {
+        visible = rows.filter(function (r) { return !r.hidden; });
+        if (!list) table.setAttribute("aria-rowcount", visible.length + 1);
+        paint();
+        reveal(visible.findIndex(function (r) { return r.key === selected; }));
+      };
+      var select = function (e) {
+        var tr = e.target.closest(list ? "li[aria-posinset]" : "tr[aria-rowindex]");
+        if (!tr) return;
+        selected = visible[(list ? Number(tr.getAttribute("aria-posinset")) - 1 : Number(tr.getAttribute("aria-rowindex")) - 2)].key;
+        paint();
+      };
+      body.addEventListener("click", select);
+      body.addEventListener("focusin", select);
+      pane.addEventListener("keydown", function (e) {
+        if (e.target !== pane && !body.contains(e.target)) return;
+        if (!visible.length || e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+        e.preventDefault();
+        var old = visible.findIndex(function (r) { return r.key === selected; });
+        var index = Math.max(0, Math.min(visible.length - 1, old + (e.key === "ArrowDown" ? 1 : -1)));
+        selected = visible[index].key;
+        reveal(index);
+        var link = mounted.get(visible[index]).querySelector("a");
+        if (link) link.focus({preventScroll:true});
+      });
+      pane.addEventListener("scroll", paint);
+      new ResizeObserver(paint).observe(pane);
+      refresh();
+    }
     var value = function (row, i) {
       var cell = row.cells[i];
       return cell.className == "num" ? parseFloat(cell.textContent.replace(/,/g, "")) : cell.textContent.toLowerCase();
@@ -33,14 +131,15 @@
       th.querySelector("button").addEventListener("click", function () {
         dir = by == i ? -dir : 1;
         by = i;
-        heads.forEach(function (h) { h.removeAttribute("aria-sort"); });
-        th.setAttribute("aria-sort", dir == 1 ? "ascending" : "descending");
+        heads.forEach(function (h) { h.removeAttribute(list ? "data-sort" : "aria-sort"); });
+        th.setAttribute(list ? "data-sort" : "aria-sort", dir == 1 ? "ascending" : "descending");
         rows.sort(function (a, b) {
           var x = value(a, i), y = value(b, i);
           if (typeof x != typeof y) return typeof x == "number" ? -dir : dir;
           return (x < y ? -1 : x > y ? 1 : 0) * dir;
         });
-        rows.forEach(function (r) { body.appendChild(r); });
+        if (refresh) refresh();
+        else rows.forEach(function (r) { body.appendChild(r); });
       });
     });
     var search = box.querySelector(".search"), none = box.querySelector(".none");
@@ -54,6 +153,7 @@
           if (!r.hidden) shown++;
         });
         none.hidden = shown > 0;
+        if (refresh) refresh();
       });
     }
   });
@@ -326,6 +426,10 @@
     return true;
   };
   var show = function (html, url, how, focus) {
+    // DOMParser disables scripting. Keep authored table and roster fallback rows inert on soft navigation too.
+    html = html.replace(/<noscript data-plain-records>([\s\S]*?)<\/noscript>/g, function (_, rows) {
+      return '<script type="application/x-plain-rows">' + rows + '</' + 'script>';
+    });
     var page = new DOMParser().parseFromString(html, "text/html"), main = page.querySelector("main");
     if (!main || !page.querySelector("main > form")) return false;
     var same = url.split("#")[0] == location.href.split("#")[0];
