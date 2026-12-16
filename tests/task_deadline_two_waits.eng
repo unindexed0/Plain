@@ -1,0 +1,9 @@
+to find delayed of a number
+  wait 60 milliseconds.
+  wait 60 milliseconds.
+  give back the number.
+that's all.
+set seed to 42.
+set task to delayed of seed, in the background.
+try to say the result of task, and if that fails, say the error kind.
+try to say the result of task, and if that fails, say the error kind.

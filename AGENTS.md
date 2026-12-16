@@ -387,6 +387,8 @@ request is safe. The eager interpreter has no queue. Keep cancellation outside r
 
 The separate [nested timer cancellation preview](NESTED-CANCEL-PREVIEW.md) is opt-in and native-only. Select propagation explicitly only for the supported private timer child; do not assume ordinary background work can interrupt a running call.
 
+The opt-in [task deadline preview](TASK-DEADLINE-PREVIEW.md) charges queue time and both literal waits against one deadline. It reports timeout distinctly from cancelled and does not interrupt arbitrary blocking code.
+
 ## Files, JSON, the network
 
 ```plain

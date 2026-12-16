@@ -257,6 +257,9 @@ fn main() {
         println!("got {} package{}; wrote plain.lock", n, if n == 1 { "" } else { "s" });
         exit(0);
     }
+    if matches!(cmd, "ir" | "build") && channel_preview::enabled() && std::env::var_os("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS").is_some() {
+        report(EngError::new("Task deadline and channel previews cannot be combined.",0,path));
+    }
     if channel_preview::enabled() {
         if let Ok(src) = std::fs::read_to_string(path) {
             if src.lines().next() == Some(channel_preview::MARKER) {

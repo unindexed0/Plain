@@ -213,6 +213,9 @@ def main(argv):
             return 1
         print(f"got {n} package{'' if n == 1 else 's'}; wrote plain.lock")
         return 0
+    if cmd in ("ir","build") and os.environ.get("PLAIN_EXPERIMENTAL_CHANNELS") == "1" and "PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS" in os.environ:
+        print(EngError("Task deadline and channel previews cannot be combined.",0,path).report(os.path.basename(path)),file=sys.stderr)
+        return 1
     if os.environ.get("PLAIN_EXPERIMENTAL_CHANNELS") == "1" and os.path.isfile(path):
         from plainc.channel_preview import cli, MARKER
         try:

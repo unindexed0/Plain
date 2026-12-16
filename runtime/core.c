@@ -946,6 +946,11 @@ typedef struct BgJob {
     int nested_cancel_requested;
     int is_nested_timer;
 #endif
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+    struct timespec deadline;
+    int64_t budget_first, budget_second;
+    int budget_phase, budget_error;
+#endif
     JobFn fn, before_wait;
     int64_t wait_ms;
     struct timespec wake_at;
@@ -1088,6 +1093,9 @@ static int pool_withdraw_pending(BgJob *j) {
 }
 
 #if PL_TIMER_CLOCK
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+static int budget_expire_queued(BgJob *j);
+#endif
 static void resume_due(void);
 
 static int timer_unlink_locked(BgJob *j) {
@@ -1105,7 +1113,12 @@ static int timer_unlink_locked(BgJob *j) {
 /* A reserved timer slot may still be evaluating its argument. Only
  * the parked list confers ownership to a canceller, under pool_mu. */
 static int timer_withdraw_pending(BgJob *j) {
-    if (pool_stopping || j->done || !j->before_wait || !timers) return 0;
+    if (pool_stopping || j->done || !timers) return 0;
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+    if (!j->before_wait && j->budget_phase < 2) return 0;
+#else
+    if (!j->before_wait) return 0;
+#endif
     /* An already elapsed wait succeeds, even if no worker published it yet. */
     resume_due();
     if (j->done) return 0;
@@ -1157,6 +1170,12 @@ void pl_job_cancel(void *job, const char *what) {
         return;
     }
 #endif
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+    if (budget_expire_queued(j)) {
+        pthread_mutex_unlock(&pool_mu);
+        return;
+    }
+#endif
     int withdrawn = pool_withdraw_pending(j);
 #if PL_TIMER_CLOCK
     if (!withdrawn) withdrawn = timer_withdraw_pending(j);
@@ -1166,6 +1185,9 @@ void pl_job_cancel(void *job, const char *what) {
         if (j->fn == scalar_resume) scalar_untrack(j);
 #endif
         j->env = NULL;
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+        j->budget_phase=0;
+#endif
         j->cancelled = j->done = 1;
         pthread_cond_broadcast(pool_done);
     }
@@ -1191,17 +1213,89 @@ static int monotonic_now(struct timespec *now) {
 #endif
 }
 
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+enum BudgetPhase { BUDGET_NONE, BUDGET_QUEUED, BUDGET_FIRST, BUDGET_SECOND };
+enum BudgetError { BUDGET_OK, BUDGET_TIMEOUT, BUDGET_CLOCK, BUDGET_FULL };
+static int budget_now(struct timespec *out) { return monotonic_now(out); }
+
+static int budget_add(struct timespec start, int64_t ms, struct timespec *out) {
+    if (ms <= 0 || ms > 60000 || start.tv_nsec < 0 || start.tv_nsec >= 1000000000) return 0;
+    long ns = start.tv_nsec + (long)(ms % 1000) * 1000000;
+    time_t add = (time_t)(ms / 1000 + ns / 1000000000);
+    if (__builtin_add_overflow(start.tv_sec, add, &out->tv_sec)) return 0;
+    out->tv_nsec = ns % 1000000000;
+    return 1;
+}
+
+/* All phase, queue and terminal changes share pool_mu. Never invoke user code. */
+static void budget_finish(BgJob *j, enum BudgetError error) {
+    j->budget_phase = BUDGET_NONE;
+    j->budget_error = error;
+    j->env = NULL;
+    j->done = 1;
+    pthread_cond_broadcast(pool_done);
+}
+
+static void budget_insert(BgJob *j) {
+    BgJob **slot=&timers;
+    while (*slot && !earlier(j->wake_at, (*slot)->wake_at)) slot=&(*slot)->next;
+    j->next=*slot;
+    *slot=j;
+    timer_count++;
+    if (slot==&timers) {
+        pthread_cond_broadcast(pool_done);
+        pthread_cond_broadcast(pool_work);
+    }
+}
+
+static void budget_schedule(BgJob *j, struct timespec now, int phase) {
+    struct timespec operation_end;
+    if (!earlier(now,j->deadline)) { budget_finish(j,BUDGET_TIMEOUT); return; }
+    if (!budget_add(now,phase==BUDGET_FIRST ? j->budget_first : j->budget_second,&operation_end)) {
+        budget_finish(j,BUDGET_CLOCK);
+        return;
+    }
+    j->budget_phase=phase;
+    j->wake_at=earlier(operation_end,j->deadline) ? operation_end : j->deadline;
+    budget_insert(j);
+}
+
+static int budget_expire_queued(BgJob *j) {
+    if (j->budget_phase!=BUDGET_QUEUED || !j->queued) return 0;
+    struct timespec now;
+    int ok=budget_now(&now);
+    if (ok && earlier(now,j->deadline)) return 0;
+    pool_unlink(j);
+    budget_finish(j,ok ? BUDGET_TIMEOUT : BUDGET_CLOCK);
+    return 1;
+}
+#endif
+
 /* Publish a previously evaluated integer while holding pool_mu.
  * No user code runs here. */
 static void resume_due(void) {
     struct timespec now;
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+    if (!timers || !budget_now(&now) || earlier(now, timers->wake_at)) return;
+#else
     if (!timers || !monotonic_now(&now) || earlier(now, timers->wake_at)) return;
+#endif
     do {
         BgJob *j = timers;
-        j->done = 1;
         timers = j->next;
         j->next = NULL;
         timer_count--;
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+        if (j->budget_phase==BUDGET_FIRST) {
+            budget_schedule(j,now,BUDGET_SECOND);
+            continue;
+        }
+        if (j->budget_phase==BUDGET_SECOND) {
+            budget_finish(j,earlier(j->wake_at,j->deadline) ? BUDGET_OK : BUDGET_TIMEOUT);
+            continue;
+        }
+#endif
+        j->done = 1;
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
         if (j->owner) scalar_child_terminal(j);
 #endif
@@ -1256,6 +1350,17 @@ static void *pool_worker(void *unused) {
         }
         BgJob *j = pool_head;
         pool_unlink(j);
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+        if (j->budget_phase==BUDGET_QUEUED) {
+            struct timespec now;
+            if (!budget_now(&now)) budget_finish(j,BUDGET_CLOCK);
+            else if (!earlier(now,j->deadline)) budget_finish(j,BUDGET_TIMEOUT);
+            else if (timer_count==TIMER_LIMIT || pool_work!=&timer_work) budget_finish(j,BUDGET_FULL);
+            else budget_schedule(j,now,BUDGET_FIRST);
+            pthread_mutex_unlock(&pool_mu);
+            continue;
+        }
+#endif
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
         if (j->fn == scalar_resume) scalar_untrack(j);
 #ifdef PLAIN_PRIVATE_CHANNEL_STEPS
@@ -1357,12 +1462,27 @@ static void pool_stop(void) {
         timers = j->next;
         j->next = NULL;
         timer_count--;
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+        if (j->budget_phase>=BUDGET_FIRST) {
+            j->cancelled=1;
+            budget_finish(j,BUDGET_OK);
+        }
+#endif
 #ifdef PLAIN_PRIVATE_SCALAR_STEPS
         if (j->is_nested_timer) {
             assert(!j->owner);
             j->cancelled = j->done = 1;
         }
 #endif
+    }
+#endif
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+    for (BgJob *j=pool_head,*next; j; j=next) {
+        next=j->next;
+        if (j->budget_phase!=BUDGET_QUEUED) continue;
+        pool_unlink(j);
+        j->cancelled=1;
+        budget_finish(j,BUDGET_OK);
     }
 #endif
     pool_head = pool_tail = NULL;
@@ -1450,6 +1570,38 @@ static void *nested_admit(JobFn fn, void *env, JobFn before_wait, int64_t ms, en
     j->done = 1;  /* not shared until this function returns */
     return j;
 }
+
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+/* The compiler admits only two sequential literal waits returning the capture. */
+void *pl_job_start_budget(int64_t value, int64_t first, int64_t second, int64_t ms) {
+    struct timespec now, deadline;
+    if (pl_debug_depth || in_background || first<=0 || first>60000 || second<=0 || second>60000)
+        pl_fail_kind("function","Unsupported deadline task.");
+    if (!budget_now(&now) || !budget_add(now,ms,&deadline))
+        pl_fail_kind("clock","The task deadline clock is unavailable.");
+    BgJob *j=GC_MALLOC(sizeof *j);
+    j->deadline=deadline;
+    j->value=value;
+    j->budget_phase=BUDGET_QUEUED;
+    j->budget_first=first;
+    j->budget_second=second;
+    pthread_once(&pool_once,pool_start);
+    pthread_mutex_lock(&pool_mu);
+    if (!pool_size || pool_stopping || pool_work!=&timer_work || (queue_limit && queue_waiting>=queue_limit)) {
+        pthread_mutex_unlock(&pool_mu);
+        pl_fail_kind("overload","The deadline task could not be admitted.");
+    }
+    queue_waiting++;
+    j->queued=1;
+    j->prev=pool_tail;
+    if (pool_tail) pool_tail->next=j;
+    else pool_head=j;
+    pool_tail=j;
+    pthread_cond_broadcast(pool_work);
+    pthread_mutex_unlock(&pool_mu);
+    return j;
+}
+#endif
 
 void *pl_job_start_timer(JobFn fn, void *env, JobFn before_wait, int64_t ms) {
     return nested_admit(fn, env, before_wait, ms, NESTED_CANCEL_LEGACY);
@@ -1551,6 +1703,23 @@ int64_t pl_job_wait(void *job, const char *what) {
     pthread_mutex_lock(&pool_mu);
 
     while (!j->done) {
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+        if (budget_expire_queued(j)) break;
+        if (j->budget_phase!=BUDGET_NONE) {
+            struct timespec now;
+            if (j->budget_phase>=BUDGET_FIRST && !budget_now(&now)) {
+                if (timer_unlink_locked(j)) budget_finish(j,BUDGET_CLOCK);
+                if (j->done) break;
+            }
+            resume_due();
+            if (j->done) break;
+            struct timespec next=j->deadline;
+            if (timers && earlier(timers->wake_at,next)) next=timers->wake_at;
+            pthread_cond_timedwait(pool_done,&pool_mu,&next);
+            continue;
+        }
+#endif
+
 #if PL_TIMER_CLOCK
         /* A worker may be joining a parked job, or all workers may be
          * blocked in other jobs. Any waiter can publish prepared values
@@ -1568,6 +1737,11 @@ int64_t pl_job_wait(void *job, const char *what) {
         pthread_cond_wait(pool_done, &pool_mu);
     }
     pthread_mutex_unlock(&pool_mu);
+#ifdef PLAIN_PRIVATE_TASK_DEADLINE
+    if (j->budget_error==BUDGET_TIMEOUT) pl_fail_kind("timeout","The background deadline expired.");
+    if (j->budget_error==BUDGET_CLOCK) pl_fail_kind("clock","The task deadline clock is unavailable.");
+    if (j->budget_error==BUDGET_FULL) pl_fail_kind("overload","The deadline timer capacity is full.");
+#endif
     if (j->cancelled) pl_fail_kind("cancelled", "The background work was cancelled.");
     if (j->failed) {
         pl_line = j->err_line;

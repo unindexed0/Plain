@@ -112,6 +112,8 @@ impl Fn {
 }
 
 struct Gen<'a> {
+    deadline_ms: Option<i64>,
+    deadline_shape: Option<(E, i64, i64)>,
     prog: Vec<S>,
     types: &'a Types,
     file: String,
@@ -191,6 +193,8 @@ impl<'a> Gen<'a> {
             cpu: false,
             cpu_physical_probe: false,
             scalar_resume_probe: false,
+            deadline_ms: None,
+            deadline_shape: None,
             nested_cancel: None,
             nested_cancel_name: None,
             timer_enabled: cfg!(target_os = "linux") && !web && !is_bot(prog)
@@ -636,6 +640,17 @@ impl<'a> Gen<'a> {
                     Ex::Lambda { name, captures, .. } => (name.clone(), captures.clone()),
                     _ => unreachable!(),
                 };
+                if let Some((admitted,first,second)) = &self.deadline_shape {
+                    if std::rc::Rc::ptr_eq(admitted, work) {
+                        let (first, second) = (*first,*second);
+                        let ms = self.deadline_ms.expect("deadline preview");
+                        let value = self.expr(&captures[0].1)?;
+                        self.cdecls.insert("pl_job_start_budget".into(),
+                            "declare ptr @pl_job_start_budget(i64, i64, i64, i64)".into());
+                        return Ok(self.call("ptr","pl_job_start_budget",
+                            &format!("i64 {value}, i64 {first}, i64 {second}, i64 {ms}")));
+                    }
+                }
                 let env = self.call("ptr", "pl_alloc", &format!("i64 {}", 8 * (captures.len() + 1)));
                 self.emit(format!("store ptr @plain.{}, ptr {}", san(&name), env));
                 for (k, (_, outer)) in captures.iter().enumerate() {
@@ -2629,6 +2644,19 @@ impl<'a> Gen<'a> {
             };
             if let Ex::Lambda { name,.. } = &candidate.k { self.nested_cancel_name=Some(name.clone()); }
         }
+        if self.deadline_ms.is_some() {
+            let eligible: Vec<_> = background_lambdas(&self.prog).into_iter()
+                .filter_map(|lam| timer_shape::budget(&lam,self.types).map(|(a,b)|(lam,a,b))).collect();
+            let [(candidate,first,second)] = eligible.as_slice() else {
+                return Err(EngError::new("The deadline preview needs exactly one direct two-wait background task.",0,&self.file));
+            };
+            if self.prog.iter().filter(|s| matches!(&s.k,
+                     St::Assign { target, expr } if target.var().is_some_and(|v|v.scope=="global")
+                        && matches!(&expr.k, Ex::Background(lam) if std::rc::Rc::ptr_eq(lam,candidate)))).count()!=1 {
+                return Err(EngError::new("The deadline preview needs exactly one direct two-wait background task.",0,&self.file));
+            }
+            self.deadline_shape=Some((candidate.clone(),*first,*second));
+        }
         let mut fns = Vec::new();
         for s in self.prog.clone() {
             if let St::FuncDef(sig) = &s.k {
@@ -2857,11 +2885,30 @@ fn scalar_preview(prog: &[S], file: &str, unsupported: bool) -> Res<bool> {
     Ok(enabled)
 }
 
+fn configure_deadline(gen: &mut Gen<'_>, prog: &[S], file: &str, unsupported: bool) -> Res<()> {
+    let raw = match std::env::var("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS") {
+        Ok(raw) => raw,
+        Err(std::env::VarError::NotPresent) => return Ok(()),
+        _ => return Err(EngError::new("The deadline preview timeout is a whole number from 1 to 60000 milliseconds.",0,file)),
+    };
+    let ms = raw.parse::<i64>().ok().filter(|x| (1..=60_000).contains(x));
+    if raw.len()>5 || !raw.bytes().all(|b|b.is_ascii_digit()) || ms.is_none() {
+        return Err(EngError::new("The deadline preview timeout is a whole number from 1 to 60000 milliseconds.",0,file));
+    }
+    if unsupported || !gen.timer_enabled || gen.scalar_resume_probe || gen.nested_cancel.is_some() {
+        return Err(EngError::new("The deadline preview requires a native Linux timer build without other task previews.",0,file));
+    }
+    cancel_effect::check(prog,file)?;
+    gen.deadline_ms=ms;
+    Ok(())
+}
+
 pub fn emit(prog: &[S], types: &Types, file: &str) -> Res<String> {
     let mut gen = Gen::new(prog, types, file);
     let list_profile = std::env::var_os("PLAIN_LIST_PROFILE_LINE").is_some_and(|p| !p.is_empty());
     gen.scalar_resume_probe = scalar_preview(prog, file, list_profile)?;
     configure_nested_cancel(&mut gen,prog,file)?;
+    configure_deadline(&mut gen,prog,file,list_profile)?;
     gen.module()
 }
 
@@ -2982,12 +3029,14 @@ enum NativeRuntime {
     Stock,
     ScalarSteps,
     ChannelSteps,
+    TaskDeadline,
 }
 
 impl NativeRuntime {
     fn flags(self) -> &'static [&'static str] {
         match self {
             Self::Stock => &[],
+            Self::TaskDeadline => &["-DPLAIN_PRIVATE_TASK_DEADLINE"],
             Self::ScalarSteps => &["-DPLAIN_PRIVATE_SCALAR_STEPS"],
             Self::ChannelSteps => &["-DPLAIN_PRIVATE_SCALAR_STEPS", "-DPLAIN_PRIVATE_CHANNEL_STEPS"],
         }
@@ -2995,7 +3044,7 @@ impl NativeRuntime {
 
     fn extra_source(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::Stock => None,
+            Self::Stock | Self::TaskDeadline => None,
             Self::ScalarSteps | Self::ChannelSteps => Some(("scalar_step.h", include_str!("../../runtime/scalar_step.h"))),
         }
     }
@@ -3260,6 +3309,7 @@ fn build_for(ir: &str, target: &str, output: &Path) -> Res<()> {
 pub fn build_target(prog: &[S], types: &Types, file: &str, output: &Path, target: &str) -> Res<()> {
     scalar_preview(prog, file, true)?;
     let mut gen = Gen::new(prog, types, file);
+    configure_deadline(&mut gen,prog,file,true)?;
     gen.timer_enabled = false;
     build_for(&gen.module()?, target, output)
 }
@@ -3296,8 +3346,12 @@ pub fn build_profile(prog: &[S], types: &Types, file: &str, output: &Path, profi
         gen.cdecls.insert("pl_profile_snapshot".into(), "declare void @pl_profile_snapshot(i32)".into());
         gen.cdecls.insert("pl_profile_add".into(), "declare void @pl_profile_add(ptr, i64, ptr, i32)".into());
     }
+    let deadline_unsupported = !matches!(profile,None|Some("release")) || gen.profile_line.is_some();
+    configure_deadline(&mut gen,prog,file,deadline_unsupported)?;
     let ir = gen.module()?;
-    if gen.scalar_resume_probe {
+    if gen.deadline_ms.is_some() {
+        build_native_mode(prog, &ir, output, false, profile, None, NativeRuntime::TaskDeadline)
+    } else if gen.scalar_resume_probe {
         // No sharing with ordinary application-cache entries in the preview.
         build_native_mode(prog, &ir, output, false, profile, None, NativeRuntime::ScalarSteps)
     } else {
@@ -3733,6 +3787,39 @@ mod timer_shape {
         if op != "wait" || !matches!(unit, 1 | 1000) { return None; }
         let ms = n.checked_mul(*unit)?;
         (1..=60_000).contains(&ms).then_some(ms)
+    }
+
+    pub(super) fn budget(lam: &E, types: &Types) -> Option<(i64,i64)> {
+        let Ex::Lambda { name, params, captures, body } = &lam.k else { return None };
+        let [(inner, outer)] = captures.as_slice() else { return None };
+        let Ex::Call { func, args } = &body.k else { return None };
+        let [arg] = args.as_slice() else { return None };
+        let v = arg.var()?;
+        if !params.is_empty() || v.scope != "local" || &v.func != name || v.name != inner.var()?.name
+            || types.of(arg).name() != "Int" || types.of(outer).name() != "Int" {
+            return None;
+        }
+        let sig = func.borrow();
+        let [param] = sig.params.as_slice() else { return None };
+        if sig.dispatch.is_some() || !sig.member_of.borrow().is_empty()
+            || !sig.returns || sig.part || sig.uses_bot.get() || types.ret_type(&sig).name() != "Int"
+            || types.param_types(&sig)[0].name() != "Int" {
+            return None;
+        }
+        let stmts = sig.body.borrow();
+        let [first, second, last] = stmts.as_slice() else { return None };
+        let (St::Eval(a), St::Eval(b), St::Return(Some(result))) = (&first.k, &second.k, &last.k) else { return None };
+        let r = result.var()?;
+        if r.scope != "local" || r.func != sig.name || &r.name != param { return None; }
+        let delay = |wait: &E| -> Option<i64> {
+            let Ex::Builtin(op, operands) = &wait.k else { return None };
+            let [amount, scale] = operands.as_slice() else { return None };
+            let (Ex::Num(n), Ex::Num(unit)) = (&amount.k, &scale.k) else { return None };
+            if op != "wait" || !matches!(unit, 1 | 1000) { return None; }
+            let ms = n.checked_mul(*unit)?;
+            (1..=60_000).contains(&ms).then_some(ms)
+        };
+        Some((delay(a)?,delay(b)?))
     }
 
     #[cfg(test)]

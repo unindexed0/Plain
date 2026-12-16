@@ -143,6 +143,44 @@ def _timer_delay(lam, types):
     return None
 
 
+def _budget_delays(lam, types):
+    """Only a single captured Int passed through two literal waits."""
+    call = lam.body
+    if lam.params or len(lam.captures) != 1 or not isinstance(call, Call) or len(call.args) != 1:
+        return None
+    inner, outer = lam.captures[0]
+    arg = call.args[0]
+    if not (isinstance(inner, Var) and isinstance(arg, Var) and arg.scope == "local"
+            and arg.func == lam.name and arg.name == inner.name
+            and types.of(arg).name == types.of(outer).name == "Int"):
+        return None
+    sig = call.func
+    if (len(sig.params) != 1 or sig.dispatch is not None or sig.member_of or not sig.returns
+            or sig.part or sig.uses_bot or len(sig.body) != 3
+            or types.ret_type(sig).name != "Int" or types.param_types(sig)[0].name != "Int"):
+        return None
+    first, second, last = sig.body
+    if not isinstance(first, Eval) or not isinstance(second, Eval) or not isinstance(last, Return):
+        return None
+    result = last.expr
+    if not (isinstance(result, Var) and result.scope == "local" and result.func == sig.name
+            and result.name == sig.params[0]):
+        return None
+    delays = []
+    for stmt in (first, second):
+        wait = stmt.expr
+        if not isinstance(wait, Builtin) or wait.name != "wait" or len(wait.args) != 2:
+            return None
+        amount, unit = wait.args
+        if not (isinstance(amount, Num) and isinstance(unit, Num) and unit.value in (1, 1000)):
+            return None
+        ms = amount.value * unit.value
+        if not 1 <= ms <= 60000:
+            return None
+        delays.append(ms)
+    return tuple(delays)
+
+
 def scalar_tail_shape(lam, types, timers):
     def local(v, owner, name):
         return isinstance(v, Var) and v.scope == "local" and v.func == owner.name and v.name == name
@@ -193,6 +231,8 @@ def scalar_tail_shape(lam, types, timers):
 class Gen:
     def __init__(self, prog, funcs, types, file):
         self.scalar_resume_probe = False
+        self.deadline_ms = None
+        self.deadline_shape = None
         self.nested_cancel_policy = "legacy"
         self.nested_cancel_name = None
         self.profile_line = None
@@ -476,6 +516,12 @@ class Gen:
             return self.apply(e)
         if isinstance(e, Background):
             lam = e.work
+            if self.deadline_shape is not None and lam is self.deadline_shape[0]:
+                first, second = self.deadline_shape[1]
+                value = self.expr(lam.captures[0][1])
+                self.cdecls["pl_job_start_budget"] = "declare ptr @pl_job_start_budget(i64, i64, i64, i64)"
+                return self.call("ptr","pl_job_start_budget",
+                                 f"i64 {value}, i64 {first}, i64 {second}, i64 {self.deadline_ms}")
             env = self.call("ptr", "pl_alloc", f"i64 {8 * (len(lam.captures) + 1)}")
             f.emit(f"store ptr @plain.{san(lam.name)}, ptr {env}")
             for k, (_, outer) in enumerate(lam.captures, 1):
@@ -1730,6 +1776,14 @@ class Gen:
             if len(candidates) != 1 or len(all_candidates) != 1:
                 raise EngError("Private timer cancellation needs exactly one direct nested timer parent.", 0, self.file)
             self.nested_cancel_name = candidates[0].name
+        if self.deadline_ms is not None:
+            matches = [(lam, delays) for lam in background_lambdas(self.prog)
+                       if (delays := _budget_delays(lam,self.types)) is not None]
+            if len(matches) != 1 or sum(isinstance(s, Assign) and isinstance(s.target, Var)
+                    and s.target.scope == "global" and isinstance(s.expr, Background)
+                    and s.expr.work is matches[0][0] for s in self.prog) != 1:
+                raise EngError("The deadline preview needs exactly one direct two-wait background task.",0,self.file)
+            self.deadline_shape = matches[0]
         fns = [self.function(s.sig) for s in self.prog if isinstance(s, FuncDef)]
         fns += [self.lambda_function(lam) for lam in lambdas_in(self.prog)]
         fns += [self.slot_function(lam) for lam in parallel_lambdas(self.prog)]
@@ -1835,10 +1889,24 @@ def walk_all(prog):
         yield s
 
 
+def configure_deadline(gen, prog, file, unsupported=False):
+    ms = os.environ.get("PLAIN_EXPERIMENTAL_TASK_TIMEOUT_MS")
+    if ms is None:
+        return
+    if not ms.isascii() or not ms.isdigit() or len(ms) > 5 or not 1 <= int(ms) <= 60000:
+        raise EngError("The deadline preview timeout is a whole number from 1 to 60000 milliseconds.",0,file)
+    if unsupported or not gen.timer_enabled or gen.scalar_resume_probe or gen.nested_cancel_policy != "legacy":
+        raise EngError("The deadline preview requires a native Linux timer build without other task previews.",0,file)
+    from .cancel_effect_preview import check as check_cancel_effects
+    check_cancel_effects(prog,file)
+    gen.deadline_ms=int(ms)
+
+
 def emit(prog, funcs, types, file=""):
     gen = Gen(prog, funcs, types, file)
     gen.scalar_resume_probe = scalar_preview(prog, file, unsupported=bool(os.environ.get("PLAIN_LIST_PROFILE_LINE")))
     configure_nested_cancel(gen, prog, file)
+    configure_deadline(gen,prog,file,bool(os.environ.get("PLAIN_LIST_PROFILE_LINE")))
     return gen.module()
 
 
@@ -1892,7 +1960,7 @@ def scalar_preview(prog, file, *, unsupported=False):
     return enabled
 
 
-def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None, *, scalar_steps=False, channel_steps=False):
+def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None, *, scalar_steps=False, channel_steps=False, task_deadline=False):
     """Compiled runtime, cached by the hash of its sources."""
     sources = CORE_SOURCES + (NET_SOURCES if net or bot or web else []) + (WEB_SOURCES if web else
                                                                          BOT_SOURCES if bot else []) + \
@@ -1918,6 +1986,8 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         runtime_flags.append(_SCALAR_RUNTIME_DEFINE)
     if channel_steps:
         runtime_flags.append("-DPLAIN_PRIVATE_CHANNEL_STEPS")
+    if task_deadline:
+        runtime_flags.append("-DPLAIN_PRIVATE_TASK_DEADLINE")
     h.update((profile or "default").encode() + b"\0" + " ".join(runtime_flags).encode())
     cache = os.path.join(tempfile.gettempdir(), f"plain-runtime-{h.hexdigest()[:16]}")
     os.makedirs(cache, exist_ok=True)
@@ -2054,6 +2124,7 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         gen.profile_line = int(point)
         gen.cdecls["pl_profile_snapshot"] = "declare void @pl_profile_snapshot(i32)"
         gen.cdecls["pl_profile_add"] = "declare void @pl_profile_add(ptr, i64, ptr, i32)"
+    configure_deadline(gen,prog,file,bool(target or profile not in (None,"release") or point))
     ir = gen.module()
     if target:
         return build_for(ir, target, output)
@@ -2071,8 +2142,8 @@ def build(prog, funcs, types, file, output, target=None, profile=None, cache_cli
         # libcurl and SQLite are loaded when first needed (runtime/libs.h)
         libs = ["-lgc", "-lm"] + (["-ldl"] if (bot or net or web or db) and sys.platform.startswith("linux") else []) + links
         app_flags, runtime_flags, link_flags = native_flags(profile)
-        objs = runtime_objects(bot and not web, net, web, db, py, profile, scalar_steps=scalar_steps)
-        if not scalar_steps and cache_cli and os.environ.get("PLAIN_OBJECT_CACHE"):
+        objs = runtime_objects(bot and not web, net, web, db, py, profile, scalar_steps=scalar_steps, task_deadline=gen.deadline_ms is not None)
+        if not scalar_steps and gen.deadline_ms is None and cache_cli and os.environ.get("PLAIN_OBJECT_CACHE"):
             from .object_cache import application_input
             ll = application_input(ll, funcs.modules.cache_sources, profile, (app_flags, runtime_flags, link_flags), objs)
         subprocess.run(["clang", *app_flags, *link_flags, "-Wno-override-module", ll] +
