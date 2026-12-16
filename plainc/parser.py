@@ -2098,7 +2098,7 @@ class Parser:
             stop = next((i for i, t in enumerate(toks) if t.kind in ("UNTIL", "WHILE")), None)
             if stop is None:
                 self.err('Say when to stop, for example: keep doubling x until it is more than 100.')
-            body = self.simple(strip_commas(toks[1:stop]))
+            body = self.simple(strip_commas(toks[1:stop]), origins)
             cond = self.one_cond(toks[stop + 1:])
             if toks[stop].kind == "UNTIL":
                 cond = Logic("not", [cond])
@@ -2117,7 +2117,7 @@ class Parser:
                 if span is not None:
                     node.authored_return = span
             return node
-        node = self.simple(toks)
+        node = self.simple(toks, origins)
         if origins is not None:
             kind = None
             if k == "PRINT" and isinstance(node, Print):
@@ -2266,7 +2266,7 @@ class Parser:
                 self.err("Write request options like: waiting at most 5 seconds, trying 3 times.")
         return toks[:cut], [Num(timeout or 60), Num(attempts or 1)] + header
 
-    def simple(self, toks):
+    def simple(self, toks, origins=None):
         k = toks[0].kind
         n = len(toks)
         if n >= 4 and is_word(toks[2], "redis") and (
@@ -2480,7 +2480,12 @@ class Parser:
             pool = self.lx.single_forms + sorted(self.funcs.first_words(self.file))
             close = difflib.get_close_matches(toks[0].value, pool, n=1, cutoff=0.7)
             hint = f' Did you mean "{close[0]}"?' if close else ""
-            self.err(f'I don\'t know the word "{toks[0].text}".{hint}')
+            error = EngError(f'I don\'t know the word "{toks[0].text}".{hint}', self.line, self.file)
+            if origins is not None:
+                span = self.authored_span(toks[:1], origins)
+                if span is not None and span[0][0] == span[1][0]:
+                    error.token_span = span
+            raise error
         self.err(f'I couldn\'t understand this sentence: "{show(toks)}".{self.hint(toks)}')
 
     def page_stmt(self, toks):

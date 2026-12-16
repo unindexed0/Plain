@@ -53,3 +53,9 @@ Code or an editor account:
 ```sh
 PLAIN_BIN="$PWD/compiler-rs/target/release/plain" python3 -m unittest discover -s tests -p test_lsp_definition.py
 ```
+
+## Precise diagnostics
+
+With the language server attached, try `say "A". sya "B".`. Only the
+misspelled word is underlined. A continued sentence highlights its physical
+source line, not the beginning of the sentence. LSP positions use UTF-16.

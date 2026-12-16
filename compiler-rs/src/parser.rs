@@ -3511,7 +3511,7 @@ impl<'a> Parser<'a> {
                 None => return self.err("Say when to stop, for example: keep doubling x until it is more than 100."),
                 Some(s) => s,
             };
-            let b = self.simple(strip_commas(sl(toks, 1, stop)))?;
+            let b = self.simple(strip_commas(sl(toks, 1, stop)), origins)?;
             let mut cond = self.one_cond(&toks[stop + 1..])?;
             if toks[stop].kind == "UNTIL" {
                 cond = logic("not", vec![cond]);
@@ -3540,7 +3540,7 @@ impl<'a> Parser<'a> {
             }
             return Ok(Node::Stmt(statement));
         }
-        let statement = self.simple(toks)?;
+        let statement = self.simple(toks, origins)?;
         // Record direct prints, explicit single-target SET ... TO, and collection REMOVE.
         // Other syntax can lower to Assign without an authored SET.
         let authored_print = k == "PRINT" && matches!(statement.k, St::Print(_));
@@ -3755,7 +3755,7 @@ impl<'a> Parser<'a> {
         Ok((&toks[..cut], args))
     }
 
-    fn simple(&mut self, toks: &[Tok]) -> Res<S> {
+    fn simple(&mut self, toks: &[Tok], origins: Option<&SentenceOrigins<'_>>) -> Res<S> {
         let k = toks[0].kind.clone();
         let k = k.as_str();
         let n = toks.len();
@@ -4108,7 +4108,11 @@ impl<'a> Parser<'a> {
                 Some(c) => format!(" Did you mean \"{}\"?", c),
                 None => String::new(),
             };
-            return self.err(format!("I don't know the word \"{}\".{}", toks[0].text, hint));
+            let mut error = EngError::new(format!("I don't know the word \"{}\".{}", toks[0].text, hint), self.line, &self.file);
+            if let Some(span) = origins.and_then(|source| source.authored_span(&toks[0], &toks[0])) {
+                if span.start.0 == span.end.0 { error.token_span = Some((span.start, span.end)); }
+            }
+            return Err(error);
         }
         self.err(format!("I couldn't understand this sentence: \"{}\".{}", show(toks), self.hint(toks)))
     }

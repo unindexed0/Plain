@@ -8,6 +8,7 @@ class EngError(Exception):
         self.kind = kind          # what sort of thing went wrong: math, list, file, network, ... or the program's own
         self.line = line
         self.file = file
+        self.token_span = None    # optional authored scalar span, for editor diagnostics only
         self.more = []            # the other problems found in the same program, after this one
 
     def report(self, default_file=""):

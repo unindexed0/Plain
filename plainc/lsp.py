@@ -102,9 +102,10 @@ class Server:
         return [{"title": f'Replace "{old}" with "{new}"', "kind": "quickfix", "edit": {"changes": {uri: [edit]}}}]
 
     def diagnose(self, uri):
+        import engc
         found = []
         try:
-            self.compile(uri)
+            engc.compile_source(self.docs[uri], path_of(uri), authored_through=len(self.docs[uri].split("\n")))
         except EngError as first:
             lines = self.docs[uri].split("\n")
             for e in [first] + first.more:     # every problem found, each on its line
@@ -114,7 +115,16 @@ class Server:
                 else:
                     line, msg = max((e.line or 1) - 1, 0), e.message
                 end = len(lines[line].rstrip("\r").encode("utf-16-le")) // 2 if line < len(lines) else 0
-                found.append({"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": end}},
+                start = 0
+                if e.token_span is not None and (not e.file or os.path.abspath(e.file) == os.path.abspath(path_of(uri))):
+                    (source_line, lo), (_, hi) = e.token_span
+                    if 1 <= source_line <= len(lines):
+                        raw = lines[source_line - 1].rstrip("\r")
+                        if 1 <= lo < hi <= len(raw) + 1:
+                            line = source_line - 1
+                            start = len(raw[:lo - 1].encode("utf-16-le")) // 2
+                            end = len(raw[:hi - 1].encode("utf-16-le")) // 2
+                found.append({"range": {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}},
                               "severity": 1, "source": "plain", "message": msg})
         except RecursionError:
             pass
@@ -189,7 +199,7 @@ class Server:
         if method == "initialize":
             client = params.get("capabilities", {}).get("textDocument", {}).get("definition", {})
             self.definition_links = client.get("linkSupport") is True
-            result = {"capabilities": {"textDocumentSync": 1, "codeActionProvider": True, "hoverProvider": True, "definitionProvider": True, "completionProvider": {}},
+            result = {"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": 1, "codeActionProvider": True, "hoverProvider": True, "definitionProvider": True, "completionProvider": {}},
                       "serverInfo": {"name": "plain"}}
         elif method in ("textDocument/didOpen", "textDocument/didChange"):
             doc = params["textDocument"]

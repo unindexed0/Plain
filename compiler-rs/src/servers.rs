@@ -370,7 +370,8 @@ impl Editor {
 
     fn diagnose(&self, uri: &str, out: &mut impl Write) {
         let mut found = Vec::new();
-        if let Err(first) = self.compile(uri) {
+        if let Err(first) = crate::compile_with_authored_ifs(&self.docs[uri], &path_of(uri),
+                                                              syntax::LEXICON_JSON, false, Some(u32::MAX)) {
             let lines: Vec<&str> = self.docs[uri].split('\n').collect();
             let here = crate::parser::abspath(&path_of(uri));
             for e in std::iter::once(&first).chain(first.more.iter()) {
@@ -381,8 +382,21 @@ impl Editor {
                 } else {
                     ((e.line.max(1) - 1) as usize, e.message.clone())
                 };
-                let end = lines.get(line).map(|l| l.trim_end_matches('\r').encode_utf16().count()).unwrap_or(0);
-                found.push(json!({"range": {"start": {"line": line, "character": 0}, "end": {"line": line, "character": end}},
+                let mut line = line;
+                let mut start = 0;
+                let mut end = lines.get(line).map(|l| l.trim_end_matches('\r').encode_utf16().count()).unwrap_or(0);
+                if let Some(((source_line, lo), (_, hi))) = e.token_span {
+                    if (e.file.is_empty() || crate::parser::abspath(&e.file) == here) && source_line > 0 {
+                        if let Some(raw) = lines.get(source_line as usize - 1).map(|l| l.trim_end_matches('\r')) {
+                            if lo >= 1 && hi > lo && hi as usize <= raw.chars().count() + 1 {
+                                line = source_line as usize - 1;
+                                start = raw.chars().take(lo as usize - 1).map(char::len_utf16).sum();
+                                end = raw.chars().take(hi as usize - 1).map(char::len_utf16).sum();
+                            }
+                        }
+                    }
+                }
+                found.push(json!({"range": {"start": {"line": line, "character": start}, "end": {"line": line, "character": end}},
                                   "severity": 1, "source": "plain", "message": msg}));
             }
         }
@@ -493,7 +507,7 @@ pub fn lsp() {
         match method.as_str() {
             "initialize" => {
                 definition_links = params["capabilities"]["textDocument"]["definition"]["linkSupport"].as_bool() == Some(true);
-                result = json!({"capabilities": {"textDocumentSync": 1, "codeActionProvider": true, "hoverProvider": true, "definitionProvider": true, "completionProvider": {}},
+                result = json!({"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": 1, "codeActionProvider": true, "hoverProvider": true, "definitionProvider": true, "completionProvider": {}},
                                 "serverInfo": {"name": "plain"}});
             }
             "textDocument/didOpen" | "textDocument/didChange" => {

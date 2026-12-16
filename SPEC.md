@@ -2400,6 +2400,11 @@ with a setting is a compile error. Supply values through the process environment
 | `tools/playground.py` | the language's site with a playground: the server checks and compiles to WebAssembly, the program runs in the browser in a worker with no network and no files (`site/README.md`) |
 | `editors/vscode` | the VS Code extension: highlighting from a TextMate grammar made from `lexicon.json` by `tools/make_grammar.py` (a test checks it is up to date), and the language server for problems, hover and completion (the program's own names, commands, functions and kinds, then the language's phrases) |
 
+LSP uses UTF-16 positions. When the parser rejects a specific unknown word, the diagnostic
+underlines that authored token, even after non-ASCII text or on the physical line of a continued
+sentence. Errors without a safe token span keep their line-wide highlight. CLI text and
+`check --json` retain their original line-based format.
+
 After `set … to` on its own line, completion checks the document up to the cursor.
 For an existing target it suggests visible global and current-function names of the same type.
 For example, if `delivery` has a text field `courier`, `rider` is text and `count` is a number,
