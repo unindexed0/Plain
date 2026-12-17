@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix="plain-locked-cli-") as directory:
     provider = scratch / "local_transport.py"
     provider.write_text(
         "import json,os,sys\nfrom pathlib import Path\n"
-        "def fetch(url):\n"
+        "def fetch(url, token=None):\n    assert token is None\n"
         "    with open(os.environ['LEDGER'], 'a', encoding='utf-8') as f: f.write(url+'\\n')\n"
         "    if url == os.getenv('CHANGE_ON'):\n"
         "        if os.getenv('CHANGE') == 'cache':\n"
