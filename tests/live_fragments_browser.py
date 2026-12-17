@@ -5,7 +5,7 @@ import subprocess
 import sys
 import time
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 MT = "application/vnd.plain.fragments+json"
 
@@ -85,7 +85,35 @@ try:
             observer.keyboard.press("Tab")
             observer.wait_for_function("(expected) => document.querySelector('h1').textContent === expected",
                                        arg=expected_title)
+            # Focus may change after the full refresh starts but before it returns.
+            held = []
+
+            def delay_full_refresh(request_route):
+                if not held and "x-plain-fragments" not in request_route.request.headers:
+                    held.append(request_route)
+                else:
+                    request_route.continue_()
+
+            observer.route(route, delay_full_refresh)
+            with observer.expect_request(lambda r: r.url == route and "x-plain-fragments" not in r.headers):
+                editor.get_by_role("button", name="Rename board").click()
+            deadline = time.monotonic() + 2
+            while not held and time.monotonic() < deadline:
+                observer.wait_for_timeout(20)
+            assert len(held) == 1
+            search.fill("Order2")
+            search.focus()
+            expect(search).to_be_focused()
+            with observer.expect_response(lambda r: r.url == route and "x-plain-fragments" not in r.request.headers):
+                held[0].continue_()
+            expect(observer.locator("body")).not_to_have_attribute("aria-busy", "true")
+            expect(search).to_be_focused()
+            expect(search).to_have_value("Order2")
+            expect(observer.locator("h1")).to_have_text(expected_title)
+            observer.keyboard.press("Tab")
+            expect(observer.locator("h1")).to_have_text(old_title)
             assert not errors, errors
+            print(f"PASS delayed refresh at {width}px: search retained; update applied after focus left")
             print(f"PASS {width}px: SSE fetched one changed fragment, {len(partial.value.body())}/{full_size} bytes; "
                   f"search focus and backward selection retained, scroll {before}px unchanged; structural fallback after Tab")
             left.close()

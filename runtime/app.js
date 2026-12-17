@@ -898,7 +898,7 @@
     else change();
     return true;
   };
-  var go = function (url, how, form, button) {
+  var go = function (url, how, form, button, liveVersion) {
     var mine = ++turn, ask = {headers: {"Accept": "text/html"}, credentials: "same-origin"};
     if (form) {
       ask.method = "POST";
@@ -925,6 +925,11 @@
     fetch(url, ask).then(function (r) {
       return r.text().then(function (html) {
         if (!done()) return;
+        if (how == "live" && busy()) {
+          behind = behind || liveVersion;
+          fullNeeded = true;
+          return;
+        }
         var type = r.headers.get("Content-Type") || "";
         if (r.ok && type.indexOf("text/html") == 0 && show(html, r.url, how, button && button.getAttribute("formaction"))) return;
         if (how == "live") return;
@@ -1127,9 +1132,10 @@
       return;
     }
     if (busy()) return;
+    var version = behind;
     behind = false;
     fullNeeded = false;
-    go(location.href, "live");
+    go(location.href, "live", null, null, version);
   };
   document.addEventListener("input", function (e) {
     if (e.target.closest && !e.target.closest("[data-keyed-picker]") &&
