@@ -1,0 +1,10 @@
+the app has accounts with the roles "admin" and "member".
+only someone whose role is "member" can open the "Member" screen.
+
+on the "Sign Up Complete" screen
+  show a heading "Account entry".
+that's all.
+
+on the "Member" screen
+  show a heading "Verified member".
+that's all.

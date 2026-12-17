@@ -1293,6 +1293,8 @@ class Checker:
             return kind_con(self.kinds.by_name[args[0].value])
         if n in ("kind_name", "error_kind"):
             return TEXT
+        if n == "mfa_refresh":
+            return INT
         if n in ("web_is", "every", "web_csrf", "oidc_current"):
             return BOOL
         if n == "enable_uploads":

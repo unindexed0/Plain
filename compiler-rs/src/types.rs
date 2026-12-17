@@ -2405,6 +2405,7 @@ impl Checker {
                 Ok(kind_con(&self.kinds[name]))
             }
             "kind_name" | "error_kind" => Ok(text_t()),
+            "mfa_refresh" => Ok(int()),
             "web_is" | "every" | "web_csrf" | "oidc_current" => Ok(boolean()),
             "enable_uploads" => Ok(int()),
             "https" => {

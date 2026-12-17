@@ -1069,6 +1069,10 @@ class Gen:
             return self.call("ptr", "pl_catch_record", f"i32 {self.types.kinds.by_name[e.args[0].value].id}")
         if n == "error_kind":
             return self.call("ptr", "pl_error_kind")
+        if n == "mfa_refresh":
+            self.cdecls["pl_mfa_refresh"] = "declare i64 @pl_mfa_refresh(i32, i32)"
+            slots = f"i32 {self.users['their.email']}, i32 {self.users['their.role']}"
+            return self.call("i64", "pl_mfa_refresh", slots)
         if n == "oidc_current":
             self.cdecls["pl_oidc_current"] = "declare i32 @pl_oidc_current()"
             return self.truthy("pl_oidc_current", "")
@@ -1954,6 +1958,9 @@ class Gen:
             self.cdecls["pl_enable_oidc"] = "declare void @pl_enable_oidc(ptr, i32, i32)"
             self.call("void", "pl_enable_oidc",
                       f"ptr {source}, i32 {self.users['their.email']}, i32 {self.users['their.role']}")
+        if os.environ.get("PLAIN_PRIVATE_MFA_REFRESH") == "1":
+            self.cdecls["pl_mfa_enable"] = "declare void @pl_mfa_enable()"
+            self.call("void", "pl_mfa_enable", "")
         self.f.emit("call void @pl_web_serve(ptr @pl.rules)")
 
     def every_function(self, k, job):
@@ -2272,6 +2279,11 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
     sources = CORE_SOURCES + (NET_SOURCES if net or bot or web else []) + (WEB_SOURCES if web else
                                                                          BOT_SOURCES if bot else []) + \
         (DB_SOURCES if db else []) + (["python.c"] if py else []) + (["redis.c"] if redis else [])
+    mfa = web and os.environ.get("PLAIN_PRIVATE_MFA_REFRESH") == "1"
+    if mfa:
+        if not sys.platform.startswith("linux"):
+            raise EngError("The private account authority requires native Linux.", 0, "")
+        sources += ["account_app.c", "account_transport.c"]
     if profile == "cpu":
         sources.append("cpu_profile.c")
     if profile == "cpu-physical":
@@ -2298,6 +2310,8 @@ def runtime_objects(bot, net=False, web=False, db=False, py=False, profile=None,
         with open(os.path.join(RUNTIME_DIR, "http_preview.inc"), "rb") as f:
             h.update(b"private-http-v2\0" + f.read())
     _, runtime_flags, _ = native_flags(profile)
+    if mfa:
+        runtime_flags.append("-DPL_ACCOUNT_RUNTIME")
     if scalar_steps or channel_steps:
         runtime_flags.append(_SCALAR_RUNTIME_DEFINE)
     if channel_steps:

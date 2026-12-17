@@ -1477,6 +1477,11 @@ impl<'a> Gen<'a> {
                 self.call("ptr", "pl_catch_record", &format!("i32 {}", id))
             }
             "error_kind" => self.call("ptr", "pl_error_kind", ""),
+            "mfa_refresh" => {
+                self.cdecls.insert("pl_mfa_refresh".into(), "declare i64 @pl_mfa_refresh(i32, i32)".into());
+                let slots = format!("i32 {}, i32 {}", self.users["their.email"], self.users["their.role"]);
+                self.call("i64", "pl_mfa_refresh", &slots)
+            }
             "oidc_current" => {
                 self.cdecls.insert("pl_oidc_current".into(), "declare i32 @pl_oidc_current()".into());
                 self.truthy("pl_oidc_current", "")
@@ -2837,6 +2842,10 @@ impl<'a> Gen<'a> {
             self.cdecls.insert("pl_enable_oidc".into(), "declare void @pl_enable_oidc(ptr, i32, i32)".into());
             self.call("void", "pl_enable_oidc", &slots);
         }
+        if std::env::var("PLAIN_PRIVATE_MFA_REFRESH").as_deref() == Ok("1") {
+            self.cdecls.insert("pl_mfa_enable".into(), "declare void @pl_mfa_enable()".into());
+            self.call("void", "pl_mfa_enable", "");
+        }
         self.emit("call void @pl_web_serve(ptr @pl.rules)".to_string());
         Ok(())
     }
@@ -3500,6 +3509,19 @@ fn runtime_mode_sources(mode: NativeRuntime) -> Vec<(&'static str, &'static str)
 fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py: bool, debug: bool,
                    profile: Option<&str>, flags: &NativeFlags, mode: NativeRuntime, http_probe: bool, redis: bool) -> Res<Vec<PathBuf>> {
     let mut runtime = runtime_mode_sources(mode);
+    let mfa = web && std::env::var("PLAIN_PRIVATE_MFA_REFRESH").as_deref() == Ok("1");
+    runtime.push(("account_factor_ui.h", include_str!("../../runtime/account_factor_ui.h")));
+    if mfa {
+        if !cfg!(target_os = "linux") {
+            return Err(EngError::new("The private account authority requires native Linux.", 0, ""));
+        }
+        runtime.extend([
+            ("account_app.c", include_str!("../../runtime/account_app.c")),
+            ("account_transport.c", include_str!("../../runtime/account_transport.c")),
+            ("account_transport.h", include_str!("../../runtime/account_transport.h")),
+            ("account_app.h", include_str!("../../runtime/account_app.h")),
+        ]);
+    }
     if redis { runtime.push(("redis.c", include_str!("../../runtime/redis.c"))); }
     if http_probe {
         runtime.extend([
@@ -3515,6 +3537,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     let mut parts: Vec<&str> = runtime.iter().flat_map(|(n, s)| [*n, *s]).collect();
     parts.push(profile.unwrap_or("default"));
     if http_probe { parts.push("private-http-v2"); }
+    if mfa { parts.push("private-account-runtime-v1"); }
     parts.extend(flags.runtime.iter().copied());
     parts.extend(mode.flags().iter().copied());
     let key = tc.key();
@@ -3544,6 +3567,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
     }
     if web {
         sources.push("web.c");
+        if mfa { sources.extend(["account_app.c", "account_transport.c"]); }
     }
     if redis { sources.push("redis.c"); }
     if db {
@@ -3563,6 +3587,7 @@ fn runtime_objects(tc: &Toolchain, bot: bool, net: bool, web: bool, db: bool, py
             let mut cmd = tc.command();
             cmd.args(&flags.runtime).args(mode.flags());
             if http_probe && matches!(name, "core.c" | "net.c") { cmd.arg("-DPL_HTTP_PRIVATE"); }
+            if mfa { cmd.arg("-DPL_ACCOUNT_RUNTIME"); }
             cmd.args(["-c", "-DPLAIN_TELEGRAM"]).arg(cache.join(name)).arg("-o").arg(&tmp);
             run(&mut cmd)?;
             std::fs::rename(&tmp, &obj).map_err(|e| EngError::new(e.to_string(), 0, ""))?;

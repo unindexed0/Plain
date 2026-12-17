@@ -1374,7 +1374,9 @@ def lower(root, p):
                If(Cmp("!=", email(), Text("")),
                   [ForEach(acct, p.make_var("accounts"), [If(matches, found)])]),
                If(Cmp("==", seen, Num(0)), [Assign(email(), Text("")), Assign(role(), Text(""))])]
-        if os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1":
+        if os.environ.get("PLAIN_PRIVATE_MFA_REFRESH") == "1":
+            out = [Eval(Builtin("mfa_refresh", []))]
+        elif os.environ.get("PLAIN_EXPERIMENTAL_OIDC") == "1":
             out = [If(Builtin("oidc_current", []), [], out)]
         for st in walk_stmts(out):
             st.line, st.file = s.line, s.file

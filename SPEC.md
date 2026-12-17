@@ -1177,6 +1177,10 @@ if the form field "password" matches the password hash stored hash, set their us
 - Visitor ids in the `plain_id` cookie come from the system's secure random source (62 bits), and the cookie is `HttpOnly` and `SameSite=Lax`. A signed-in visitor is simply `their user` (any name of your own) set after the password matched; `examples/web/accounts.eng` shows sign up, sign in and sign out.
 - `start a new visit.` in a rule moves the visitor's values (`their …`) to a new id and gives them the new cookie: do it after signing in or out, so a cookie someone saw or planted before is worth nothing. An app with accounts does it by itself.
 
+The separately enabled [native account factors preview](ACCOUNT-MFA-PREVIEW.md) uses a dedicated
+account database and checks the second factor before granting access to protected routes. It does
+not change these default password rules or the language vocabulary.
+
 ### 9.7.2 Pages built from sentences
 
 ```text

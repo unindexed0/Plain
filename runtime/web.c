@@ -62,6 +62,10 @@ char *pl_error_kind(void);
 char *pl_request_header(const char *name);
 char *pl_new_id(const char *prefix);
 int pl_databases_healthy(void) __attribute__((weak));
+#ifdef PL_ACCOUNT_RUNTIME
+int pl_account_app_start(void);
+void pl_account_app_stop(void);
+#endif
 int pl_valid_visitor_zone(const char *name);
 
 static int server = -1, left, stopped;
@@ -1594,6 +1598,262 @@ typedef struct {
 static OidcAttempt oidc_pending[OIDC_SLOTS];
 
 void *pl_user_slot(int k);
+#ifdef PL_ACCOUNT_RUNTIME
+int pl_account_app_call(const char *, char *, size_t);
+int pl_account_app_configured(void);
+int pl_account_app_from_environment(void);
+const char *pl_account_signup_role(void);
+#else
+static int pl_account_app_call(const char *input, char *output, size_t capacity) {
+    (void)input; (void)output; (void)capacity; return 0;
+}
+static int pl_account_app_configured(void) { return 0; }
+static int pl_account_app_from_environment(void) { return 0; }
+static const char *pl_account_signup_role(void) { return NULL; }
+#endif
+void pl_new_visit(void);
+int32_t pl_web_is(const char *, const char *);
+int32_t pl_web_csrf(void);
+int32_t pl_body_form_valid(void);
+char *pl_body_form_value(const char *);
+static void oidc_random(char out[65]);
+
+typedef struct {
+    long long visitor;
+    double until;
+    char binding[65], grant[65];
+} MfaVisit;
+
+static int mfa_profile;
+void pl_mfa_enable(void) {
+    if (!pl_account_app_from_environment())
+        pl_fail_kind("site", "The account authority configuration is incomplete.");
+    mfa_profile = 1;
+}
+static MfaVisit mfa_visits[1024];
+static pthread_mutex_t mfa_visits_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static int mfa_call(const char *op, const char *a, const char *b, const char *c, char *out, size_t size) {
+    Buf frame = {0};
+    buf_putc(&frame, '['); json_text(&frame, op);
+    if (a) { buf_putc(&frame, ','); json_text(&frame, a); }
+    if (b) { buf_putc(&frame, ','); json_text(&frame, b); }
+    if (c) { buf_putc(&frame, ','); json_text(&frame, c); }
+    buf_putc(&frame, ']');
+    return pl_account_app_call(frame.p, out, size);
+}
+
+static J *mfa_success(J *root) {
+    return root && root->type == J_ARR && root->len == 2 &&
+        root->items[0]->type == J_STR && !strcmp(root->items[0]->s, "ok") ? root->items[1] : NULL;
+}
+
+static int mfa_read_grant(const char *response, char grant[65]) {
+    J *root = jparse(response), *value = mfa_success(root);
+    int ok = value && value->type == J_STR && strlen(value->s) == 64 &&
+        strspn(value->s, "0123456789abcdef") == 64;
+    if (ok) memcpy(grant, value->s, 65);
+    jfree(root);
+    return ok;
+}
+
+static MfaVisit *mfa_visit(long long current, int allocate) {
+    MfaVisit *empty = NULL;
+    double now = monotonic_seconds();
+    for (size_t i = 0; i < sizeof mfa_visits / sizeof *mfa_visits; ++i) {
+        MfaVisit *entry = &mfa_visits[i];
+        if (entry->visitor && entry->until <= now) memset(entry, 0, sizeof *entry);
+        if (entry->visitor == current) return entry;
+        if (!entry->visitor && !empty) empty = entry;
+    }
+    return allocate ? empty : NULL;
+}
+
+static int mfa_current(long long visitor, char *response, size_t capacity) {
+    pthread_mutex_lock(&mfa_visits_mu);
+    MfaVisit *entry = mfa_visit(visitor, 0);
+    int ok = entry && mfa_call("current", entry->grant, entry->binding, NULL, response, capacity);
+    pthread_mutex_unlock(&mfa_visits_mu);
+    return ok;
+}
+
+static int mfa_raw_assertion(const char *op, const MfaVisit *entry, const char *input,
+                             char *result, size_t capacity) {
+    if (strlen(input) > 32768) return 0;
+    J *root = jparse(input);
+    const char *end = jparse_end();
+    int ok = root && root->type == J_OBJ && end && !*end;
+    jfree(root);
+    if (!ok) return 0;
+    Buf frame = {0};
+    buf_putc(&frame, '['); json_text(&frame, op);
+    buf_putc(&frame, ','); json_text(&frame, entry->grant);
+    buf_putc(&frame, ','); json_text(&frame, entry->binding);
+    buf_putc(&frame, ','); buf_puts(&frame, input);
+    buf_putc(&frame, ']');
+    return pl_account_app_call(frame.p, result, capacity);
+}
+
+static int mfa_apply_grant(J *value, char grant[65]) {
+    if (!value || value->type != J_STR || strlen(value->s) != 64 ||
+        strspn(value->s, "0123456789abcdef") != 64) return 0;
+    memcpy(grant, value->s, 65);
+    return 1;
+}
+
+#include "account_factor_ui.h"
+
+static void mfa_action(void) {
+    const char *op = pl_body_form_value("operation");
+    const char *input = pl_body_form_value("value");
+    int start = !strcmp(op, "start-totp") || !strcmp(op, "start-key") || !strcmp(op, "challenge-key") || !strcmp(op, "list-keys");
+    int choose = !strcmp(op, "begin-first");
+    int pair = !strcmp(op, "finish-totp") || !strcmp(op, "finish-key") || !strcmp(op, "recover");
+    int single = !strcmp(op, "verify-key") || !strcmp(op, "revoke-key");
+    if (!(start || choose || pair || single)) { status = 400; return; }
+    status = 403;
+    pthread_mutex_lock(&mfa_visits_mu);
+    MfaVisit *entry = mfa_visit(rq->visitor, 0);
+    if (!entry) goto done;
+    char result[16384];
+    int replied;
+    if (!strcmp(op, "finish-key") || !strcmp(op, "verify-key"))
+        replied = mfa_raw_assertion(op, entry, input, result, sizeof result);
+    else
+        replied = mfa_call(op, entry->grant, entry->binding,
+            !strcmp(op, "start-key") ? "Plain member" :
+            pair || single ? input : NULL, result, sizeof result);
+    if (!replied) { status = 503; goto done; }
+    J *reply = jparse(result), *value = mfa_success(reply);
+    if (start && value) {
+        /* Only these explicitly public ceremony outputs contain no session grant. */
+        forced_type = "application/json; charset=utf-8";
+        status = 200;
+        buf_puts(&page, result);
+    } else if (value) {
+        J *replacement = pair && value->type == J_ARR && value->len == 2 ? value->items[0] : value;
+        if ((!pair || (value->type == J_ARR && value->len == 2)) && mfa_apply_grant(replacement, entry->grant)) {
+            if (!choose) {
+                pl_new_visit();
+                entry->visitor = rq->visitor;
+            }
+            entry->until = monotonic_seconds() + 300;
+            forced_type = "application/json; charset=utf-8";
+            status = 200;
+            buf_puts(&page, "{\"csrf\":"); json_text(&page, rq->token);
+            if (pair && value->items[1]->type == J_STR) {
+                buf_puts(&page, ",\"recovery\":"); json_text(&page, value->items[1]->s);
+            }
+            buf_putc(&page, '}');
+        }
+    }
+    jfree(reply);
+done:
+    pthread_mutex_unlock(&mfa_visits_mu);
+}
+
+static int mfa_routes(void) {
+    if (!mfa_profile) return 0;
+    if (!rq->ssl && !loopback_only) { handled = 1; status = 403; return 1; }
+    if (pl_web_is("GET", "/events")) { status = 404; return 1; }
+    if (pl_web_is("POST", "/account-factor/action")) {
+        if (!pl_web_csrf()) return 1;
+        if (!pl_body_form_valid()) { status = 400; return 1; }
+        mfa_action();
+        return 1;
+    }
+    int signup = pl_web_is("POST", "/tap/create-account");
+    int login = !signup && pl_web_is("POST", "/tap/sign-in");
+    int logout = !signup && !login && pl_web_is("POST", "/tap/sign-out");
+    int verify = !signup && !login && !logout && pl_web_is("POST", "/account-factor");
+    if (!signup && !login && !logout && !verify) {
+        if (pl_web_is("GET", "/account-factor")) {
+            buf_puts(&page, "<form method=\"post\" action=\"/account-factor\"><input type=\"hidden\" name=\"_csrf\" value=\"");
+            buf_puts(&page, rq->token);
+            buf_puts(&page, "\"><label>Verification code <input name=\"code\" autocomplete=\"one-time-code\"></label><button>Verify</button></form>");
+            buf_puts(&page, factor_controls);
+            buf_puts(&page, "<script nonce=\"");
+            buf_puts(&page, rq->nonce);
+            buf_puts(&page, "\">");
+            buf_puts(&page, factor_script);
+            buf_puts(&page, "</script>");
+            return 1;
+        }
+        return 0;
+    }
+    if (!pl_web_csrf()) return 1;
+    if (!pl_body_form_valid()) { status = 400; return 1; }
+    status = 403;
+    pthread_mutex_lock(&mfa_visits_mu);
+    MfaVisit *entry = mfa_visit(rq->visitor, login || signup);
+    char result[4096];
+    if (!entry) goto done;
+    if (login || logout || signup) {
+        if (entry->visitor)
+            mfa_call("sign-out", entry->grant, entry->binding, NULL, result, sizeof result);
+        memset(entry, 0, sizeof *entry);
+    }
+    if (login || signup) {
+        const char *name = pl_lower(pl_trim(pl_body_form_value(signup ? "newemail" : "login")));
+        const char *password = pl_body_form_value(signup ? "newpassword" : "password");
+        if (!pl_signin_allowed(name)) goto done;
+        if (signup) {
+            const char *role = pl_account_signup_role();
+            if (!role || !mfa_call("register", name, password, role, result, sizeof result)) goto done;
+            J *reply = jparse(result);
+            int registered = !!mfa_success(reply);
+            jfree(reply);
+            if (!registered) { pl_signin_result(name, 0); goto done; }
+        }
+        oidc_random(entry->binding);
+        int ok = mfa_call("sign-in", name, password, entry->binding, result, sizeof result)
+            && mfa_read_grant(result, entry->grant);
+        pl_signin_result(name, ok);
+        if (!ok) { memset(entry, 0, sizeof *entry); goto done; }
+    }
+    if (verify && (!mfa_call("verify-totp", entry->grant, entry->binding,
+                              pl_body_form_value("code"), result, sizeof result)
+                   || !mfa_read_grant(result, entry->grant))) goto done;
+    pl_new_visit();
+    if (logout) { location = "/"; status = 303; goto done; }
+    entry->visitor = rq->visitor;
+    entry->until = monotonic_seconds() + 300;
+    int full = verify;
+    if ((login || signup) && mfa_call("current", entry->grant, entry->binding, NULL, result, sizeof result)) {
+        J *reply = jparse(result);
+        full = !!mfa_success(reply);
+        jfree(reply);
+    }
+    location = full ? "/" : "/account-factor";
+    status = 303;
+done:
+    pthread_mutex_unlock(&mfa_visits_mu);
+    return 1;
+}
+
+
+/* Invoked by the generated account guard after matching its real route. */
+int64_t pl_mfa_refresh(int email_slot, int role_slot) {
+    int64_t *email = pl_user_slot(email_slot);
+    int64_t *role = pl_user_slot(role_slot);
+    *email = *role = (intptr_t)"";
+    char response[4096];
+    if (!mfa_current(rq->visitor, response, sizeof response)) return 0;
+    J *root = jparse(response);
+    J *value = NULL;
+    if (root && root->type == J_ARR && root->len == 2 &&
+        root->items[0]->type == J_STR && !strcmp(root->items[0]->s, "ok"))
+        value = root->items[1];
+    int ok = value && value->type == J_ARR && value->len == 2 &&
+        value->items[0]->type == J_STR && value->items[1]->type == J_STR &&
+        *value->items[0]->s;
+    if (ok) {
+        *email = (intptr_t)pl_strdup(value->items[0]->s);
+        *role = (intptr_t)pl_strdup(value->items[1]->s);
+    }
+    jfree(root);
+    return ok;
+}
 double pl_user_oidc_until(void);
 void pl_user_set_oidc_until(double until);
 void pl_rules_lock(int kind);
@@ -1821,6 +2081,8 @@ static void *rule_thread(void *file) {
                 status = 404;
                 buf_puts(&page, "Not found");
             }
+        } else if (mfa_routes()) {
+            /* Authored account routes use the trusted authority in the private profile. */
         } else if (rq->bad_upload) {
             handled = 1;
             status = 400;
@@ -1971,6 +2233,13 @@ static void *job_thread(void *arg) {
 /* Work on requests with as many rule threads as the computer has cores (PLAIN_WEB_THREADS to choose), until
    PLAIN_WEB_EXIT_AFTER requests were answered (for tests), or for ever. */
 void pl_web_serve(void (*the_rules)(void)) {
+    if (mfa_profile != !!pl_account_app_configured() ||
+        (mfa_profile && (oidc_source || uploads_enabled || shared_mode())))
+        pl_fail_kind("site", "The account authority profile and configuration must match.");
+#ifdef PL_ACCOUNT_RUNTIME
+    if (!pl_account_app_start())
+        pl_fail_kind("site", "The account authority could not start.");
+#endif
     rules = the_rules;
     pl_log_say = log_say;
     pthread_rwlockattr_t attr;
@@ -1998,6 +2267,9 @@ void pl_web_serve(void (*the_rules)(void)) {
     for (size_t i = 0; i < workers; i++) pthread_join(threads[i], NULL);
     for (size_t i = 0; i < running; i++) pthread_join(scheduled[i], NULL);
     ws_shutdown();
+#ifdef PL_ACCOUNT_RUNTIME
+    pl_account_app_stop();
+#endif
     pthread_mutex_lock(&mu);
     while (sending) pthread_cond_wait(&sent_cv, &mu);
     for (int i = 0; i < nwatchers; i++) close_connection(watchers[i].fd, watchers[i].ssl);
@@ -3357,7 +3629,10 @@ char *pl_app_piece(const char *kind, List *l) {
     buf_puts(&b, "");
     kind = nz(kind);
     if (!strcmp(kind, "typed check")) return typed_check(part(l, 0), part(l, 1));
-    if (!strcmp(kind, "websocket room")) return ws_open(part(l, 0), !strcmp(part(l, 1), "account"));
+    if (!strcmp(kind, "websocket room")) {
+        if (mfa_profile) { status = 404; return ""; }
+        return ws_open(part(l, 0), !strcmp(part(l, 1), "account"));
+    }
     if (!strcmp(kind, "websocket denied")) return ws_error(403,"{\"error\":\"Forbidden\"}");
     if (!strcmp(kind, "rest resource")) return rest_resource((char*)part(l, 0), part(l, 1));
     if (!strcmp(kind, "rest denied")) { rest_reply(403,"{\"error\":\"Forbidden\"}");return pl_strdup(""); }

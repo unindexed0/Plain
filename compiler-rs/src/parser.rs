@@ -9006,6 +9006,9 @@ impl<'a> Parser<'a> {
                 else_: RefCell::new(None),
             }),
         ];
+        if std::env::var("PLAIN_PRIVATE_MFA_REFRESH").as_deref() == Ok("1") {
+            return vec![at(St::Eval(builtin("mfa_refresh", vec![])))];
+        }
         if std::env::var("PLAIN_EXPERIMENTAL_OIDC").as_deref() == Ok("1") {
             vec![at(St::If { cond: builtin("oidc_current", vec![]), then: body(vec![]),
                              else_: RefCell::new(Some(refresh)) })]
