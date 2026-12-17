@@ -1,0 +1,5 @@
+Note: local editor fixture.
+a parcel has a contact name (text).
+set delivery to a new parcel with contact name "old".
+set the contact name of delivery to "new".
+say the contact name of delivery.

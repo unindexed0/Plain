@@ -160,6 +160,8 @@ The language also includes [exact money](examples/money.eng), [date and time con
 
 Use [the VS Code extension](editors/vscode/) and `plain lsp` for highlighting, diagnostics, and completion. `plain mcp` gives agents access to checking, explaining, running, and the [Plain writing guide](AGENTS.md). See the [full command reference](SPEC.md#12-tools).
 
+[The Neovim package](editors/neovim/) also provides highlighting, diagnostics, and completion.
+
 ## Documentation
 
 - [Writing guide](AGENTS.md) and [language reference](SPEC.md) cover the syntax and behavior.
