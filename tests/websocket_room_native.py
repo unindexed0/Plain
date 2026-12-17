@@ -185,7 +185,7 @@ def browsers(port):
     chromium=os.environ.get("PLAIN_TEST_CHROMIUM")
     if not chromium:
         return False
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
     site=f"http://127.0.0.1:{port}"
     with sync_playwright() as pw, contextlib.ExitStack() as ctx:
         engine=pw.chromium.launch(executable_path=chromium,headless=True,
@@ -198,7 +198,7 @@ def browsers(port):
         pa,pb=a.new_page(),b.new_page()
         for page in (pa,pb):
             page.goto(site+"/room.html")
-            page.wait_for_function("document.querySelector('#status').textContent === 'Connected'")
+            expect(page.locator("#status")).to_have_text("Connected")
             page.evaluate("window.wsTestDocument = 197")
         assert a.cookies()[0]["value"]!=b.cookies()[0]["value"]
         pa.locator("#message").fill("from browser A");pa.locator("#submit").click()
