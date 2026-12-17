@@ -33,7 +33,13 @@ def verified_port(child, notice):
         raise RuntimeError("The local fixture did not announce its listener.")
     port = int(match[1])
     proc = Path("/proc") / str(child.pid)
-    sockets = {os.readlink(fd) for fd in (proc / "fd").iterdir()}
+    sockets = set()
+    for fd in (proc / "fd").iterdir():
+        try:
+            sockets.add(os.readlink(fd))
+        except FileNotFoundError:
+            # A descriptor can close after the directory has been read.
+            continue
     with (proc / "net/tcp").open() as table:
         for line in table:
             row = line.split()

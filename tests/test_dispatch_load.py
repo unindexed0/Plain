@@ -2,11 +2,12 @@
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from bench.dispatch.measure import metrics, verified_port, verify
 
@@ -49,6 +50,24 @@ class DispatchLoad(unittest.TestCase):
         child.poll.return_value = 1
         with self.assertRaisesRegex(RuntimeError, "listener"):
             verified_port(child, "The site is running at http://localhost:8000")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "needs Linux procfs")
+    def test_listener_verification_ignores_closed_descriptor(self):
+        child = Mock(pid=os.getpid())
+        child.poll.return_value = None
+        table = Path("/proc") / str(child.pid) / "fd"
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            notice = f"The site is running at http://localhost:{port}"
+            with os.fdopen(os.dup(listener.fileno())) as transient:
+                closed = table / str(transient.fileno())
+            with patch.object(Path, "iterdir", return_value=iter((closed, table / str(listener.fileno())))):
+                self.assertEqual(verified_port(child, notice), port)
+            with patch.object(Path, "iterdir", return_value=iter((closed,))):
+                with self.assertRaisesRegex(RuntimeError, "No verified child-owned"):
+                    verified_port(child, notice)
 
     def test_no_arguments(self):
         script = Path(__file__).resolve().parents[1] / "bench/dispatch/measure.py"
