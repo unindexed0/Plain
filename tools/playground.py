@@ -184,6 +184,7 @@ def examples():
     return out
 
 
+OFFLINE_FILES = {"index.html", "offline.css", "offline-assets.js", "page.js"}
 class Handler(BaseHTTPRequestHandler):
     def send(self, status, body, kind="application/json"):
         data = body.encode("utf-8") if isinstance(body, str) else body
@@ -196,6 +197,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
+        offline = getattr(self.server, "plain_offline_assets", None)
+        if path == "/offline" or path.startswith("/offline/"):
+            if not offline:
+                return self.send(404, "Offline console is not mounted.", "text/plain")
+            if path == "/offline":
+                self.send_response(308)
+                self.send_header("Location", "/offline/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            name = path.removeprefix("/offline/") or "index.html"
+            if name not in OFFLINE_FILES:
+                return self.send(404, "No such offline asset.", "text/plain")
+            try:
+                with open(os.path.join(offline, name), "rb") as f:
+                    data = f.read()
+            except OSError:
+                return self.send(404, "Offline asset missing.", "text/plain")
+            return self.send(200, data, TYPES[os.path.splitext(name)[1]])
         if path in ("/docs", "/docs/"):
             self.send_response(302)
             self.send_header("Location", "/docs/index.html")
@@ -254,6 +274,15 @@ class Handler(BaseHTTPRequestHandler):
 def main(argv):
     port = int(argv[argv.index("--port") + 1]) if "--port" in argv else 8000
     server = ThreadingHTTPServer(("127.0.0.1" if "--local" in argv else "0.0.0.0", port), Handler)
+    if "--offline-assets" in argv:
+        index = argv.index("--offline-assets") + 1
+        if index == len(argv):
+            raise SystemExit("--offline-assets needs the static output directory")
+        folder = os.path.abspath(argv[index])
+        if not all(os.path.isfile(os.path.join(folder, name)) for name in OFFLINE_FILES):
+            raise SystemExit("Build the offline assets with tools/build_offline_playground.py first.")
+        server.plain_offline_assets = folder
+        print(f"Offline console: http://localhost:{server.server_port}/offline/", flush=True)
     print(f"Plain's site: http://localhost:{port}/  (compiler: {' '.join(compiler())})", flush=True)
     try:
         server.serve_forever()

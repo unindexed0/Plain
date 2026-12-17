@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; style-src 'self'">
+<title>Plain offline console</title>
+<link rel="stylesheet" href="offline.css">
+<main>
+<h1>Plain offline console</h1>
+<p>A single-file preview for whole numbers, selected lists and functions, and read-only records. Parallel maps run in order on one worker. No files, network, or input.</p>
+<label for="examples">Shipped examples</label>
+<select id="examples" disabled><option value="">Choose an example…</option></select>
+<label for="source">program.eng</label>
+<textarea id="source" spellcheck="false" rows="12" cols="60">set total to 3.
+repeat 2 times:
+  set total to total plus 4.
+say "Total: " and then total.
+</textarea>
+<div>
+<button id="check" disabled>Check</button>
+<button id="explain" disabled>Explain</button>
+<button id="run" disabled>Run offline</button>
+<button id="stop" disabled>Stop</button>
+</div>
+<p id="status" role="status">Loading the local compiler…</p>
+<pre id="output" aria-label="Program output"></pre>
+</main>
+<script src="offline-assets.js" defer></script>
+<script src="page.js" defer></script>
+</html>

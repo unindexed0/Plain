@@ -1,0 +1,531 @@
+//! Browser-only console target. Real checked Core in, a capability-free Wasm module out.
+use crate::core::{Ex, St, E, S};
+use crate::syntax::{EngError, Res};
+use crate::types::{Ty, Types};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+const FILE: &str = "program.eng";
+const MAX_SOURCE: usize = 8 * 1024;
+
+fn problem(line: u32, message: &str) -> EngError {
+    EngError::new(message, line, FILE)
+}
+
+fn action(source: &str, mode: u32) -> Res<Value> {
+    if source.len() > MAX_SOURCE {
+        return Err(problem(0, "The offline editor accepts at most 8192 UTF-8 bytes."));
+    }
+    // Match the parser's physical sentence boundaries, not lines or raw substrings.
+    for sentence in crate::syntax::split_sentences(source, FILE)? {
+        if crate::parser::starts_with_word(&sentence.text, &["use"]) {
+            return Err(problem(sentence.line, "Offline programs cannot use other files or packages."));
+        }
+    }
+    let p = crate::compile_source(source, FILE)?;
+    match mode {
+        0 => Ok(json!({"ok": true})),
+        1 => Ok(json!({"ok": true, "explain": crate::explain::explain(&p.prog, &p.types, FILE)})),
+        2 => {
+            let mut emit = Emitter { types: &p.types, code: vec![], texts: vec![],
+                vars: HashMap::new(), locals: 0 };
+            if let Err(err)=emit.body(&p.prog) { return interpret(&p.prog).ok_or(err); }
+            let wasm = emit.finish();
+            Ok(json!({"ok": true, "wasm": wasm, "texts": emit.texts}))
+        }
+        _ => Err(problem(0, "Unknown offline compiler action.")),
+    }
+}
+
+fn uint(out: &mut Vec<u8>, mut n: usize) {
+    while n >= 128 {
+        out.push((n as u8 & 127) | 128);
+        n >>= 7;
+    }
+    out.push(n as u8);
+}
+
+fn signed(out: &mut Vec<u8>, mut n: i64) {
+    loop {
+        let b = (n as u8) & 127;
+        n >>= 7;
+        if (n == 0 && b & 64 == 0) || (n == -1 && b & 64 != 0) {
+            out.push(b);
+            break;
+        }
+        out.push(b | 128);
+    }
+}
+
+fn section(out: &mut Vec<u8>, kind: u8, data: &[u8]) {
+    out.push(kind);
+    uint(out, data.len());
+    out.extend_from_slice(data);
+}
+
+struct Emitter<'a> {
+    types: &'a Types,
+    code: Vec<u8>,
+    texts: Vec<String>,
+    vars: HashMap<String, usize>,
+    locals: usize, // All locals are signed 64-bit; booleans exist only on the stack.
+}
+
+impl Emitter<'_> {
+    fn local(&mut self) -> usize {
+        let old = self.locals;
+        self.locals += 1;
+        old
+    }
+
+    fn op(&mut self, opcode: u8, index: usize) {
+        self.code.push(opcode);
+        uint(&mut self.code, index);
+    }
+
+    fn int(&mut self, value: i64) {
+        self.code.push(0x42);
+        signed(&mut self.code, value);
+    }
+
+    fn name(&self, e: &E, name: &str) -> bool {
+        matches!(self.types.of(e), Ty::C(t) if t.name == name)
+    }
+
+    fn unsupported(line: u32) -> EngError {
+        problem(line, "The offline Run target supports only a subset of whole-number, list, and function programs. No files, network, foreign code or input.")
+    }
+
+    fn integer(&mut self, e: &E, line: u32) -> Res<()> {
+        if !self.name(e, "Int") {
+            return Err(Self::unsupported(line));
+        }
+        match &e.k {
+            Ex::Num(n) => self.int(*n),
+            Ex::Var(v) if v.scope == "global" => {
+                let id = *self.vars.get(&v.name).ok_or_else(|| Self::unsupported(line))?;
+                self.op(0x20, id);
+            }
+            Ex::Bin(op, l, r) if matches!(op.as_str(), "/" | "%") => {
+                // Native signed division truncates toward zero and wraps MIN / -1.
+                // Wasm i64.div_s would trap for that input; explicitly preserve native behavior.
+                let a = self.local();
+                let b = self.local();
+                self.integer(l, line)?;
+                self.op(0x21, a);
+                self.integer(r, line)?;
+                self.op(0x22, b);
+                self.code.extend_from_slice(&[0x50, 0x04, 0x40, 0x41, 0x7f]); // if zero, text(-1) raises the arithmetic diagnostic
+                self.op(0x10, 1);
+                self.code.push(0x0b);
+                self.op(0x20, b);
+                self.int(-1);
+                self.code.extend_from_slice(&[0x51, 0x04, 0x7e]);
+                self.int(0);
+                if op == "/" {
+                    self.op(0x20, a);
+                    self.code.push(0x7d);
+                }
+                self.code.push(0x05);
+                self.op(0x20, a);
+                self.op(0x20, b);
+                self.code.push(if op == "/" { 0x7f } else { 0x81 });
+                self.code.push(0x0b);
+            }
+            Ex::Bin(op, l, r) => {
+                let ins = match op.as_str() {
+                    "+" => 0x7c, "-" => 0x7d, "*" => 0x7e,
+                    _ => return Err(Self::unsupported(line)),
+                };
+                self.integer(l, line)?;
+                self.integer(r, line)?;
+                self.code.push(ins);
+            }
+            _ => return Err(Self::unsupported(line)),
+        }
+        Ok(())
+    }
+
+    fn condition(&mut self, e: &E, line: u32) -> Res<()> {
+        match &e.k {
+            Ex::Truth | Ex::BoolLit(true) => self.code.extend_from_slice(&[0x41, 1]),
+            Ex::BoolLit(false) => self.code.extend_from_slice(&[0x41, 0]),
+            Ex::Logic(op, args) if op == "not" && args.len() == 1 => {
+                self.condition(&args[0], line)?;
+                self.code.push(0x45);
+            }
+            Ex::Logic(op, args) if matches!(op.as_str(), "and" | "or") && !args.is_empty() => {
+                self.condition(&args[0], line)?;
+                for arg in &args[1..] {
+                    self.code.extend_from_slice(&[0x04, 0x7f]);
+                    if op == "and" {
+                        self.condition(arg, line)?;
+                        self.code.extend_from_slice(&[0x05, 0x41, 0]);
+                    } else {
+                        self.code.extend_from_slice(&[0x41, 1, 0x05]);
+                        self.condition(arg, line)?;
+                    }
+                    self.code.push(0x0b);
+                }
+            }
+            Ex::Cmp { op, left, right, .. } => {
+                let ins = match op.as_str() {
+                    "==" => 0x51, "!=" => 0x52, "<" => 0x53,
+                    ">" => 0x55, "<=" => 0x57, ">=" => 0x59,
+                    _ => return Err(Self::unsupported(line)),
+                };
+                self.integer(left, line)?;
+                self.integer(right, line)?;
+                self.code.push(ins);
+            }
+            _ => return Err(Self::unsupported(line)),
+        }
+        Ok(())
+    }
+
+    fn body(&mut self, body: &[S]) -> Res<()> {
+        for s in body {
+            let line = s.line;
+            match &s.k {
+                St::Assign { target, expr } => {
+                    let Ex::Var(v) = &target.k else { return Err(Self::unsupported(line)); };
+                    if v.scope != "global" || !self.name(target, "Int") {
+                        return Err(Self::unsupported(line));
+                    }
+                    self.integer(expr, line)?;
+                    let id = if let Some(&id) = self.vars.get(&v.name) { id } else {
+                        let id = self.local();
+                        self.vars.insert(v.name.clone(), id);
+                        id
+                    };
+                    self.op(0x21, id);
+                }
+                St::Print(parts) => {
+                    for part in parts {
+                        if let Ex::Text(text) = &part.k {
+                            // Native console prints C strings.
+                            let text = text.split('\0').next().unwrap_or_default();
+                            let id = self.texts.len();
+                            self.code.push(0x41);
+                            signed(&mut self.code, id as i64);
+                            self.texts.push(text.to_owned());
+                            self.op(0x10, 1);
+                        } else {
+                            self.integer(part, line)?;
+                            self.op(0x10, 0);
+                        }
+                    }
+                    self.op(0x10, 2);
+                }
+                St::If { cond, then, else_ } => {
+                    self.condition(cond, line)?;
+                    self.code.extend_from_slice(&[0x04, 0x40]);
+                    let before = self.vars.clone();
+                    self.body(&then.borrow())?;
+                    self.vars.clone_from(&before);
+                    if let Some(other) = &*else_.borrow() {
+                        self.code.push(0x05);
+                        self.body(other)?;
+                        self.vars.clone_from(&before);
+                    }
+                    self.code.push(0x0b);
+                }
+                St::While { cond, body } => {
+                    self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+                    self.condition(cond, line)?;
+                    self.code.extend_from_slice(&[0x45, 0x0d, 1]);
+                    let before = self.vars.clone();
+                    self.body(&body.borrow())?;
+                    self.vars = before;
+                    self.code.extend_from_slice(&[0x0c, 0, 0x0b, 0x0b]);
+                }
+                St::Repeat { count, body } => {
+                    let left = self.local();
+                    self.integer(count, line)?;
+                    self.op(0x21, left);
+                    self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+                    self.op(0x20, left);
+                    self.int(0);
+                    self.code.extend_from_slice(&[0x57, 0x0d, 1]);
+                    let before = self.vars.clone();
+                    self.body(&body.borrow())?;
+                    self.vars = before;
+                    self.op(0x20, left);
+                    self.int(1);
+                    self.code.push(0x7d);
+                    self.op(0x21, left);
+                    self.code.extend_from_slice(&[0x0c, 0, 0x0b, 0x0b]);
+                }
+                _ => return Err(Self::unsupported(line)),
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Vec<u8> {
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        section(&mut module, 1, &[3, 0x60, 1, 0x7e, 0, 0x60, 1, 0x7f, 0, 0x60, 0, 0]);
+        let mut imports = vec![3];
+        for (index, name) in [b"number".as_slice(), b"text", b"line"].into_iter().enumerate() {
+            imports.extend_from_slice(&[4, b'h', b'o', b's', b't', name.len() as u8]);
+            imports.extend_from_slice(name);
+            imports.extend_from_slice(&[0, index as u8]); // Function and its signature.
+        }
+        section(&mut module, 2, &imports);
+        section(&mut module, 3, &[1, 2]); // One () -> () function.
+        section(&mut module, 7, &[1, 3, b'r', b'u', b'n', 0, 3]);
+        let mut body = vec![1];
+        uint(&mut body, self.locals);
+        body.push(0x7e);
+        body.append(&mut self.code);
+        body.push(0x0b);
+        let mut code = vec![1];
+        uint(&mut code, body.len());
+        code.append(&mut body);
+        section(&mut module, 10, &code);
+        module
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod interface {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static INPUT: RefCell<[u8; MAX_SOURCE]> = const { RefCell::new([0; MAX_SOURCE]) };
+        static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[no_mangle]
+    pub extern "C" fn plain_browser_input() -> *mut u8 {
+        INPUT.with(|p| p.borrow_mut().as_mut_ptr())
+    }
+
+    #[no_mangle]
+    pub extern "C" fn plain_browser_request(size: usize, mode: u32) -> usize {
+        let result = INPUT.with(|p| {
+            let p = p.borrow();
+            let source = p.get(..size).and_then(|b| std::str::from_utf8(b).ok())
+                .ok_or_else(|| problem(0, "Invalid or oversized UTF-8 program."))?;
+            action(source, mode)
+        });
+        let result = result.unwrap_or_else(|error| {
+            json!({"ok": false, "line": error.line, "message": error.message})
+        });
+        OUTPUT.with(|p| {
+            let bytes = serde_json::to_vec(&result).expect("JSON values serialize");
+            let size = bytes.len();
+            *p.borrow_mut() = bytes;
+            size
+        })
+    }
+
+    #[no_mangle]
+    pub extern "C" fn plain_browser_output() -> *const u8 {
+        OUTPUT.with(|p| p.borrow().as_ptr())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authored_frontend_and_target() {
+        let source = "set total to 3.\nrepeat 2 times:\n  set total to total plus 4.\nsay \"Total: \" and then total.\n";
+        assert_eq!(action(source, 0).unwrap()["ok"], true);
+        assert!(action(source, 1).unwrap()["explain"].as_str().unwrap().contains("total"));
+        let artifact = action(source, 2).unwrap();
+        assert_eq!(artifact["wasm"][0], 0);
+        assert_eq!(artifact["texts"][0], "Total: ");
+        assert!(action("say \"valid\". use \"outside.eng\".", 0).unwrap_err().message.contains("cannot use"));
+        assert!(action("write \"bad\" to file \"target\".", 2).is_err());
+    }
+}
+
+// The fallback executes checked Core inside the same import-free, memory-capped
+// Wasm instance. No source-to-JS bridge, ambient I/O, or calls to host libraries.
+type Frame = HashMap<String,Datum>;
+#[derive(Clone)]
+enum Datum {
+    Int(i64), Text(String), List(Vec<Datum>), Record(crate::core::Kind, Frame), Closure(E,Frame),
+}
+use Datum::*;
+fn key(e:&E)->Option<String>{
+    if let Ex::Var(v)=&e.k {Some(v.name.clone())} else {None}
+}
+fn number(d:Datum)->Option<i64>{if let Int(n)=d {Some(n)}else{None}}
+fn list(d:Datum)->Option<Vec<Datum>>{if let List(l)=d{Some(l)}else{None}}
+fn show(d:Datum)->Option<String>{
+    Some(match d{
+        Int(n)=>n.to_string(),Text(t)=>t,Closure(..)=>"function".into(),
+        Record(..)=>return None,
+        List(l)=>{
+            if l.is_empty(){return None}
+            let mut s=String::new();
+            let n=l.len();
+            for(i,item) in l.into_iter().enumerate(){
+                if i>0{s.push_str(if i+1==n{" and "}else{", "})}
+                s.push_str(&show(item)?);
+            }
+            s
+        }
+    })
+}
+#[derive(Default)]
+struct CoreRun {
+    line: std::cell::Cell<u32>,
+    division_by_zero: std::cell::Cell<Option<u32>>,
+}
+
+impl CoreRun {
+fn invoke(&self, d:Datum,args:Vec<Datum>)->Option<Datum>{
+    let Closure(e,mut f)=d else{return None};
+    let Ex::Lambda{params,body,..}=&e.k else{return None};
+    if args.len()!=params.len(){return None}
+    f.extend(params.iter().cloned().zip(args));
+    self.eval(body,&mut f)
+}
+fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
+    Some(match &e.k{
+        Ex::Num(n)=>Int(*n), Ex::Text(t)=>Text(t.clone()),
+        Ex::Var(v)=>f.get(&v.name)?.clone(),
+        Ex::ListLit(xs)=>List(xs.iter().map(|x|self.eval(x,f)).collect::<Option<_>>()?),
+        // Only fully initialized records with scalar fields. No inheritance,
+        // default initialization, field assignment or command dispatch here.
+        Ex::New(kind, values) if kind.parent.is_empty() && kind.members.is_empty()
+            && values.len() == kind.fields.len() => {
+            let mut fields = Frame::new();
+            for (field, value) in values {
+                if !kind.fields.contains(field) { return None; }
+                let value = self.eval(value, f)?;
+                if !matches!(value, Int(_) | Text(_)) || fields.insert(field.clone(), value).is_some() {
+                    return None;
+                }
+            }
+            Record(kind.clone(), fields)
+        }
+        Ex::Field { obj, field, kind, .. } => {
+            let Record(actual, fields) = self.eval(obj, f)? else { return None; };
+            if !std::rc::Rc::ptr_eq(&actual, kind.borrow().as_ref()?) { return None; }
+            fields.get(field)?.clone()
+        }
+        Ex::Bin(op,l,r)=>{
+            let a=number(self.eval(l,f)?)?;
+            let b=number(self.eval(r,f)?)?;
+            Int(match op.as_str(){
+                "+"=>a.wrapping_add(b),"-"=>a.wrapping_sub(b),"*"=>a.wrapping_mul(b),
+                "/" | "%" => {
+                    if b == 0 {
+                        self.division_by_zero.set(Some(self.line.get()));
+                        return None;
+                    }
+                    if op == "/" { a.wrapping_div(b) } else { a.wrapping_rem(b) }
+                },
+                _=>return None
+            })
+        }
+        Ex::Cmp{op,left,right,..}=>{
+            let a=self.eval(left,f)?;
+            let b=self.eval(right,f)?;
+            Int(match (a,b){
+                (Text(x),Text(y)) if op=="starts" && x.is_ascii() && y.is_ascii()=>x.to_lowercase().starts_with(&y.to_lowercase()),
+                (Int(x),Int(y))=>match op.as_str(){
+                    "=="=>x==y,">"=>x>y,">="=>x>=y,"<"=>x<y,"<="=>x<=y,_=>return None
+                },_=>return None
+            } as i64)
+        }
+        Ex::Builtin(name,args) if name=="largest"=>{
+            Int(list(self.eval(args.first()?,f)?)?.into_iter().map(number).collect::<Option<Vec<_>>>()?.into_iter().max()?)
+        }
+        Ex::Call{func,args}=>{
+            let fun=func.borrow();
+            let mut frame=Frame::new();
+            for (p,a) in fun.params.iter().zip(args){frame.insert(p.clone(),self.eval(a,f)?);}
+            let line = self.line.get();
+            let result = self.block(&fun.body.borrow(), &mut frame, &mut String::new(), false);
+            self.line.set(line);
+            result??
+        }
+        Ex::Lambda{captures,..}=>{
+            let mut frame=Frame::new();
+            for (inner,outer) in captures{frame.insert(key(inner)?,self.eval(outer,f)?);}
+            Closure(e.clone(),frame)
+        }
+        Ex::Apply{func,args}=>self.invoke(self.eval(func,f)?,args.iter().map(|x|self.eval(x,f)).collect::<Option<_>>()?)?,
+        Ex::Comprehension{var,items,expr,cond}=>{
+            let mut result=vec![];
+            let mut local=f.clone();
+            for d in list(self.eval(items,f)?)?{
+                local.insert(key(var)?,d.clone());
+                if let Some(c)=cond{if number(self.eval(c,&mut local)?)?==0{continue}}
+                result.push(if let Some(x)=expr{self.eval(x,&mut local)?}else{d});
+            }
+            List(result)
+        }
+        // Sequential reference semantics, not a browser thread pool.
+        Ex::Parallel{items,value,keep}=>{
+            let mut result=vec![];
+            for d in list(self.eval(items,f)?)?{
+                if let Some(k)=keep{if number(self.invoke(self.eval(k,f)?,vec![d.clone()])?)?==0{continue}}
+                result.push(if let Some(v)=value{self.invoke(self.eval(v,f)?,vec![d])?}else{d});
+            }
+            List(result)
+        }
+        _=>return None
+    })
+}
+fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Option<Datum>>{
+    for s in body{
+        self.line.set(s.line);
+        match &s.k{
+            St::FuncDef(_)=>{},
+            St::Assign{target,expr}=>{let d=self.eval(expr,f)?;f.insert(key(target)?,d);}
+            St::AddTo{target,expr,..}=>{
+                let n=number(self.eval(target,f)?)?.wrapping_add(number(self.eval(expr,f)?)?);
+                f.insert(key(target)?,Int(n));
+            }
+            St::Print(parts) if console=>{
+                let mut line=String::new();
+                for p in parts{
+                    let t=show(self.eval(p,f)?)?;
+                    if !t.is_empty() && !line.is_empty() && !line.ends_with([' ','\n','\r','\t','(','[']) && !t.starts_with([' ','\n','\r','\t','.',',','!','?',';',':',')',']']){line.push(' ')}
+                    line.push_str(&t);
+                }
+                if out.len()+line.len()>=65536{return None}
+                out.push_str(&line);out.push('\n');
+            }
+            St::While{cond,body}=>while { self.line.set(s.line); number(self.eval(cond,f)?)? != 0 } {
+                if let Some(d)=self.block(&body.borrow(),f,out,console)?{return Some(Some(d))}
+            },
+            St::If{cond,then,else_}=>{
+                let other=else_.borrow();
+                let yes=then.borrow();
+                let arm=if number(self.eval(cond,f)?)?!=0{yes.as_slice()}else{other.as_deref().unwrap_or_default()};
+                if let Some(d)=self.block(arm,f,out,console)?{return Some(Some(d))}
+            }
+            St::ForEach{var,items,body,..}=>{
+                for d in list(self.eval(items,f)?)?{
+                    f.insert(key(var)?,d);
+                    if let Some(d)=self.block(&body.borrow(),f,out,console)?{return Some(Some(d))}
+                }
+            }
+            St::Return(Some(x))=>return Some(Some(self.eval(x,f)?)),
+            _=>return None
+        }
+    }
+    Some(None)
+}
+}
+
+fn interpret(body: &[S]) -> Option<Value> {
+    let mut out = String::new();
+    let run = CoreRun::default();
+    if run.block(body, &mut Frame::new(), &mut out, true).is_some() {
+        Some(json!({"ok": true, "console": out}))
+    } else {
+        let line = run.division_by_zero.get()?;
+        Some(json!({"ok": true, "console": out, "runtime_error": format!("line {line}: Division by zero.")}))
+    }
+}

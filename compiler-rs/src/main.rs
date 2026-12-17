@@ -4,6 +4,7 @@ mod api;
 mod app_tests;
 mod channel_preview;
 mod project_tests;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))] mod browser;
 mod core;
 mod dates;
 mod definition;
@@ -149,6 +150,8 @@ fn finish_incremental_build(program: &Program, out: &str, root: &std::path::Path
     Ok(())
 }
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))] fn main() {}
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
     if all.first().is_some_and(|cmd| cmd == "migrate-edition") {
