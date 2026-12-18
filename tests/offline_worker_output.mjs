@@ -38,5 +38,7 @@ for (const count of [2, 64, 65]) {
     await run(count, 'a'.repeat(1023), false);
     await run(count, 'a'.repeat(1023), true);
     await run(count, '\u00e9'.repeat(511)+'q', true);
+    await run(count, '\u00e9'.repeat(511)+'q', false);
+    await run(count, '\u{1f642}'.repeat(255)+'abc', false);
 }
 console.log('Output limits preserve only complete console lines.');

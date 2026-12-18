@@ -40,10 +40,14 @@ self.onmessage = async ({ data: { compiler, source, mode } }) => {
       if (pending) postMessage({ out: pending });
       pending = "";
     }
+    const encoder = new TextEncoder();
+    let stagedBytes = 0;
     function write(text) {
-      if (text.length > MAX_OUTPUT - count - staged.length) {
+      const bytes = encoder.encode(text).length;
+      if (bytes > MAX_OUTPUT - count - stagedBytes) {
         throw new Error("The program exceeded the output limit.");
       }
+      stagedBytes += bytes;
       staged += text;
     }
     const space = (char) => char === " " || char === "\t" || char === "\r" || char === "\n";
@@ -65,7 +69,8 @@ self.onmessage = async ({ data: { compiler, source, mode } }) => {
       },
       line: () => {
         write("\n");
-        count += staged.length;
+        count += stagedBytes;
+        stagedBytes = 0;
         pending += staged;
         staged = "";
         last = "";
