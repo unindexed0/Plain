@@ -375,6 +375,88 @@ fn show(d:Datum)->Option<String>{
         }
     })
 }
+// The offline subset reads complete JSON documents but never reserializes a
+// selected fragment. Keep both scan work and recursion bounded before parsing.
+fn json_ws(s: &str) -> &str {
+    s.trim_start_matches([' ', '\r', '\n', '\t'])
+}
+
+fn json_token<'a, T: serde_core::Deserialize<'a>>(s: &'a str) -> Option<(T, &'a str)> {
+    let mut tokens = serde_json::Deserializer::from_str(s).into_iter::<T>();
+    let value = tokens.next()?.ok()?;
+    Some((value, json_ws(s.get(tokens.byte_offset()..)?)))
+}
+
+fn json_raw(s: &str) -> Option<(&str, &str)> {
+    let (value, rest) = json_token::<&serde_json::value::RawValue>(s)?;
+    Some((value.get(), rest))
+}
+
+fn json_member(s: &str) -> Option<(String, &str, &str)> {
+    let (key, rest) = json_token::<String>(s)?;
+    let (value, rest) = json_raw(json_ws(rest.strip_prefix(':')?))?;
+    Some((key, value, rest))
+}
+
+fn json_preview(raw: &str, path: &str, op: &str) -> Option<Datum> {
+    if raw.len() > 4096 || path.len() > 4096 || path.contains('\0') {
+        return None;
+    }
+    // Validate both UTF-8 string decoding and the structural budget, skipping
+    // complete string tokens before counting braces and brackets.
+    let mut cursor = raw;
+    let mut containers = 0;
+    loop {
+        let boundary = cursor.find('"').unwrap_or(cursor.len());
+        containers += cursor[..boundary].bytes().filter(|b| matches!(b, b'{' | b'[')).count();
+        if containers > 32 { return None; }
+        if boundary == cursor.len() { break; }
+        let (text, rest) = json_token::<String>(&cursor[boundary..])?;
+        if text.contains('\0') { return None; }
+        cursor = rest;
+    }
+    let (mut fragment, rest) = json_raw(json_ws(raw))?;
+    if !rest.is_empty() { return None; }
+    if !path.is_empty() {
+        for part in path.split('.') {
+            if let Some(array) = fragment.strip_prefix('[') {
+                if part.is_empty() || part.len() > 9 || !part.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let index = part.parse::<usize>().ok()?.checked_sub(1)?;
+                let mut tail = json_ws(array);
+                for _ in 0..index {
+                    tail = json_ws(json_raw(tail)?.1.strip_prefix(',')?);
+                }
+                fragment = json_raw(tail)?.0;
+            } else {
+                let mut tail = json_ws(fragment.strip_prefix('{')?);
+                fragment = loop {
+                    let (key, value, rest) = json_member(tail)?;
+                    if key == part { break value; }
+                    tail = json_ws(rest.strip_prefix(',')?);
+                };
+            }
+        }
+    }
+    match op {
+        "json_text" => Some(Text(serde_json::from_str(fragment).ok()?)),
+        "json_json" => Some(Text(fragment.to_owned())),
+        "json_keys" => {
+            let mut tail = json_ws(fragment.strip_prefix('{')?);
+            let mut keys = Vec::new();
+            while !tail.starts_with('}') {
+                let (key, _, rest) = json_member(tail)?;
+                keys.push(Text(key));
+                if rest.starts_with('}') { break; }
+                tail = json_ws(rest.strip_prefix(',')?);
+            }
+            Some(List(keys))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct CoreRun {
     line: std::cell::Cell<u32>,
@@ -392,6 +474,11 @@ fn invoke(&self, d:Datum,args:Vec<Datum>)->Option<Datum>{
 }
 fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
     Some(match &e.k{
+        Ex::Builtin(op,args) if matches!(op.as_str(), "json_text" | "json_json" | "json_keys") && args.len() == 2 => {
+            let Text(path) = self.eval(&args[0], f)? else { return None; };
+            let Text(raw) = self.eval(&args[1], f)? else { return None; };
+            json_preview(&raw, &path, op)?
+        }
         Ex::Num(n)=>Int(*n), Ex::Text(t)=>Text(t.clone()),
         Ex::Var(v)=>f.get(&v.name)?.clone(),
         Ex::ListLit(xs)=>List(xs.iter().map(|x|self.eval(x,f)).collect::<Option<_>>()?),
