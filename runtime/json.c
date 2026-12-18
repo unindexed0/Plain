@@ -226,14 +226,45 @@ void json_text(Buf *b, const char *s) {
 
 /* the shortest decimal that reads back as the same number, as Python's json writes it */
 void json_float(Buf *b, double x) {
-    char tmp[40];
+    char tmp[40], digits[18];
     if (x != x || x - x != 0) x = 0;
-    for (int digits = 1; digits <= 17; digits++) {
-        snprintf(tmp, sizeof tmp, "%.*g", digits, x);
+    for (int places = 0; places < 17; places++) {
+        snprintf(tmp, sizeof tmp, "%.*e", places, x);
         if (strtod(tmp, NULL) == x) break;
     }
-    if (!strpbrk(tmp, ".eni")) strcat(tmp, ".0");
-    buf_puts(b, tmp);
+    // Keep the selected round-trip digits, but use the reference notation.
+    const char *p = tmp;
+    const char *exponent = strchr(p, 'e');
+    if (!exponent) {
+        buf_puts(b, tmp);
+        return;
+    }
+    if (*p == '-') {
+        buf_putc(b, '-');
+        p++;
+    }
+    int exp = atoi(exponent + 1), count = 0;
+    for (; p < exponent; p++)
+        if (*p != '.') digits[count++] = *p;
+    while (count > 1 && digits[count - 1] == '0') count--;
+    digits[count] = '\0';
+    if (exp < -4 || exp >= 16) {
+        buf_putc(b, digits[0]);
+        if (count > 1) {
+            buf_putc(b, '.');
+            buf_puts(b, digits + 1);
+        }
+        snprintf(tmp, sizeof tmp, "e%+03d", exp);
+        buf_puts(b, tmp);
+    } else if (exp < 0) {
+        buf_puts(b, "0.");
+        for (int i = -1; i > exp; i--) buf_putc(b, '0');
+        buf_puts(b, digits);
+    } else {
+        for (int i = 0; i <= exp; i++) buf_putc(b, i < count ? digits[i] : '0');
+        buf_putc(b, '.');
+        buf_puts(b, count > exp + 1 ? digits + exp + 1 : "0");
+    }
 }
 
 /* field "first name" is written as "first_name" */

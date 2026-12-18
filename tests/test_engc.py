@@ -3249,6 +3249,22 @@ class InTheBackground(unittest.TestCase):
 
 
 class ExactNumbers(unittest.TestCase):
+    def test_json_number_notation(self):
+        text = ('say 500 yen as json.\n'
+                'say -500 yen as json.\n'
+                'say -0.0 as json.\n'
+                'say 0.0001 as json.\n'
+                'say 0.00001 as json.\n'
+                'say 1000000000000000.0 as json.\n'
+                'say 10000000000000000.0 as json.\n'
+                'say 12345678901234568.0 as json.\n'
+                'say (1500 euros / 2) rounded as json.\n'
+                'say (1 exactly / 40) as json.\n')
+        expected = ("500.0\n-500.0\n-0.0\n0.0001\n1e-05\n1000000000000000.0\n"
+                    "1e+16\n1.2345678901234568e+16\n750.0\n0.025\n")
+        self.assertEqual(run_text(text), expected)
+        self.assertEqual(native(text), (expected, "", 0))
+
     def test_long_terminating_decimals(self):
         text = src("exact-rendering.eng")
         expected = src("exact-rendering.expected")
