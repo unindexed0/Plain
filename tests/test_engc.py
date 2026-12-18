@@ -67,6 +67,21 @@ class SameMeaning(unittest.TestCase):
                 self.assertEqual(core(text), core(text.replace("is no greater than", "is at most")))
                 self.assertEqual(run_text(text), expected + "\n")
 
+    def test_whole_number_sum_wraps(self):
+        text = (
+            'set high to 9223372036854775807.\n'
+            'set low to 0 - high - 1.\n'
+            'say the sum of (high and 1).\n'
+            'say the sum of (low and -1).\n'
+            'say the sum of (high, 4 and -4).\n'
+            'say the sum of (high, high and high).\n'
+            'say the sum of (every n in (1 and 2) where n is greater than 3).\n'
+            'say the sum of (1.50 and 2.25).\n'
+        )
+        expected = "-9223372036854775808\n9223372036854775807\n9223372036854775807\n9223372036854775805\n0\n3.75\n"
+        self.assertEqual(run_text(text), expected)
+        self.assertEqual(native(text), (expected, "", 0))
+
     def test_hello_variants_share_core_ir(self):
         expected = 'Repeat(Int(5))\n  Print(Text("Hello"))'
         for name in ("hello_print.eng", "hello_repeat.eng", "hello_say.eng", "hello_plain.eng"):

@@ -703,6 +703,8 @@ class Interpreter:
             kind = self.T(e).name
             if kind.startswith("Money:"):
                 return self.whole_money(sum(a))
+            if kind == "Int":
+                return wrap(sum(a))
             return sum(a, 0.0 if kind == "Float" else 0)
         if n == "average":
             if not a:
