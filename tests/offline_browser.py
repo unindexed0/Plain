@@ -256,9 +256,17 @@ say 1 / 0.
             page.locator("#run").click()
             expect(status).to_have_text("Finished.")
             assert out.text_content() == "short-circuited\n"
-            source.fill("say 1 / 0.")
-            page.locator("#run").click()
-            expect(out).to_have_text("Division by zero.")
+            for operator in ("/", "mod"):
+                authored = 'say "Before division.".\n' + "\n" * 69 + f"say 1 {operator} 0."
+                fixture.write_text(authored, encoding="utf-8")
+                source.fill(authored)
+                page.locator("#run").click()
+                expect(status).to_have_text("Stopped with a problem.")
+                assert out.text_content() == "Before division.\nline 71: Division by zero.\n"
+                for cmd in [cli] + ([[args.native]] if args.native else []):
+                    failed = subprocess.run([*cmd, "run", str(fixture)], capture_output=True, text=True)
+                    assert failed.returncode == 1 and failed.stdout == "Before division.\n", failed
+                    assert ("line 71:" in failed.stderr or ":71:" in failed.stderr) and "Division by zero." in failed.stderr
             source.fill(LONG)
             page.locator("#run").click()
             expect(status).to_have_text("Running…")

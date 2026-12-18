@@ -61,9 +61,9 @@ self.onmessage = async ({ data: { compiler, source, mode } }) => {
     const { exports } = await WebAssembly.instantiate(program, { host: {
       number: (value) => piece(String(value)),
       text: (index) => {
-        if (index === -1) {
+        if (index < 0) {
           flush();
-          throw new Error("Division by zero.");
+          throw new Error("line " + (-index) + ": Division by zero.");
         }
         piece(answer.texts[index]);
       },

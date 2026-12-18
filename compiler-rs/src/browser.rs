@@ -115,7 +115,8 @@ impl Emitter<'_> {
                 self.op(0x21, a);
                 self.integer(r, line)?;
                 self.op(0x22, b);
-                self.code.extend_from_slice(&[0x50, 0x04, 0x40, 0x41, 0x7f]); // if zero, text(-1) raises the arithmetic diagnostic
+                self.code.extend_from_slice(&[0x50, 0x04, 0x40, 0x41]);
+                signed(&mut self.code, -i64::from(line)); // Negative text indices carry the authored arithmetic-error line.
                 self.op(0x10, 1);
                 self.code.push(0x0b);
                 self.op(0x20, b);
