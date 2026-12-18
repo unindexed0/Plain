@@ -176,7 +176,7 @@ if 0.1 dollars + 0.2 dollars is 0.3 dollars, say "exact".
 - Whatever could give part of a cent (multiplying by a decimal, dividing by a number, `the average of`) gives an amount that must be rounded. It can't be kept, printed, compared or passed on until `rounded` (to the nearest cent, halves away from zero), `rounded up` or `rounded down` is written; without it the program does not compile. Until it is rounded the arithmetic is exact: `(price * 0.15 + fee) rounded` is rounded once.
 - Money divided by money of the same currency gives a decimal number. `x as a decimal` turns an amount into a decimal number.
 - Printing: `19.99 dollars`, `1999.00 euros`, `500 yen`. In JSON an amount is written as a number: `19.99`.
-- `the sum of`, `the largest of`, `the smallest of`, sorting and comparisons work with money.
+- `the sum of`, `the largest of`, `the smallest of`, sorting and comparisons work with money. A sum raises a `money` error if the final total does not fit in a signed 64-bit count of the currency's smallest unit.
 
 ### 3.4.2 Exact numbers
 

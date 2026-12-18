@@ -415,6 +415,28 @@ class Money(unittest.TestCase):
                 self.assertEqual(out, "before\n")
                 self.assertIn("money_overflow.eng, line 3: This amount of money is too large.", " ".join(err.split()))
 
+    def test_money_sum_checks_final_total(self):
+        text = (
+            'set high to 9223372036854775807.\n'
+            'set low to 0 - high - 1.\n'
+            'set maximum to high yen.\n'
+            'set minimum to low yen.\n'
+            'set surplus to maximum and 1 yen.\n'
+            'set deficit to minimum and -1 yen.\n'
+            'set cancelling to maximum, 1 yen and -1 yen.\n'
+            'set ordinary to 1.25 dollars, -0.25 dollars and 2.00 dollars.\n'
+            'say the sum of ordinary.\n'
+            'try to say the sum of surplus, and if that fails, say the error kind.\n'
+            'try to say the sum of deficit, and if that fails, say the error kind.\n'
+            'say the sum of cancelling.\n'
+            'say the sum of (every value in ordinary where value is greater than 10 dollars).\n'
+            'say the sum of (minimum and 0 yen).\n'
+            'say the sum of (2 and 3).\n'
+        )
+        expected = "3.00 dollars\nmoney\nmoney\n9223372036854775807 yen\n0.00 dollars\n-9223372036854775808 yen\n5\n"
+        self.assertEqual(run_text(text), expected)
+        self.assertEqual(native(text), (expected, "", 0))
+
     def test_json_into_money(self):
         text = ("an offer has a title and a price (number).\nset o to a new offer with title \"x\".\n"
                 "set the price of o to 3.\nsay o as json.\n")

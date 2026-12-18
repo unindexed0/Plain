@@ -700,7 +700,10 @@ class Interpreter:
                 total = self.ratio(total + x)
             return total
         if n == "sum":
-            return sum(a, 0.0 if self.T(e).name == "Float" else 0)
+            kind = self.T(e).name
+            if kind.startswith("Money:"):
+                return self.whole_money(sum(a))
+            return sum(a, 0.0 if kind == "Float" else 0)
         if n == "average":
             if not a:
                 self.fail_as("list", "There is no average of an empty list.")

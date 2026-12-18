@@ -1300,6 +1300,8 @@ impl<'a> Gen<'a> {
             "sum" => {
                 if at.as_ref().unwrap().arg(0).name() == "Float" {
                     self.call("double", "pl_list_sum_float", &format!("ptr {}", a))
+                } else if t.name().starts_with("Money:") {
+                    self.call("i64", "pl_money_sum", &format!("ptr {}", a))
                 } else {
                     self.call("i64", "pl_list_sum_int", &format!("ptr {}", a))
                 }

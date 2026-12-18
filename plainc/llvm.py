@@ -916,7 +916,8 @@ class Gen:
         if n == "sum":
             if at.args[0].name == "Float":
                 return self.call("double", "pl_list_sum_float", f"ptr {a}")
-            return self.call("i64", "pl_list_sum_int", f"ptr {a}")
+            name = "pl_money_sum" if t.name.startswith("Money:") else "pl_list_sum_int"
+            return self.call("i64", name, f"ptr {a}")
         if n == "average":
             if t.name.startswith("Exact:"):
                 return self.call("{i64, i64}", "pl_money_average", f"ptr {a}")

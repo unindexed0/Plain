@@ -2140,11 +2140,21 @@ typedef struct {
     int64_t n, d;
 } Exact;
 
-int64_t pl_money_op(int64_t a, int64_t b, int32_t op) {
-    __int128 value = op == 0 ? (__int128)a + b : op == 1 ? (__int128)a - b : (__int128)a * b;
+static int64_t whole_money(__int128 value) {
     if (value < INT64_MIN || value > INT64_MAX)
         pl_fail_kind("money", "This amount of money is too large.");
     return (int64_t)value;
+}
+
+int64_t pl_money_op(int64_t a, int64_t b, int32_t op) {
+    return whole_money(op == 0 ? (__int128)a + b : op == 1 ? (__int128)a - b : (__int128)a * b);
+}
+
+int64_t pl_money_sum(List *l) {
+    /* At most INT64_MAX signed 64-bit terms fit in a signed 128-bit accumulator. */
+    __int128 total = 0;
+    for (int64_t i = 0; i < l->len; i++) total += l->items[i];
+    return whole_money(total);
 }
 
 static Exact exact_make(__int128 n, __int128 d) {
