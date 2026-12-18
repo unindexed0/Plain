@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 const FILE: &str = "program.eng";
 const MAX_SOURCE: usize = 8 * 1024;
+const MAX_CONSOLE_OUTPUT: usize = 64 * 1024;
 
 fn problem(line: u32, message: &str) -> EngError {
     EngError::new(message, line, FILE)
@@ -378,6 +379,7 @@ fn show(d:Datum)->Option<String>{
 struct CoreRun {
     line: std::cell::Cell<u32>,
     division_by_zero: std::cell::Cell<Option<u32>>,
+    output_limit: std::cell::Cell<bool>,
 }
 
 impl CoreRun {
@@ -494,7 +496,10 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
                     if !t.is_empty() && !line.is_empty() && !line.ends_with([' ','\n','\r','\t','(','[']) && !t.starts_with([' ','\n','\r','\t','.',',','!','?',';',':',')',']']){line.push(' ')}
                     line.push_str(&t);
                 }
-                if out.len()+line.len()>=65536{return None}
+                if out.len() + line.len() >= MAX_CONSOLE_OUTPUT {
+                    self.output_limit.set(true);
+                    return None;
+                }
                 out.push_str(&line);out.push('\n');
             }
             St::While{cond,body}=>while { self.line.set(s.line); number(self.eval(cond,f)?)? != 0 } {
@@ -526,6 +531,12 @@ fn interpret(body: &[S]) -> Option<Value> {
     if run.block(body, &mut Frame::new(), &mut out, true).is_some() {
         Some(json!({"ok": true, "console": out}))
     } else {
+        if run.output_limit.get() {
+            return Some(json!({
+                "ok": true, "console": out,
+                "runtime_error": "The program exceeded the output limit."
+            }));
+        }
         let line = run.division_by_zero.get()?;
         Some(json!({"ok": true, "console": out, "runtime_error": format!("line {line}: Division by zero.")}))
     }
