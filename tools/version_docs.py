@@ -141,13 +141,16 @@ def reference_entries(text):
     for line in text.splitlines():
         if line.lstrip().startswith("```"):
             fenced = not fenced
-        if fenced or line.lstrip().startswith("```"):
+            if current and fenced:
+                current[1].append("")
+            continue
+        if fenced:
             continue
         match = re.fullmatch(r"#{1,4} (.+)", line)
         if match:
             current = (match[1], [])
             headings.append(current)
-        elif current and line.strip() and len(current[1]) < 6:
+        elif current:
             current[1].append(line.strip())
     return headings
 
@@ -207,9 +210,10 @@ def render_version(destination, version, versions, topics, source, tools, env, n
         body = [f'<h1>{identity.title()}</h1><p><a href="source/{filename}">Original source at this revision</a></p>']
         for i, (title, prose) in enumerate(reference_entries(text), 1):
             tag = f"section-{i}"
-            excerpt = " ".join(prose)
-            body.append(f'<section id="{tag}"><h2>{escape(title)}</h2><p>{escape(excerpt)}</p></section>')
-            keywords = escape((title + " " + excerpt + " syntax API").lower(), quote=True)
+            paragraphs = [" ".join(lines.splitlines()) for lines in "\n".join(prose).split("\n\n") if lines.strip()]
+            rendered = "".join(f"<p>{escape(paragraph.strip())}</p>" for paragraph in paragraphs)
+            body.append(f'<section id="{tag}"><h2>{escape(title)}</h2>{rendered}</section>')
+            keywords = escape(" ".join([title, *paragraphs, "syntax API"]).lower(), quote=True)
             index.append(f'<li data-doc-search="{keywords}"><a href="{identity}.html#{tag}">'
                          f'{escape(title)}</a> <span class="badge">{identity}</span></li>')
         put(output / f"{identity}.html", page(identity.title(), version, identity, versions, "\n".join(body)))
