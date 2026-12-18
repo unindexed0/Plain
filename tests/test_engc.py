@@ -376,6 +376,45 @@ class Money(unittest.TestCase):
         self.assertEqual(run_text(text), expected)
         self.assertEqual(native(text)[0], expected)
 
+    def test_whole_money_overflow_is_catchable(self):
+        text = (
+            'set high to 9223372036854775807.\n'
+            'set low to 0 - high - 1.\n'
+            'say high yen and then low yen.\n'
+            'say high + 1.\n'
+            'set ceiling to high yen.\n'
+            'set floor to low yen.\n'
+            'try to say ceiling + 1 yen, and if that fails, say the error kind.\n'
+            'try to say floor - 1 yen, and if that fails, say the error kind.\n'
+            'try to say floor * -1, and if that fails, say the error kind.\n'
+            'try to say 2 * ceiling, and if that fails, say the error kind.\n'
+            'try to say high dollars, and if that fails, say the error kind.\n'
+            'say ceiling - 1 yen and then floor + 1 yen.\n'
+            'say 0 * floor and then 1 * ceiling.\n'
+        )
+        expected = (
+            '9223372036854775807 yen -9223372036854775808 yen\n'
+            '-9223372036854775808\n'
+            'money\n'
+            'money\n'
+            'money\n'
+            'money\n'
+            'money\n'
+            '9223372036854775806 yen -9223372036854775807 yen\n'
+            '0 yen 9223372036854775807 yen\n'
+        )
+        self.assertEqual(run_text(text), expected)
+        self.assertEqual(native(text), (expected, "", 0))
+
+    def test_whole_money_overflow_reports_source(self):
+        text = 'say "before".\nset amount to 90000000000000000 dollars.\nsay amount * 2.\n'
+        for execute in (interpreted, native):
+            with self.subTest(execute=execute.__name__):
+                out, err, status = execute(text, file="money_overflow.eng")
+                self.assertNotEqual(status, 0)
+                self.assertEqual(out, "before\n")
+                self.assertIn("money_overflow.eng, line 3: This amount of money is too large.", " ".join(err.split()))
+
     def test_json_into_money(self):
         text = ("an offer has a title and a price (number).\nset o to a new offer with title \"x\".\n"
                 "set the price of o to 3.\nsay o as json.\n")

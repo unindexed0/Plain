@@ -816,9 +816,7 @@ impl<'a> Gen<'a> {
                     let v = self.expr(expr)?;
                     let scale = 10i64.pow(*digits);
                     if src == "int" {
-                        let r = self.t();
-                        self.emit(format!("{} = mul i64 {}, {}", r, v, scale));
-                        r
+                        self.call("i64", "pl_money_op", &format!("i64 {}, i64 {}, i32 2", v, scale))
                     } else {
                         let pair = self.call("{i64, i64}", "pl_float_ratio", &format!("double {}", v));
                         let (n, d) = self.parts(&pair);
@@ -937,14 +935,8 @@ impl<'a> Gen<'a> {
         }
         if kind == "money" {
             let (a, b) = (self.expr(l)?, self.expr(r)?);
-            let res = self.t();
-            let ins = match op {
-                "+" => "add",
-                "-" => "sub",
-                _ => "mul",
-            };
-            self.emit(format!("{} = {} i64 {}, {}", res, ins, a, b));
-            return Ok(res);
+            let code = "+-*".find(op).unwrap();
+            return Ok(self.call("i64", "pl_money_op", &format!("i64 {}, i64 {}, i32 {}", a, b, code)));
         }
         if kind == "ratio" {
             let (a, b) = (self.expr(l)?, self.expr(r)?);

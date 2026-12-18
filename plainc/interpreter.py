@@ -472,7 +472,7 @@ class Interpreter:
         if isinstance(e, ToMoney):
             v = self.ev(e.expr)
             if e.source == "int":
-                return wrap(v * 10 ** e.digits)
+                return self.whole_money(v * 10 ** e.digits)
             if e.source == "written":
                 return e.cents
             return self.exact(self.ratio_of(v) * 10 ** e.digits)
@@ -488,6 +488,11 @@ class Interpreter:
     def ratio_of(x):
         """A decimal number as an exact fraction, to nine places (the same as the runtime)."""
         return Fraction(half_away(x * 1e9), 10 ** 9)
+
+    def whole_money(self, n):
+        if not -(2 ** 63) <= n < 2 ** 63:
+            self.fail_as("money", "This amount of money is too large.")
+        return n
 
     def exact(self, f):
         if abs(f.numerator) >= 2 ** 63 or f.denominator >= 2 ** 63:
@@ -516,7 +521,7 @@ class Interpreter:
                 self.fail_as("math", "Division by zero.")
             return self.ratio({"+": lambda: x + y, "-": lambda: x - y, "*": lambda: x * y, "/": lambda: x / y}[e.op]())
         if e.money == "money":
-            return wrap(a + b if e.op == "+" else a - b if e.op == "-" else a * b)
+            return self.whole_money(a + b if e.op == "+" else a - b if e.op == "-" else a * b)
         if e.money == "ratio":
             if b == 0:
                 self.fail_as("math", "Division by zero.")

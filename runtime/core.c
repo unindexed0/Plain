@@ -2140,6 +2140,13 @@ typedef struct {
     int64_t n, d;
 } Exact;
 
+int64_t pl_money_op(int64_t a, int64_t b, int32_t op) {
+    __int128 value = op == 0 ? (__int128)a + b : op == 1 ? (__int128)a - b : (__int128)a * b;
+    if (value < INT64_MIN || value > INT64_MAX)
+        pl_fail_kind("money", "This amount of money is too large.");
+    return (int64_t)value;
+}
+
 static Exact exact_make(__int128 n, __int128 d) {
     if (d == 0) pl_fail_kind("math", "Division by zero.");
     if (d < 0) n = -n, d = -d;

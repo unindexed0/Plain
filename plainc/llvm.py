@@ -639,9 +639,7 @@ class Gen:
                 return str(e.cents)
             v = self.expr(e.expr)
             if e.source == "int":
-                r = f.t()
-                f.emit(f"{r} = mul i64 {v}, {10 ** e.digits}")
-                return r
+                return self.call("i64", "pl_money_op", f"i64 {v}, i64 {10 ** e.digits}, i32 2")
             n, d = self.parts(self.call("{i64, i64}", "pl_float_ratio", f"double {v}"))
             return self.call("{i64, i64}", "pl_exact_mul", f"i64 {n}, i64 {d}, i64 {10 ** e.digits}, i64 1")
         if isinstance(e, Parallel):
@@ -700,9 +698,7 @@ class Gen:
             return self.call("ptr", "pl_ratio_op", f"ptr {a}, ptr {b}, i32 {'+-*/'.index(e.op)}")
         if e.money == "money":
             a, b = self.expr(e.left), self.expr(e.right)
-            r = f.t()
-            f.emit(f"{r} = {dict(zip('+-*', ['add', 'sub', 'mul']))[e.op]} i64 {a}, {b}")
-            return r
+            return self.call("i64", "pl_money_op", f"i64 {a}, i64 {b}, i32 {'+-*'.index(e.op)}")
         if e.money == "ratio":
             a, b = self.expr(e.left), self.expr(e.right)
             x, y = f.t(), f.t()
