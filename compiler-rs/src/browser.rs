@@ -590,21 +590,33 @@ fn json_preview(raw: &str, path: &str, op: &str) -> Option<Result<Datum, String>
     Some(Ok(value?))
 }
 
+struct Fault {
+    line: u32,
+    kind: String,
+    message: String,
+}
+
 #[derive(Default)]
 struct CoreRun {
     line: std::cell::Cell<u32>,
-    division_by_zero: std::cell::Cell<Option<u32>>,
     output_limit: std::cell::Cell<bool>,
-    pending_json_error: std::cell::RefCell<Option<(u32, String)>>,
-    caught_json_error: std::cell::RefCell<Option<String>>,
-    exact_limit: std::cell::Cell<Option<u32>>,
-    money_limit: std::cell::Cell<Option<u32>>,
+    // Unsupported operations and preview resource limits never populate this.
+    pending_fault: std::cell::RefCell<Option<Fault>>,
+    caught_fault: std::cell::RefCell<Option<Fault>>,
 }
 
 impl CoreRun {
-fn money_too_large(&self) -> Option<Datum> {
-    self.money_limit.set(Some(self.line.get()));
+fn raise<T>(&self, kind: &str, message: impl Into<String>) -> Option<T> {
+    self.pending_fault.replace(Some(Fault {
+        line: self.line.get(),
+        kind: kind.into(),
+        message: message.into(),
+    }));
     None
+}
+
+fn money_too_large(&self) -> Option<Datum> {
+    self.raise("money", "This amount of money is too large.")
 }
 
 fn money(&self, cents: i128, currency: Currency) -> Option<Datum> {
@@ -616,8 +628,7 @@ fn money(&self, cents: i128, currency: Currency) -> Option<Datum> {
 
 fn money_part(&self, mut n: i128, mut d: i128, currency: Currency) -> Option<Datum> {
     if d == 0 {
-        self.division_by_zero.set(Some(self.line.get()));
-        return None;
+        return self.raise("math", "Division by zero.");
     }
     if d < 0 {
         n = -n;
@@ -634,8 +645,7 @@ fn money_part(&self, mut n: i128, mut d: i128, currency: Currency) -> Option<Dat
 }
 
 fn exact_too_large(&self) -> Option<Datum> {
-    self.exact_limit.set(Some(self.line.get()));
-    None
+    self.raise("math", "This exact number is too large.")
 }
 
 fn ratio_op(&self, op: &str, left: Datum, right: Datum) -> Option<Datum> {
@@ -650,8 +660,7 @@ fn ratio_op(&self, op: &str, left: Datum, right: Datum) -> Option<Datum> {
         _ => return None,
     };
     if q == 0 {
-        self.division_by_zero.set(Some(self.line.get()));
-        return None;
+        return self.raise("math", "Division by zero.");
     }
     if q < 0 {
         n = -n;
@@ -681,15 +690,13 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
             let Text(raw) = self.eval(&args[1], f)? else { return None; };
             match json_preview(&raw, &path, op)? {
                 Ok(value) => value,
-                Err(message) => {
-                    self.pending_json_error.replace(Some((self.line.get(), message)));
-                    return None;
-                }
+                Err(message) => return self.raise("json", message),
             }
         }
-        Ex::ErrorText => Text(self.caught_json_error.borrow().as_ref()?.clone()),
-        Ex::Builtin(op, args) if op == "error_kind" && args.is_empty()
-            && self.caught_json_error.borrow().is_some() => Text("json".into()),
+        Ex::ErrorText => Text(self.caught_fault.borrow().as_ref()?.message.clone()),
+        Ex::Builtin(op, args) if op == "error_kind" && args.is_empty() => {
+            Text(self.caught_fault.borrow().as_ref()?.kind.clone())
+        }
         Ex::ToMoney { expr, currency, digits, source, cents, .. } => {
             let currency = match (currency.as_str(), *digits) {
                 ("usd", 2) => Currency::Dollars,
@@ -857,8 +864,7 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                 "+"=>a.wrapping_add(b),"-"=>a.wrapping_sub(b),"*"=>a.wrapping_mul(b),
                 "/" | "%" => {
                     if b == 0 {
-                        self.division_by_zero.set(Some(self.line.get()));
-                        return None;
+                        return self.raise("math", "Division by zero.");
                     }
                     if op == "/" { a.wrapping_div(b) } else { a.wrapping_rem(b) }
                 },
@@ -923,6 +929,27 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
         _=>return None
     })
 }
+fn glue(&self, parts: &[E], f: &mut Frame, limit: usize) -> Option<String> {
+    let mut line = String::new();
+    for part in parts {
+        let text = show(self.eval(part, f)?)?;
+        let space = !text.is_empty() && !line.is_empty()
+            && !line.ends_with([' ', '\n', '\r', '\t', '(', '['])
+            && !text.starts_with([' ', '\n', '\r', '\t', '.', ',', '!', '?', ';', ':', ')', ']']);
+        if line.len() + text.len() + usize::from(space) >= limit {
+            self.output_limit.set(true);
+            return None;
+        }
+        if space { line.push(' '); }
+        line.push_str(&text);
+    }
+    if line.len() >= limit {
+        self.output_limit.set(true);
+        return None;
+    }
+    Some(line)
+}
+
 fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Option<Datum>>{
     for s in body{
         self.line.set(s.line);
@@ -939,18 +966,14 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
                 };
                 f.insert(key(target)?, value);
             }
-            St::Print(parts) if console=>{
-                let mut line=String::new();
-                for p in parts{
-                    let t=show(self.eval(p,f)?)?;
-                    if !t.is_empty() && !line.is_empty() && !line.ends_with([' ','\n','\r','\t','(','[']) && !t.starts_with([' ','\n','\r','\t','.',',','!','?',';',':',')',']']){line.push(' ')}
-                    line.push_str(&t);
-                }
-                if out.len() + line.len() >= MAX_CONSOLE_OUTPUT {
-                    self.output_limit.set(true);
-                    return None;
-                }
-                out.push_str(&line);out.push('\n');
+            St::Print(parts) if console => {
+                let line = self.glue(parts, f, MAX_CONSOLE_OUTPUT - out.len())?;
+                out.push_str(&line);
+                out.push('\n');
+            }
+            St::Fail(parts, kind) => {
+                let message = self.glue(parts, f, MAX_CONSOLE_OUTPUT)?;
+                return self.raise(if kind.is_empty() { "failure" } else { kind }, message);
             }
             St::While{cond,body}=>while { self.line.set(s.line); condition(self.eval(cond,f)?)? } {
                 if let Some(d)=self.block(&body.borrow(),f,out,console)?{return Some(Some(d))}
@@ -972,8 +995,8 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
                     Some(Some(d)) => return Some(Some(d)),
                     Some(None) => {}
                     None => {
-                        let (_, message) = self.pending_json_error.take()?;
-                        self.caught_json_error.replace(Some(message));
+                        let fault = self.pending_fault.take()?;
+                        self.caught_fault.replace(Some(fault));
                         if let Some(arm) = handler.borrow().as_ref() {
                             if let Some(d) = self.block(arm, f, out, console)? {
                                 return Some(Some(d));
@@ -1002,22 +1025,10 @@ fn interpret(body: &[S]) -> Option<Value> {
                 "runtime_error": "The program exceeded the output limit."
             }));
         }
-        if let Some((line, message)) = run.pending_json_error.take() {
-            return Some(json!({
-                "ok": true, "console": out, "runtime_error": format!("line {line}: {message}")
-            }));
-        }
-        if let Some(line) = run.money_limit.get() {
-            return Some(json!({
-                "ok": true, "console": out, "runtime_error": format!("line {line}: This amount of money is too large.")
-            }));
-        }
-        if let Some(line) = run.exact_limit.get() {
-            return Some(json!({
-                "ok": true, "console": out, "runtime_error": format!("line {line}: This exact number is too large.")
-            }));
-        }
-        let line = run.division_by_zero.get()?;
-        Some(json!({"ok": true, "console": out, "runtime_error": format!("line {line}: Division by zero.")}))
+        let fault = run.pending_fault.take()?;
+        Some(json!({
+            "ok": true, "console": out,
+            "runtime_error": format!("line {}: {}", fault.line, fault.message)
+        }))
     }
 }
