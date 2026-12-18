@@ -32,6 +32,13 @@ def selected_versions(repository, values):
     spec = json.loads(MANIFEST.read_text(encoding="utf-8"))
     versions = spec["versions"]
     ids = {v["id"] for v in versions}
+    for topic in spec["topics"]:
+        limitations = topic.get("runtime_limitations", {})
+        if not isinstance(limitations, dict) or any(
+            name not in ids or not isinstance(note, str) or not note.strip()
+            for name, note in limitations.items()
+        ):
+            raise ValueError(f"{topic['id']}: runtime limitations need known versions and nonempty text.")
     overrides = {}
     for item in values:
         name, _, ref = item.partition("=")
@@ -172,6 +179,9 @@ def render_version(destination, version, versions, topics, source, tools, env, n
 &middot; <code>{escape(rel.as_posix())}</code></p>
 <p>From a checkout of this revision: <code>plain run {escape(rel.as_posix())}</code>.</p>
 <p>Source SHA-256: <code>{digest}</code></p>"""
+            limitation = topic.get("runtime_limitations", {}).get(version["id"])
+            if limitation:
+                body += f'<aside id="runtime-limitation"><strong>Known runtime limitation:</strong> {escape(limitation)}</aside>'
             if topic.get("witness"):
                 body += f"<pre><code>{escape(topic['witness'])}</code></pre>"
             put(output / "source" / rel, data)
@@ -180,6 +190,8 @@ def render_version(destination, version, versions, topics, source, tools, env, n
                 if asset.is_file():
                     put(output / "source" / asset.relative_to(source), asset.read_bytes())
             evidence.append(dict(topic=ident, source=rel.as_posix(), sha256=digest, result="checked with both compilers"))
+            if limitation:
+                evidence[-1]["runtime_limitation"] = limitation
             print(f"{version['id']} {rel}: {results[0].stdout.strip()}", flush=True)
         else:
             body += ("<p>This example is not available in this documented revision: "

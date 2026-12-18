@@ -18,7 +18,10 @@
       "category": "Apps",
       "tags": "Dispatch taps roles SQLite courier assignment",
       "source": "examples/apps/dispatch.eng",
-      "witness": "when someone taps \"Assign courier\""
+      "witness": "when someone taps \"Assign courier\"",
+      "runtime_limitations": {
+        "v0.5": "A live refresh can reset the selected courier before assignment. The archived source passes compiler checks, but assignment is not reliable in this release."
+      }
     },
     {
       "id": "app-json",

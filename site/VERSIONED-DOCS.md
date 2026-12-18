@@ -5,7 +5,8 @@ search across selected, complete examples and the headings/excerpts from
 the Guide and Reference. An example's version switch keeps its topic; an
 older snapshot without a verifiable source displays an unavailable page.
 The Reference excerpts are navigation aids, not promises that isolated
-sentences are standalone programs.
+sentences are standalone programs. Known runtime limitations can be recorded per topic
+and version in the manifest. A compiler check does not establish runtime reliability.
 
 Build into a new directory. The compiler sources, original Guide and
 Reference, and every listed example come from the local Git references described in

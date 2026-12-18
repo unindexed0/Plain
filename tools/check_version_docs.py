@@ -49,6 +49,16 @@ def verify(browser, origin, docs):
             report = response.json()
             assert report["id"] == version and report["edition"] == "2026"
             example = next(e for e in report["examples"] if e["topic"] == "assign-courier")
+            limitation = page.locator("#runtime-limitation")
+            if version == "v0.5":
+                expect(limitation).to_be_visible()
+                expect(limitation).to_contain_text("A live refresh can reset the selected courier")
+                expect(limitation).to_contain_text(example["runtime_limitation"])
+            else:
+                expect(limitation).to_have_count(0)
+                assert "runtime_limitation" not in example
+            assert example["result"] == "checked with both compilers"
+            expect(page.get_by_text("plain run examples/apps/dispatch.eng", exact=True)).to_be_visible()
             relative = page.locator("#example-source").get_attribute("href")
             assert relative == "source/examples/apps/dispatch.eng"
             response = ctx.request.get(origin + f"/docs/{version}/{relative}")
