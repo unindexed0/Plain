@@ -105,7 +105,7 @@ static void put_utf8(Buf *b, uint32_t c) {
 static uint32_t hex4(const char *s) { return (uint32_t)strtoul((char[]){s[0], s[1], s[2], s[3], 0}, NULL, 16); }
 
 /* the text of a JSON string that starts at s[i] (already checked); a lone half of a pair becomes U+FFFD */
-static char *decode(const char *s, size_t i) {
+static char *decode(const char *s, size_t i, size_t *length) {
     Buf b = {0};
     buf_puts(&b, "");
     for (i++; s[i] != '"'; i++) {
@@ -130,6 +130,7 @@ static char *decode(const char *s, size_t i) {
         if (c >= 0xD800 && c <= 0xDFFF) c = 0xFFFD;
         put_utf8(&b, c);
     }
+    if (length) *length = b.n;
     return buf_take(&b);
 }
 
@@ -177,7 +178,9 @@ static long find(const char *s, const char *path) {
                 size_t key = i;
                 i = ws(s, scan_string(s, i));
                 i = ws(s, i + 1);
-                if (!strcmp(decode(s, key), seg)) {
+                size_t key_length;
+                const char *decoded = decode(s, key, &key_length);
+                if (key_length == len && !memcmp(decoded, seg, len)) {
                     found = (long)i;
                     break;
                 }
@@ -226,7 +229,7 @@ static int64_t one(const char *s, size_t i, int want, const char *path, long ite
     }
     int ok = !strcmp(shape, want == W_TEXT ? "text" : want == W_BOOL ? "yes/no" : "number");
     if (!ok) pl_fail_kind("json", "At %s\"%s\" there is %s, not %s.", where, path, shape_words(shape), need);
-    if (want == W_TEXT) return (int64_t)(intptr_t)decode(s, i);
+    if (want == W_TEXT) return (int64_t)(intptr_t)decode(s, i, NULL);
     if (want == W_BOOL) return s[i] == 't';
     double x = strtod(slice(s, i, end), NULL);
     int64_t bits;
@@ -255,7 +258,7 @@ static int64_t json_at(const char *data, const char *path, int want) {
         List *out = pl_list_of("s");
         i = ws(s, i + 1);
         while (s[i] != '}') {
-            pl_list_add(out, (int64_t)(intptr_t)decode(s, i));
+            pl_list_add(out, (int64_t)(intptr_t)decode(s, i, NULL));
             i = ws(s, ws(s, scan_string(s, i)) + 1);
             i = ws(s, scan(s, i, 0));
             if (s[i] == ',') i = ws(s, i + 1);

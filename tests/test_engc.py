@@ -3411,6 +3411,17 @@ class Dates(unittest.TestCase):
 
 
 class JsonByPath(unittest.TestCase):
+    def test_keys_use_the_full_decoded_name(self):
+        text = (
+            'set doc to "{\\"unit\\\\u0000price\\": 5, \\"unit\\": 8, \\"u\\\\u006eit\\": 13}".\n'
+            'say the number at the path "unit" in doc.\n'
+            'set doc to "{\\"unit\\\\u0000price\\": 5}".\n'
+            'say the shape at the path "unit" in doc.\n'
+        )
+        expected = "8\nmissing\n"
+        self.assertEqual(run_text(text), expected)
+        self.assertEqual(native(text), (expected, "", 0))
+
     def test_interpreter_and_native_agree(self):
         docs = ['{"a": {"b": [1, 2.5, "x", true, null]}, "a": 0}', '[{"k": "\\ud83d\\ude00 \\ud800"}]',
                 '{"n": 9223372036854775807, "m": 9223372036854775808, "e": 1e2}', '{"a": tru}', '[' * 501 + ']' * 501]
