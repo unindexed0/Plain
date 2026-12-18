@@ -65,24 +65,38 @@ const typedActions = 'say the number at the path "whole" in doc.\n'
 assert.equal((await run(typed, typedActions)).at(-1).done,
     '-9223372036854775808\n-2.5\ntrue\nenabled\nlist\nmissing\nmissing\nmissing\nmissing\n2\n{ "n": 1 }\nfalse\n');
 
-for (const [raw, program] of [
-    ['{"x":1.5}', 'say the number at the path "x" in doc.'],
-    ['{"x":1e2}', 'say the number at the path "x" in doc.'],
-    ['{"x":9223372036854775808}', 'say the number at the path "x" in doc.'],
-    ['{"x":0.25}', 'say the decimal at the path "x" in doc.'],
-    ['{"x":"true"}', 'say the yes or no at the path "x" in doc.'],
-    ['{"x":}', 'say the shape at the path "missing" in doc.'],
-    ['{"x":[' + Array(65).fill(0).join(',') + ']}', 'say the items at the path "x" in doc.'],
-]) {
-    assert.match((await run(raw, program)).at(-1).error, /offline Run target supports only a subset/);
+for (const lexeme of ['1.5', '1e2', '9223372036854775808']) {
+    const result = (await run('{"x":' + lexeme + '}',
+        'say "Before".\nsay the number at the path "x" in doc.')).at(-1);
+    assert.equal(result.out, 'Before\n');
+    assert.equal(result.error, 'line 3: At "x" there is ' + lexeme + ', which is not a whole number.');
 }
 
-const weatherSource = fs.readFileSync(new URL('../examples/anyjson.eng', import.meta.url), 'utf8');
-const weather = weatherSource.split(/^try to /m);
-assert.equal(weather.length, 2);
-assert.equal((await run('{}', weather[0])).at(-1).done,
+const rawCatch = 'say "Before".\n'
+    + 'try to say "Unprinted:" and then the number at the path "x" in doc, and if that fails, '
+    + 'say the error kind and then ":" and then the error.\n'
+    + 'say "After".\n';
+assert.equal((await run('{"x":21.50}', rawCatch)).at(-1).done,
+    'Before\njson: At "x" there is 21.50, which is not a whole number.\nAfter\n');
+assert.equal((await run('{"x":21}', rawCatch)).at(-1).done, 'Before\nUnprinted: 21\nAfter\n');
+
+for (const [raw, program] of [
+    ['{"x":0.25}', 'say the decimal at the path "x" in doc'],
+    ['{"x":"true"}', 'say the yes or no at the path "x" in doc'],
+    ['{"x":}', 'say the shape at the path "missing" in doc'],
+    ['{"x":[' + Array(65).fill(0).join(',') + ']}', 'say the items at the path "x" in doc'],
+    ['{}', 'read the file "settings.txt" into settings'],
+]) {
+    const messages = await run(raw, 'try to ' + program + ', and if that fails, say "Must not run".');
+    assert.match(messages.at(-1).error, /offline Run target supports only a subset/);
+    assert.doesNotMatch(JSON.stringify(messages), /Must not run/);
+}
+
+const weather = fs.readFileSync(new URL('../examples/anyjson.eng', import.meta.url), 'utf8');
+assert.equal((await run('{}', weather)).at(-1).done,
     'Weather in Lisbon: 21.5 degrees.\nThe fields are city, current, days and alerts.\n'
     + '2026-12-01: up to 4, dry\n2026-12-02: up to -2, rain\n'
     + 'The second day as JSON: {"date": "2026-12-02", "max": -2, "rain": true}\n'
-    + 'Alerts: 0\nNo humidity in this reply.\n');
-console.log('Typed offline JSON operations match the verified native weather example prefix.');
+    + 'Alerts: 0\nNo humidity in this reply.\n'
+    + 'json: At "current.temp" there is 21.5, which is not a whole number.\n');
+console.log('The full checked-in JSON example and its authored handler match native output.');

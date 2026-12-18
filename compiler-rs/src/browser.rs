@@ -431,7 +431,9 @@ fn json_path_segment<'a>(fragment: &'a str, part: &str) -> Option<&'a str> {
     }
 }
 
-fn json_preview(raw: &str, path: &str, op: &str) -> Option<Datum> {
+// None means the preview does not implement the operation in this case.
+// Err is a Plain error detected on validated input, not a preview limitation.
+fn json_preview(raw: &str, path: &str, op: &str) -> Option<Result<Datum, String>> {
     if raw.len() > 4096 || path.len() > 4096 || path.contains('\0') {
         return None;
     }
@@ -454,13 +456,23 @@ fn json_preview(raw: &str, path: &str, op: &str) -> Option<Datum> {
         for part in path.split('.') {
             match json_path_segment(fragment, part) {
                 Some(value) => fragment = value,
-                None if op == "json_shape" => return Some(Text("missing".into())),
+                None if op == "json_shape" => return Some(Ok(Text("missing".into()))),
                 None => return None,
             }
         }
     }
-    match op {
-        "json_int" => Some(Int(fragment.parse().ok()?)),
+    if op == "json_int" {
+        return match fragment.parse::<i64>() {
+            Ok(value) => Some(Ok(Int(value))),
+            Err(_) if fragment.as_bytes().first().is_some_and(|b| *b == b'-' || b.is_ascii_digit()) => {
+                Some(Err(format!(
+                    "At \"{path}\" there is {fragment}, which is not a whole number."
+                )))
+            }
+            Err(_) => None,
+        };
+    }
+    let value = match op {
         "json_bool" => Some(JsonBool(fragment.parse().ok()?)),
         "json_float" => {
             let n: f64 = fragment.parse().ok()?;
@@ -500,7 +512,8 @@ fn json_preview(raw: &str, path: &str, op: &str) -> Option<Datum> {
             Some(List(keys))
         }
         _ => None,
-    }
+    };
+    Some(Ok(value?))
 }
 
 #[derive(Default)]
@@ -508,6 +521,8 @@ struct CoreRun {
     line: std::cell::Cell<u32>,
     division_by_zero: std::cell::Cell<Option<u32>>,
     output_limit: std::cell::Cell<bool>,
+    pending_json_error: std::cell::RefCell<Option<(u32, String)>>,
+    caught_json_error: std::cell::RefCell<Option<String>>,
 }
 
 impl CoreRun {
@@ -523,8 +538,17 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
         Ex::Builtin(op,args) if matches!(op.as_str(), "json_text" | "json_json" | "json_keys" | "json_bool" | "json_int" | "json_float" | "json_shape" | "json_items") && args.len() == 2 => {
             let Text(path) = self.eval(&args[0], f)? else { return None; };
             let Text(raw) = self.eval(&args[1], f)? else { return None; };
-            json_preview(&raw, &path, op)?
+            match json_preview(&raw, &path, op)? {
+                Ok(value) => value,
+                Err(message) => {
+                    self.pending_json_error.replace(Some((self.line.get(), message)));
+                    return None;
+                }
+            }
         }
+        Ex::ErrorText => Text(self.caught_json_error.borrow().as_ref()?.clone()),
+        Ex::Builtin(op, args) if op == "error_kind" && args.is_empty()
+            && self.caught_json_error.borrow().is_some() => Text("json".into()),
         Ex::Num(n)=>Int(*n), Ex::Text(t)=>Text(t.clone()),
         Ex::Var(v)=>f.get(&v.name)?.clone(),
         Ex::ListLit(xs)=>List(xs.iter().map(|x|self.eval(x,f)).collect::<Option<_>>()?),
@@ -654,6 +678,21 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
                     if let Some(d)=self.block(&body.borrow(),f,out,console)?{return Some(Some(d))}
                 }
             }
+            St::Try { body, handler } if !crate::core::is_as_one(s) => {
+                match self.block(&body.borrow(), f, out, console) {
+                    Some(Some(d)) => return Some(Some(d)),
+                    Some(None) => {}
+                    None => {
+                        let (_, message) = self.pending_json_error.take()?;
+                        self.caught_json_error.replace(Some(message));
+                        if let Some(arm) = handler.borrow().as_ref() {
+                            if let Some(d) = self.block(arm, f, out, console)? {
+                                return Some(Some(d));
+                            }
+                        }
+                    }
+                }
+            }
             St::Return(Some(x))=>return Some(Some(self.eval(x,f)?)),
             _=>return None
         }
@@ -672,6 +711,11 @@ fn interpret(body: &[S]) -> Option<Value> {
             return Some(json!({
                 "ok": true, "console": out,
                 "runtime_error": "The program exceeded the output limit."
+            }));
+        }
+        if let Some((line, message)) = run.pending_json_error.take() {
+            return Some(json!({
+                "ok": true, "console": out, "runtime_error": format!("line {line}: {message}")
             }));
         }
         let line = run.division_by_zero.get()?;
