@@ -163,9 +163,11 @@ def main():
             expect(out).to_contain_text("8192 UTF-8 bytes")
             print("LIMITS: malformed type, inline module import, file write, oversized UTF-8 and flooding output refused")
 
-            source.fill(LONG)
+            source.fill('say "Started.".\n' + LONG)
             page.locator("#run").click()
             expect(status).to_have_text("Running…")
+            expect(out).to_contain_text("Started.")
+            assert out.text_content() == "Started.\n"
             source.fill(EDITED)
             assert source.input_value() == EDITED
             expect(status).to_have_text("Running…")

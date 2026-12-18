@@ -34,6 +34,7 @@ self.onmessage = async ({ data: { compiler, source, mode } }) => {
       imp.module !== "host" || imp.kind !== "function" || imp.name !== EXPECTED[i])) {
       throw new Error("Program requested unavailable capabilities.");
     }
+    let firstLine = true;
     let count = 0, pending = "", last = "";
     function flush() {
       if (pending) postMessage({ out: pending });
@@ -66,7 +67,7 @@ self.onmessage = async ({ data: { compiler, source, mode } }) => {
         }
         piece(answer.texts[index]);
       },
-      line: () => { write("\n"); last = ""; }
+      line: () => { write("\n"); last = ""; if (firstLine) { firstLine = false; flush(); } }
     } });
     postMessage({ running: true });
     exports.run();
