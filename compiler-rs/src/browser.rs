@@ -351,17 +351,24 @@ mod tests {
 type Frame = HashMap<String,Datum>;
 #[derive(Clone)]
 enum Datum {
-    Int(i64), Text(String), List(Vec<Datum>), Record(crate::core::Kind, Frame), Closure(E,Frame),
+    JsonBool(bool), JsonDecimal(f64), Int(i64), Text(String), List(Vec<Datum>), Record(crate::core::Kind, Frame), Closure(E,Frame),
 }
 use Datum::*;
 fn key(e:&E)->Option<String>{
     if let Ex::Var(v)=&e.k {Some(v.name.clone())} else {None}
 }
 fn number(d:Datum)->Option<i64>{if let Int(n)=d {Some(n)}else{None}}
+fn condition(d: Datum) -> Option<bool> {
+    match d {
+        JsonBool(value) => Some(value),
+        Int(value) => Some(value != 0),
+        _ => None,
+    }
+}
 fn list(d:Datum)->Option<Vec<Datum>>{if let List(l)=d{Some(l)}else{None}}
 fn show(d:Datum)->Option<String>{
     Some(match d{
-        Int(n)=>n.to_string(),Text(t)=>t,Closure(..)=>"function".into(),
+        JsonBool(v)=>v.to_string(),JsonDecimal(v)=>format!("{v:.1}"),Int(n)=>n.to_string(),Text(t)=>t,Closure(..)=>"function".into(),
         Record(..)=>return None,
         List(l)=>{
             if l.is_empty(){return None}
@@ -398,6 +405,32 @@ fn json_member(s: &str) -> Option<(String, &str, &str)> {
     Some((key, value, rest))
 }
 
+// The caller validates the entire document first, so an absent segment is
+// distinct from a malformed document or a denied browser capability.
+fn json_path_segment<'a>(fragment: &'a str, part: &str) -> Option<&'a str> {
+    if let Some(array) = fragment.strip_prefix('[') {
+        if part.is_empty() || part.len() > 9 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let index = part.parse::<usize>().ok()?.checked_sub(1)?;
+        let mut tail = json_ws(array);
+        for _ in 0..index {
+            tail = json_ws(json_raw(tail)?.1.strip_prefix(',')?);
+        }
+        Some(json_raw(tail)?.0)
+    } else {
+        let mut tail = json_ws(fragment.strip_prefix('{')?);
+        while !tail.starts_with('}') {
+            let (key, value, rest) = json_member(tail)?;
+            if key == part {
+                return Some(value);
+            }
+            tail = json_ws(rest.strip_prefix(',')?);
+        }
+        None
+    }
+}
+
 fn json_preview(raw: &str, path: &str, op: &str) -> Option<Datum> {
     if raw.len() > 4096 || path.len() > 4096 || path.contains('\0') {
         return None;
@@ -419,27 +452,40 @@ fn json_preview(raw: &str, path: &str, op: &str) -> Option<Datum> {
     if !rest.is_empty() { return None; }
     if !path.is_empty() {
         for part in path.split('.') {
-            if let Some(array) = fragment.strip_prefix('[') {
-                if part.is_empty() || part.len() > 9 || !part.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
-                }
-                let index = part.parse::<usize>().ok()?.checked_sub(1)?;
-                let mut tail = json_ws(array);
-                for _ in 0..index {
-                    tail = json_ws(json_raw(tail)?.1.strip_prefix(',')?);
-                }
-                fragment = json_raw(tail)?.0;
-            } else {
-                let mut tail = json_ws(fragment.strip_prefix('{')?);
-                fragment = loop {
-                    let (key, value, rest) = json_member(tail)?;
-                    if key == part { break value; }
-                    tail = json_ws(rest.strip_prefix(',')?);
-                };
+            match json_path_segment(fragment, part) {
+                Some(value) => fragment = value,
+                None if op == "json_shape" => return Some(Text("missing".into())),
+                None => return None,
             }
         }
     }
     match op {
+        "json_int" => Some(Int(fragment.parse().ok()?)),
+        "json_bool" => Some(JsonBool(fragment.parse().ok()?)),
+        "json_float" => {
+            let n: f64 = fragment.parse().ok()?;
+            // Limit preview display to values formatted identically by both
+            // native frontends; other decimals are not implemented here.
+            if !n.is_finite() || n.abs() >= 1e6 || n.fract().abs() != 0.5 {
+                return None;
+            }
+            Some(JsonDecimal(n))
+        }
+        "json_shape" => Some(Text(match fragment.as_bytes().first()? {
+            b'{' => "object", b'[' => "list", b'"' => "text", b't'|b'f' => "yes/no", b'n' => "nothing", _ => "number",
+        }.into())),
+        "json_items" => {
+            let mut tail = json_ws(fragment.strip_prefix('[')?);
+            let mut items = Vec::new();
+            while !tail.starts_with(']') {
+                if items.len() == 64 { return None; }
+                let (value, rest) = json_raw(tail)?;
+                items.push(Text(value.into()));
+                if rest.starts_with(']') { break; }
+                tail = json_ws(rest.strip_prefix(',')?);
+            }
+            Some(List(items))
+        }
         "json_text" => Some(Text(serde_json::from_str(fragment).ok()?)),
         "json_json" => Some(Text(fragment.to_owned())),
         "json_keys" => {
@@ -474,7 +520,7 @@ fn invoke(&self, d:Datum,args:Vec<Datum>)->Option<Datum>{
 }
 fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
     Some(match &e.k{
-        Ex::Builtin(op,args) if matches!(op.as_str(), "json_text" | "json_json" | "json_keys") && args.len() == 2 => {
+        Ex::Builtin(op,args) if matches!(op.as_str(), "json_text" | "json_json" | "json_keys" | "json_bool" | "json_int" | "json_float" | "json_shape" | "json_items") && args.len() == 2 => {
             let Text(path) = self.eval(&args[0], f)? else { return None; };
             let Text(raw) = self.eval(&args[1], f)? else { return None; };
             json_preview(&raw, &path, op)?
@@ -520,11 +566,15 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
             let a=self.eval(left,f)?;
             let b=self.eval(right,f)?;
             Int(match (a,b){
+                (Text(x), Text(y)) if op == "==" && !x.contains('\0') && !y.contains('\0') => x == y,
                 (Text(x),Text(y)) if op=="starts" && x.is_ascii() && y.is_ascii()=>x.to_lowercase().starts_with(&y.to_lowercase()),
                 (Int(x),Int(y))=>match op.as_str(){
                     "=="=>x==y,">"=>x>y,">="=>x>=y,"<"=>x<y,"<="=>x<=y,_=>return None
                 },_=>return None
             } as i64)
+        }
+        Ex::Builtin(name, args) if name == "length" && args.len() == 1 => {
+            Int(list(self.eval(&args[0], f)?)?.len() as i64)
         }
         Ex::Builtin(name,args) if name=="largest"=>{
             Int(list(self.eval(args.first()?,f)?)?.into_iter().map(number).collect::<Option<Vec<_>>>()?.into_iter().max()?)
@@ -549,7 +599,7 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
             let mut local=f.clone();
             for d in list(self.eval(items,f)?)?{
                 local.insert(key(var)?,d.clone());
-                if let Some(c)=cond{if number(self.eval(c,&mut local)?)?==0{continue}}
+                if let Some(c)=cond{if !condition(self.eval(c,&mut local)?)?{continue}}
                 result.push(if let Some(x)=expr{self.eval(x,&mut local)?}else{d});
             }
             List(result)
@@ -558,7 +608,7 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
         Ex::Parallel{items,value,keep}=>{
             let mut result=vec![];
             for d in list(self.eval(items,f)?)?{
-                if let Some(k)=keep{if number(self.invoke(self.eval(k,f)?,vec![d.clone()])?)?==0{continue}}
+                if let Some(k)=keep{if !condition(self.invoke(self.eval(k,f)?,vec![d.clone()])?)?{continue}}
                 result.push(if let Some(v)=value{self.invoke(self.eval(v,f)?,vec![d])?}else{d});
             }
             List(result)
@@ -589,13 +639,13 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
                 }
                 out.push_str(&line);out.push('\n');
             }
-            St::While{cond,body}=>while { self.line.set(s.line); number(self.eval(cond,f)?)? != 0 } {
+            St::While{cond,body}=>while { self.line.set(s.line); condition(self.eval(cond,f)?)? } {
                 if let Some(d)=self.block(&body.borrow(),f,out,console)?{return Some(Some(d))}
             },
             St::If{cond,then,else_}=>{
                 let other=else_.borrow();
                 let yes=then.borrow();
-                let arm=if number(self.eval(cond,f)?)?!=0{yes.as_slice()}else{other.as_deref().unwrap_or_default()};
+                let arm=if condition(self.eval(cond,f)?)?{yes.as_slice()}else{other.as_deref().unwrap_or_default()};
                 if let Some(d)=self.block(arm,f,out,console)?{return Some(Some(d))}
             }
             St::ForEach{var,items,body,..}=>{

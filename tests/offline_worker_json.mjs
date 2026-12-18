@@ -47,3 +47,42 @@ for (const path of ['a.0', 'a.2', 'a.0000000001']) {
     assert.match(messages[0].error, /offline Run target supports only a subset/);
 }
 console.log('Offline JSON lookup preserves source fragments and rejects unsupported inputs.');
+
+const typed = '{"whole":-9223372036854775808,"half":-2.5,"enabled":true,"a":[{ "n": 1 },false]}';
+const typedActions = 'say the number at the path "whole" in doc.\n'
+    + 'say the decimal at the path "half" in doc.\n'
+    + 'say the yes or no at the path "enabled" in doc.\n'
+    + 'if the yes or no at the path "enabled" in doc, say "enabled".\n'
+    + 'say the shape at the path "a" in doc.\n'
+    + 'say the shape at the path "a.7" in doc.\n'
+    + 'say the shape at the path "a.0" in doc.\n'
+    + 'say the shape at the path "a.2.more" in doc.\n'
+    + 'say the shape at the path "absent" in doc.\n'
+    + 'say the number of items in (the items at the path "a" in doc).\n'
+    + 'for every item in the items at the path "a" in doc\n'
+    + '  say item.\n'
+    + "that's all.\n";
+assert.equal((await run(typed, typedActions)).at(-1).done,
+    '-9223372036854775808\n-2.5\ntrue\nenabled\nlist\nmissing\nmissing\nmissing\nmissing\n2\n{ "n": 1 }\nfalse\n');
+
+for (const [raw, program] of [
+    ['{"x":1.5}', 'say the number at the path "x" in doc.'],
+    ['{"x":1e2}', 'say the number at the path "x" in doc.'],
+    ['{"x":9223372036854775808}', 'say the number at the path "x" in doc.'],
+    ['{"x":0.25}', 'say the decimal at the path "x" in doc.'],
+    ['{"x":"true"}', 'say the yes or no at the path "x" in doc.'],
+    ['{"x":}', 'say the shape at the path "missing" in doc.'],
+    ['{"x":[' + Array(65).fill(0).join(',') + ']}', 'say the items at the path "x" in doc.'],
+]) {
+    assert.match((await run(raw, program)).at(-1).error, /offline Run target supports only a subset/);
+}
+
+const weatherSource = fs.readFileSync(new URL('../examples/anyjson.eng', import.meta.url), 'utf8');
+const weather = weatherSource.split(/^try to /m);
+assert.equal(weather.length, 2);
+assert.equal((await run('{}', weather[0])).at(-1).done,
+    'Weather in Lisbon: 21.5 degrees.\nThe fields are city, current, days and alerts.\n'
+    + '2026-12-01: up to 4, dry\n2026-12-02: up to -2, rain\n'
+    + 'The second day as JSON: {"date": "2026-12-02", "max": -2, "rain": true}\n'
+    + 'Alerts: 0\nNo humidity in this reply.\n');
+console.log('Typed offline JSON operations match the verified native weather example prefix.');
