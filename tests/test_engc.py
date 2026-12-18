@@ -82,6 +82,37 @@ class SameMeaning(unittest.TestCase):
         self.assertEqual(run_text(text), expected)
         self.assertEqual(native(text), (expected, "", 0))
 
+    def test_whole_number_arithmetic_wraps_at_the_boundary(self):
+        text = (
+            'set low to 0 - 9223372036854775807 - 1.\n'
+            'say low / -1.\n'
+            'say low mod -1.\n'
+            'say the absolute value of low.\n'
+            'say (-1) ^ 65.\n'
+            'say (-1) ^ 66.\n'
+            'say 0 ^ 0.\n'
+            'say 3 ^ 20.\n'
+            'try to say 2 ^ -1, and if that fails, say the error kind.\n'
+            'try to say 1 / 0, and if that fails, say the error kind.\n'
+            'say -7 / 2 and then -7 mod 2.\n'
+            'say 5 ^ 9223372036854775807.\n'
+        )
+        expected = (
+            '-9223372036854775808\n'
+            '0\n'
+            '-9223372036854775808\n'
+            '-1\n'
+            '1\n'
+            '1\n'
+            '3486784401\n'
+            'math\n'
+            'math\n'
+            '-3 -1\n'
+            '-3689348814741910323\n'
+        )
+        self.assertEqual(run_text(text), expected)
+        self.assertEqual(native(text), (expected, "", 0))
+
     def test_hello_variants_share_core_ir(self):
         expected = 'Repeat(Int(5))\n  Print(Text("Hello"))'
         for name in ("hello_print.eng", "hello_repeat.eng", "hello_say.eng", "hello_plain.eng"):

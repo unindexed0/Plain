@@ -551,16 +551,13 @@ class Interpreter:
         if e.op in ("/", "%") and b == 0:
             self.fail_as("math", "Division by zero.")
         if e.op == "/":
-            return self.idiv(a, b)
+            return wrap(self.idiv(a, b))
         if e.op == "%":
             return a - b * self.idiv(a, b)
         if e.op == "^":
             if b < 0:
                 self.fail_as("math", "A whole number to a negative power is a fraction. Use a decimal, for example 2.0.")
-            r = 1
-            for _ in range(min(b, 64) if a in (0, 1, -1) else b):
-                r = wrap(r * a)
-            return r
+            return wrap(pow(a, b, 2 ** 64))
         return wrap({"+": a + b, "-": a - b, "*": a * b}[e.op])
 
     def fpow(self, a, b):
@@ -726,7 +723,7 @@ class Interpreter:
                 self.fail_as("math", "I can't take the square root of a negative number.")
             return math.sqrt(a)
         if n == "abs":
-            return abs(a)
+            return wrap(abs(a)) if self.T(e).name == "Int" else abs(a)
         if n == "squared":
             if isinstance(a, Fraction):
                 return self.ratio(a * a)
