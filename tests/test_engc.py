@@ -3249,6 +3249,12 @@ class InTheBackground(unittest.TestCase):
 
 
 class ExactNumbers(unittest.TestCase):
+    def test_long_terminating_decimals(self):
+        text = src("exact-rendering.eng")
+        expected = src("exact-rendering.expected")
+        self.assertEqual(run_text(text), expected)
+        self.assertEqual(native(text), (expected, "", 0))
+
     def test_exact_arithmetic_text_and_json(self):
         text = ("say 0.1 exactly + 0.2 exactly and then 1 exactly / 3 and then (2 exactly / 3) with 3 decimals.\n"
                 "set discount to 1999 * 0.1 exactly.\nsay discount and then discount rounded and then discount rounded down.\n"

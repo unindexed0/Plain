@@ -2288,31 +2288,28 @@ Ratio *pl_ratio_average(List *l) {
 void pl_ratio_text(Buf *b, Ratio *a) {
     char tmp[96];
     int64_t d = a->d;
-    int twos = 0, fives = 0;
-    while (d % 2 == 0) d /= 2, twos++;
-    while (d % 5 == 0) d /= 5, fives++;
+    while (d % 2 == 0) d /= 2;
+    while (d % 5 == 0) d /= 5;
     if (d != 1) {
         snprintf(tmp, sizeof tmp, "%lld/%lld", (long long)a->n, (long long)a->d);
         buf_puts(b, tmp);
         return;
     }
-    int k = twos > fives ? twos : fives;
-    __int128 scaled = (__int128)a->n;
-    for (int i = 0; i < k; i++) scaled *= 10;
-    scaled /= a->d;
-    int neg = scaled < 0;
-    unsigned __int128 u = neg ? -scaled : scaled;
-    char digits[64];
-    int n = 0;
-    do {
-        digits[n++] = (char)('0' + (int)(u % 10));
-        u /= 10;
-    } while (u);
-    while (n <= k) digits[n++] = '0';
-    if (neg) buf_putc(b, '-');
-    for (int i = n - 1; i >= 0; i--) {
-        buf_putc(b, digits[i]);
-        if (i == k && k > 0) buf_putc(b, '.');
+    uint64_t magnitude = (uint64_t)a->n;
+    if (a->n < 0) {
+        buf_putc(b, '-');
+        magnitude = 0 - magnitude;
+    }
+    uint64_t divisor = (uint64_t)a->d;
+    snprintf(tmp, sizeof tmp, "%llu", (unsigned long long)(magnitude / divisor));
+    buf_puts(b, tmp);
+    uint64_t remainder = magnitude % divisor;
+    if (remainder != 0) buf_putc(b, '.');
+    // Generate one digit at a time so long terminating decimals need no large power of ten.
+    while (remainder != 0) {
+        unsigned __int128 scaled = (unsigned __int128)remainder * 10;
+        buf_putc(b, (char)('0' + scaled / divisor));
+        remainder = (uint64_t)(scaled % divisor);
     }
 }
 

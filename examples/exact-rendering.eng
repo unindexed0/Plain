@@ -1,0 +1,9 @@
+Note: Exact values with long terminating expansions keep every digit.
+say 1 exactly / 4611686018427387904 exactly.
+say -1 exactly / 4611686018427387904 exactly.
+say 9223372036854775807 exactly / 4611686018427387904 exactly.
+say 1 exactly / 7450580596923828125 exactly.
+say 0 exactly.
+say -8 exactly / 4 exactly.
+say 1 exactly / 3 exactly.
+say 1 exactly / 40 exactly.
