@@ -351,7 +351,7 @@ mod tests {
 type Frame = HashMap<String,Datum>;
 #[derive(Clone)]
 enum Datum {
-    JsonBool(bool), JsonDecimal(f64), Int(i64), Text(String), List(Vec<Datum>), Record(crate::core::Kind, Frame), Closure(E,Frame),
+    JsonBool(bool), JsonDecimal(f64), Ratio(i64, i64), Decimal(f64), Int(i64), Text(String), List(Vec<Datum>), Record(crate::core::Kind, Frame), Closure(E,Frame),
 }
 use Datum::*;
 fn key(e:&E)->Option<String>{
@@ -366,8 +366,49 @@ fn condition(d: Datum) -> Option<bool> {
     }
 }
 fn list(d:Datum)->Option<Vec<Datum>>{if let List(l)=d{Some(l)}else{None}}
+fn ratio_parts(d: Datum) -> Option<(i128, i128)> {
+    match d {
+        Ratio(n, d) => Some((n.into(), d.into())),
+        Int(n) if n != i64::MIN => Some((n.into(), 1)),
+        _ => None,
+    }
+}
+
+fn exact_text(n: i64, d: i64) -> String {
+    let mut prime = d;
+    for factor in [2, 5] {
+        while prime % factor == 0 {
+            prime /= factor;
+        }
+    }
+    if prime != 1 {
+        return format!("{n}/{d}");
+    }
+    let sign = if n < 0 { "-" } else { "" };
+    let n = i128::from(n).abs();
+    let d = i128::from(d);
+    let mut text = format!("{sign}{}", n / d);
+    let mut rem = n % d;
+    if rem != 0 {
+        text.push('.');
+    }
+    while rem != 0 {
+        let digit = rem * 10;
+        text.push((b'0' + (digit / d) as u8) as char);
+        rem = digit % d;
+    }
+    text
+}
+
+fn away(n: i128, d: i128) -> i128 {
+    n / d + if (n % d).abs() * 2 >= d { n.signum() } else { 0 }
+}
+
 fn show(d:Datum)->Option<String>{
     Some(match d{
+        Ratio(n, d) => exact_text(n, d),
+        Decimal(n) if n.abs() < 1e6 && (n * 2.).fract() == 0. => crate::pyfmt::float_repr(n),
+        Decimal(_) => return None,
         JsonBool(v)=>v.to_string(),JsonDecimal(v)=>format!("{v:.1}"),Int(n)=>n.to_string(),Text(t)=>t,Closure(..)=>"function".into(),
         Record(..)=>return None,
         List(l)=>{
@@ -523,9 +564,44 @@ struct CoreRun {
     output_limit: std::cell::Cell<bool>,
     pending_json_error: std::cell::RefCell<Option<(u32, String)>>,
     caught_json_error: std::cell::RefCell<Option<String>>,
+    exact_limit: std::cell::Cell<Option<u32>>,
 }
 
 impl CoreRun {
+fn exact_too_large(&self) -> Option<Datum> {
+    self.exact_limit.set(Some(self.line.get()));
+    None
+}
+
+fn ratio_op(&self, op: &str, left: Datum, right: Datum) -> Option<Datum> {
+    let (a, b) = ratio_parts(left)?;
+    let (c, d) = ratio_parts(right)?;
+    // Components exclude i64::MIN, so even the sum of two cross products fits i128.
+    let (mut n, mut q) = match op {
+        "+" => (a * d + c * b, b * d),
+        "-" => (a * d - c * b, b * d),
+        "*" => (a * c, b * d),
+        "/" => (a * d, b * c),
+        _ => return None,
+    };
+    if q == 0 {
+        self.division_by_zero.set(Some(self.line.get()));
+        return None;
+    }
+    if q < 0 {
+        n = -n;
+        q = -q;
+    }
+    let (mut x, mut y) = (n.abs(), q);
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    match (i64::try_from(n / x), i64::try_from(q / x)) {
+        (Ok(n), Ok(d)) if n != i64::MIN => Some(Ratio(n, d)),
+        _ => self.exact_too_large(),
+    }
+}
+
 fn invoke(&self, d:Datum,args:Vec<Datum>)->Option<Datum>{
     let Closure(e,mut f)=d else{return None};
     let Ex::Lambda{params,body,..}=&e.k else{return None};
@@ -549,6 +625,58 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
         Ex::ErrorText => Text(self.caught_json_error.borrow().as_ref()?.clone()),
         Ex::Builtin(op, args) if op == "error_kind" && args.is_empty()
             && self.caught_json_error.borrow().is_some() => Text("json".into()),
+        Ex::Dec(n) => Decimal(*n),
+        Ex::Builtin(op, args) if op == "to_exact" && args.len() == 1 => {
+            let value = self.eval(&args[0], f)?;
+            let parts = match value {
+                Int(n) if n != i64::MIN => Some((n, 1)),
+                Int(_) => return None,
+                Ratio(n, d) => Some((n, d)),
+                Decimal(n) if matches!(&args[0].k, Ex::Dec(_)) => {
+                    crate::llvm::exact_of(&crate::pyfmt::float_repr(n))
+                }
+                Text(text) => {
+                    // Reject syntax outside the preview's bounded decimal input subset.
+                    if text.len() > 17 || !text.bytes().any(|b| b.is_ascii_digit())
+                        || !text.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                        || text.matches('.').count() > 1 {
+                        return None;
+                    }
+                    crate::llvm::exact_of(&text)
+                }
+                _ => return None,
+            };
+            match parts {
+                Some((n, d)) => Ratio(n, d),
+                None => return self.exact_too_large(),
+            }
+        }
+        Ex::Builtin(op, args) if op == "to_float" && args.len() == 1 => {
+            let Ratio(n, d) = self.eval(&args[0], f)? else { return None; };
+            if n.abs() > 999999 || !matches!(d, 1 | 2) {
+                return None;
+            }
+            Decimal(n as f64 / d as f64)
+        }
+        Ex::Builtin(op, args) if op == "decimals" && args.len() == 2 => {
+            let Ratio(n, d) = self.eval(&args[0], f)? else { return None; };
+            let places = number(self.eval(&args[1], f)?)?.clamp(0, 18) as usize;
+            let scale = 10_i128.pow(places as u32);
+            let q = away(i128::from(n) * scale, i128::from(d));
+            let mag = q.abs();
+            let sign = if q < 0 { "-" } else { "" };
+            Text(if places == 0 {
+                q.to_string()
+            } else {
+                format!("{sign}{}.{:0places$}", mag / scale, mag % scale)
+            })
+        }
+        Ex::Builtin(op, args) if op == "round" && args.len() == 1 => {
+            let Ratio(n, d) = self.eval(&args[0], f)? else { return None; };
+            // The reference rounds through a binary64 intermediate.
+            if n.abs() > (1_i64 << 53) { return None; }
+            Int(i64::try_from(away(n.into(), d.into())).ok()?)
+        }
         Ex::Num(n)=>Int(*n), Ex::Text(t)=>Text(t.clone()),
         Ex::Var(v)=>f.get(&v.name)?.clone(),
         Ex::ListLit(xs)=>List(xs.iter().map(|x|self.eval(x,f)).collect::<Option<_>>()?),
@@ -572,8 +700,16 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
             fields.get(field)?.clone()
         }
         Ex::Bin(op,l,r)=>{
-            let a=number(self.eval(l,f)?)?;
-            let b=number(self.eval(r,f)?)?;
+            let a = self.eval(l, f)?;
+            let b = self.eval(r, f)?;
+            if matches!(a, Ratio(..)) || matches!(b, Ratio(..)) {
+                return self.ratio_op(op, a, b);
+            }
+            if let (Decimal(x), Decimal(y)) = (&a, &b) {
+                return (op == "+").then(|| Decimal(x + y));
+            }
+            let a = number(a)?;
+            let b = number(b)?;
             Int(match op.as_str(){
                 "+"=>a.wrapping_add(b),"-"=>a.wrapping_sub(b),"*"=>a.wrapping_mul(b),
                 "/" | "%" => {
@@ -592,6 +728,9 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
             Int(match (a,b){
                 (Text(x), Text(y)) if op == "==" && !x.contains('\0') && !y.contains('\0') => x == y,
                 (Text(x),Text(y)) if op=="starts" && x.is_ascii() && y.is_ascii()=>x.to_lowercase().starts_with(&y.to_lowercase()),
+                (Ratio(n, d), Int(k)) | (Int(k), Ratio(n, d)) if op == "==" && k != i64::MIN => d == 1 && n == k,
+                (Ratio(a, b), Ratio(c, d)) if op == "==" => a == c && b == d,
+                (Decimal(a), Decimal(b)) if op == "!=" => a != b,
                 (Int(x),Int(y))=>match op.as_str(){
                     "=="=>x==y,">"=>x>y,">="=>x>=y,"<"=>x<y,"<="=>x<=y,_=>return None
                 },_=>return None
@@ -647,8 +786,14 @@ fn block(&self, body:&[S],f:&mut Frame,out:&mut String,console:bool)->Option<Opt
             St::FuncDef(_)=>{},
             St::Assign{target,expr}=>{let d=self.eval(expr,f)?;f.insert(key(target)?,d);}
             St::AddTo{target,expr,..}=>{
-                let n=number(self.eval(target,f)?)?.wrapping_add(number(self.eval(expr,f)?)?);
-                f.insert(key(target)?,Int(n));
+                let a = self.eval(target, f)?;
+                let b = self.eval(expr, f)?;
+                let value = if matches!(a, Ratio(..)) || matches!(b, Ratio(..)) {
+                    self.ratio_op("+", a, b)?
+                } else {
+                    Int(number(a)?.wrapping_add(number(b)?))
+                };
+                f.insert(key(target)?, value);
             }
             St::Print(parts) if console=>{
                 let mut line=String::new();
@@ -716,6 +861,11 @@ fn interpret(body: &[S]) -> Option<Value> {
         if let Some((line, message)) = run.pending_json_error.take() {
             return Some(json!({
                 "ok": true, "console": out, "runtime_error": format!("line {line}: {message}")
+            }));
+        }
+        if let Some(line) = run.exact_limit.get() {
+            return Some(json!({
+                "ok": true, "console": out, "runtime_error": format!("line {line}: This exact number is too large.")
             }));
         }
         let line = run.division_by_zero.get()?;

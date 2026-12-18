@@ -3153,7 +3153,7 @@ fn parallel_lambdas(prog: &[S]) -> Vec<E> {
 }
 
 /// The exact value of a decimal as Python writes it ("0.1", "1e-05", "1.5e+17"), in lowest terms, if it fits.
-fn exact_of(text: &str) -> Option<(i64, i64)> {
+pub(crate) fn exact_of(text: &str) -> Option<(i64, i64)> {
     let (mant, exp) = match text.split_once('e') {
         Some((m, e)) => (m, e.parse::<i32>().ok()?),
         None => (text, 0),
