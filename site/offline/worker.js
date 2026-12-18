@@ -35,19 +35,16 @@ self.onmessage = async ({ data: { compiler, source, mode } }) => {
       throw new Error("Program requested unavailable capabilities.");
     }
     let firstLine = true;
-    let count = 0, pending = "", last = "";
+    let count = 0, pending = "", staged = "", last = "";
     function flush() {
       if (pending) postMessage({ out: pending });
       pending = "";
     }
     function write(text) {
-      if (text.length > MAX_OUTPUT - count) {
-        flush();
+      if (text.length > MAX_OUTPUT - count - staged.length) {
         throw new Error("The program exceeded the output limit.");
       }
-      count += text.length;
-      pending += text;
-      if (pending.length >= 1024) flush();
+      staged += text;
     }
     const space = (char) => char === " " || char === "\t" || char === "\r" || char === "\n";
     // Match the native console's punctuation-aware joining, including across flushes.
@@ -62,16 +59,22 @@ self.onmessage = async ({ data: { compiler, source, mode } }) => {
       number: (value) => piece(String(value)),
       text: (index) => {
         if (index < 0) {
-          flush();
           throw new Error("line " + (-index) + ": Division by zero.");
         }
         piece(answer.texts[index]);
       },
-      line: () => { write("\n"); last = ""; if (firstLine) { firstLine = false; flush(); } }
+      line: () => {
+        write("\n");
+        count += staged.length;
+        pending += staged;
+        staged = "";
+        last = "";
+        if (firstLine || pending.length >= 1024) flush();
+        firstLine = false;
+      }
     } });
     postMessage({ running: true });
-    exports.run();
-    flush();
+    try { exports.run(); } finally { flush(); }
     postMessage({ done: true });
   } catch (error) {
     postMessage({ error: error instanceof WebAssembly.RuntimeError ?

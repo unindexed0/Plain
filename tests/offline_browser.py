@@ -154,10 +154,23 @@ def main():
             page.locator("#check").click()
             expect(status).to_have_text("Stopped with a problem.")
             expect(out).to_contain_text("line 1")
-            source.fill("repeat 70000 times:\n  say 1.\n")
+            for count, failed in ((32768, False), (32769, True)):
+                source.fill(f"repeat {count} times:\n  say 1.\n")
+                page.locator("#run").click()
+                expect(status).to_have_text("Stopped with a problem." if failed else "Finished.")
+                output = out.text_content()
+                assert output[:65536] == "1\n" * 32768
+                if failed:
+                    assert "output limit" in output[65536:]
+                    assert len(output) < 65536 + 120
+                else:
+                    assert len(output) == 65536
+            source.fill("repeat 32767 times:\n  say 1.\nthat's all.\nsay \"AB\".")
             page.locator("#run").click()
-            expect(out).to_contain_text("output limit")
-            assert len(out.text_content()) < 65536 + 120
+            expect(status).to_have_text("Stopped with a problem.")
+            retained, problem = out.text_content()[:65534], out.text_content()[65534:]
+            assert retained == "1\n" * 32767, (len(retained), retained[:150], retained[-150:], problem[:120])
+            assert "output limit" in problem and not problem.startswith("AB")
             source.fill("say " + " " * 5000 + '"'+ ("\u00e9" * 2000) + '".')
             page.locator("#check").click()
             expect(out).to_contain_text("8192 UTF-8 bytes")
@@ -257,7 +270,7 @@ say 1 / 0.
             expect(status).to_have_text("Finished.")
             assert out.text_content() == "short-circuited\n"
             for operator in ("/", "mod"):
-                authored = 'say "Before division.".\n' + "\n" * 69 + f"say 1 {operator} 0."
+                authored = 'say "Before division.".\n' + "\n" * 69 + f'say "unfinished" and then (1 {operator} 0).'
                 fixture.write_text(authored, encoding="utf-8")
                 source.fill(authored)
                 page.locator("#run").click()
