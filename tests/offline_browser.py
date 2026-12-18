@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.playground import EXAMPLES, Handler
 
-RUNNABLE = {"hello_plain", "fizzbuzz", "parallel", "functions", "anyjson", "exact"}
+RUNNABLE = {"hello_plain", "fizzbuzz", "parallel", "functions", "anyjson", "exact", "money"}
 EDITED = """set total to 6.
 repeat 3 times:
   set total to total times 2.

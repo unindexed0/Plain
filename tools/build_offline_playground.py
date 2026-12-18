@@ -16,7 +16,7 @@ ASSETS = ROOT / "site" / "offline"
 # Stack + heap + data for the compiler, enforced by Wasm itself. Emitted programs have no memory.
 MAX_MEMORY = 32 * 1024 * 1024
 # Keep this explicit: Check/Explain accept more syntax than the small Run target.
-RUNNABLE = {"hello_plain", "fizzbuzz", "parallel", "functions", "anyjson", "exact"}
+RUNNABLE = {"hello_plain", "fizzbuzz", "parallel", "functions", "anyjson", "exact", "money"}
 
 
 def compiler_env():

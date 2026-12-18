@@ -348,9 +348,31 @@ mod tests {
 
 // The fallback executes checked Core inside the same import-free, memory-capped
 // Wasm instance. No source-to-JS bridge, ambient I/O, or calls to host libraries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Currency {
+    Dollars,
+    Euros,
+    Yen,
+}
+
+impl Currency {
+    fn unit(self) -> &'static str {
+        match self {
+            Self::Dollars => "dollars",
+            Self::Euros => "euros",
+            Self::Yen => "yen",
+        }
+    }
+
+    fn scale(self) -> i64 {
+        if self == Self::Yen { 1 } else { 100 }
+    }
+}
+
 type Frame = HashMap<String,Datum>;
 #[derive(Clone)]
 enum Datum {
+    Money(i64, Currency), MoneyPart(i64, i64, Currency),
     JsonBool(bool), JsonDecimal(f64), Ratio(i64, i64), Decimal(f64), Int(i64), Text(String), List(Vec<Datum>), Record(crate::core::Kind, Frame), Closure(E,Frame),
 }
 use Datum::*;
@@ -406,6 +428,17 @@ fn away(n: i128, d: i128) -> i128 {
 
 fn show(d:Datum)->Option<String>{
     Some(match d{
+        Money(n, currency) => {
+            let unit = currency.unit();
+            if currency.scale() == 1 {
+                format!("{n} {unit}")
+            } else {
+                let sign = if n < 0 { "-" } else { "" };
+                let magnitude = n.unsigned_abs();
+                format!("{sign}{}.{:02} {unit}", magnitude / 100, magnitude % 100)
+            }
+        }
+        MoneyPart(..) => return None,
         Ratio(n, d) => exact_text(n, d),
         Decimal(n) if n.abs() < 1e6 && (n * 2.).fract() == 0. => crate::pyfmt::float_repr(n),
         Decimal(_) => return None,
@@ -565,9 +598,41 @@ struct CoreRun {
     pending_json_error: std::cell::RefCell<Option<(u32, String)>>,
     caught_json_error: std::cell::RefCell<Option<String>>,
     exact_limit: std::cell::Cell<Option<u32>>,
+    money_limit: std::cell::Cell<Option<u32>>,
 }
 
 impl CoreRun {
+fn money_too_large(&self) -> Option<Datum> {
+    self.money_limit.set(Some(self.line.get()));
+    None
+}
+
+fn money(&self, cents: i128, currency: Currency) -> Option<Datum> {
+    match i64::try_from(cents) {
+        Ok(cents) => Some(Money(cents, currency)),
+        Err(_) => self.money_too_large(),
+    }
+}
+
+fn money_part(&self, mut n: i128, mut d: i128, currency: Currency) -> Option<Datum> {
+    if d == 0 {
+        self.division_by_zero.set(Some(self.line.get()));
+        return None;
+    }
+    if d < 0 {
+        n = -n;
+        d = -d;
+    }
+    let (mut a, mut b) = (n.abs(), d);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    match (i64::try_from(n / a), i64::try_from(d / a)) {
+        (Ok(n), Ok(d)) if n != i64::MIN => Some(MoneyPart(n, d, currency)),
+        _ => self.money_too_large(),
+    }
+}
+
 fn exact_too_large(&self) -> Option<Datum> {
     self.exact_limit.set(Some(self.line.get()));
     None
@@ -625,6 +690,48 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
         Ex::ErrorText => Text(self.caught_json_error.borrow().as_ref()?.clone()),
         Ex::Builtin(op, args) if op == "error_kind" && args.is_empty()
             && self.caught_json_error.borrow().is_some() => Text("json".into()),
+        Ex::ToMoney { expr, currency, digits, source, cents, .. } => {
+            let currency = match (currency.as_str(), *digits) {
+                ("usd", 2) => Currency::Dollars,
+                ("eur", 2) => Currency::Euros,
+                ("jpy", 0) => Currency::Yen,
+                _ => return None,
+            };
+            match source.borrow().as_str() {
+                "written" => Money(cents.get(), currency),
+                "int" => {
+                    let n = i128::from(number(self.eval(expr, f)?)?);
+                    self.money(n * i128::from(currency.scale()), currency)?
+                }
+                _ => return None,
+            }
+        }
+        Ex::Builtin(op, args) if op == "sum" && args.len() == 1 => {
+            let values = list(self.eval(&args[0], f)?)?;
+            let Money(_, currency) = *values.first()? else { return None; };
+            let mut total = 0_i128;
+            for value in values {
+                let Money(cents, unit) = value else { return None; };
+                if unit != currency { return None; }
+                total += i128::from(cents);
+            }
+            self.money(total, currency)?
+        }
+        Ex::Builtin(op, args) if op == "pad" && args.len() == 2 => {
+            let Text(mut text) = self.eval(&args[0], f)? else { return None; };
+            let width = number(self.eval(&args[1], f)?)?;
+            if !text.is_ascii() || !(0..=1024).contains(&width) { return None; }
+            let extra = (width as usize).saturating_sub(text.len());
+            text.extend(std::iter::repeat_n(' ', extra));
+            Text(text)
+        }
+        Ex::Builtin(op, args) if op == "to_json" && args.len() == 1 => {
+            let Money(n, currency) = self.eval(&args[0], f)? else { return None; };
+            let scale = currency.scale();
+            // Stay in the fixed-spelling intersection of Python JSON and the native writer.
+            if n.unsigned_abs() > 99999999 || (n != 0 && n % (scale * 10) == 0) { return None; }
+            Text(crate::pyfmt::float_repr(n as f64 / scale as f64))
+        }
         Ex::Dec(n) => Decimal(*n),
         Ex::Builtin(op, args) if op == "to_exact" && args.len() == 1 => {
             let value = self.eval(&args[0], f)?;
@@ -671,11 +778,24 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
                 format!("{sign}{}.{:0places$}", mag / scale, mag % scale)
             })
         }
-        Ex::Builtin(op, args) if op == "round" && args.len() == 1 => {
-            let Ratio(n, d) = self.eval(&args[0], f)? else { return None; };
-            // The reference rounds through a binary64 intermediate.
-            if n.abs() > (1_i64 << 53) { return None; }
-            Int(i64::try_from(away(n.into(), d.into())).ok()?)
+        Ex::Builtin(op, args) if matches!(op.as_str(), "round" | "round_up" | "round_down") && args.len() == 1 => {
+            match self.eval(&args[0], f)? {
+                MoneyPart(n, d, currency) => {
+                    let (n, d) = (i128::from(n), i128::from(d));
+                    let (q, r) = (n / d, n % d);
+                    let cents = match op.as_str() {
+                        "round_up" => q + i128::from(r > 0),
+                        "round_down" => q - i128::from(r < 0),
+                        _ => away(n, d),
+                    };
+                    self.money(cents, currency)?
+                }
+                Ratio(n, d) if op == "round" && n.abs() <= (1_i64 << 53) => {
+                    // The reference rounds through a binary64 intermediate.
+                    Int(i64::try_from(away(n.into(), d.into())).ok()?)
+                }
+                _ => return None,
+            }
         }
         Ex::Num(n)=>Int(*n), Ex::Text(t)=>Text(t.clone()),
         Ex::Var(v)=>f.get(&v.name)?.clone(),
@@ -688,7 +808,7 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
             for (field, value) in values {
                 if !kind.fields.contains(field) { return None; }
                 let value = self.eval(value, f)?;
-                if !matches!(value, Int(_) | Text(_)) || fields.insert(field.clone(), value).is_some() {
+                if !matches!(value, Int(_) | Text(_) | Money(..)) || fields.insert(field.clone(), value).is_some() {
                     return None;
                 }
             }
@@ -702,6 +822,29 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
         Ex::Bin(op,l,r)=>{
             let a = self.eval(l, f)?;
             let b = self.eval(r, f)?;
+            match (&a, &b, op.as_str()) {
+                (Money(a, c), Money(b, d), op @ ("+" | "-")) if c == d => {
+                    let (a, b) = (i128::from(*a), i128::from(*b));
+                    return self.money(if op == "+" { a + b } else { a - b }, *c);
+                }
+                (Money(a, c), Int(b), "*") | (Int(b), Money(a, c), "*") => {
+                    return self.money(i128::from(*a) * i128::from(*b), *c);
+                }
+                (Money(a, c), Int(b), "/") => {
+                    return self.money_part(i128::from(*a), i128::from(*b), *c);
+                }
+                (Money(a, c), Decimal(b), op @ ("*" | "/")) if matches!(&r.k, Ex::Dec(_)) => {
+                    let (coeff, digits) = crate::types::decimal_parts(*b);
+                    if !(0..=9).contains(&digits) { return None; }
+                    let scale = 10_i128.pow(digits as u32);
+                    return if op == "*" {
+                        self.money_part(i128::from(*a).checked_mul(coeff)?, scale, *c)
+                    } else {
+                        self.money_part(i128::from(*a).checked_mul(scale)?, coeff, *c)
+                    };
+                }
+                _ => {}
+            }
             if matches!(a, Ratio(..)) || matches!(b, Ratio(..)) {
                 return self.ratio_op(op, a, b);
             }
@@ -728,6 +871,7 @@ fn eval(&self, e:&E,f:&mut Frame)->Option<Datum>{
             Int(match (a,b){
                 (Text(x), Text(y)) if op == "==" && !x.contains('\0') && !y.contains('\0') => x == y,
                 (Text(x),Text(y)) if op=="starts" && x.is_ascii() && y.is_ascii()=>x.to_lowercase().starts_with(&y.to_lowercase()),
+                (Money(a, c), Money(b, d)) if c == d && op == "==" => a == b,
                 (Ratio(n, d), Int(k)) | (Int(k), Ratio(n, d)) if op == "==" && k != i64::MIN => d == 1 && n == k,
                 (Ratio(a, b), Ratio(c, d)) if op == "==" => a == c && b == d,
                 (Decimal(a), Decimal(b)) if op == "!=" => a != b,
@@ -861,6 +1005,11 @@ fn interpret(body: &[S]) -> Option<Value> {
         if let Some((line, message)) = run.pending_json_error.take() {
             return Some(json!({
                 "ok": true, "console": out, "runtime_error": format!("line {line}: {message}")
+            }));
+        }
+        if let Some(line) = run.money_limit.get() {
+            return Some(json!({
+                "ok": true, "console": out, "runtime_error": format!("line {line}: This amount of money is too large.")
             }));
         }
         if let Some(line) = run.exact_limit.get() {
